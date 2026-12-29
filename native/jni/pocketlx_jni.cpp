@@ -1,0 +1,261 @@
+#include <jni.h>
+#include <android/log.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <string>
+#include <vector>
+
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketLX_JNI", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "PocketLX_JNI", __VA_ARGS__)
+
+static std::string jstr_to_std(JNIEnv* env, jstring s) {
+    if (!s) return {};
+    const char* c = env->GetStringUTFChars(s, nullptr);
+    std::string out = c ? c : "";
+    if (c) env->ReleaseStringUTFChars(s, c);
+    return out;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_io_github_wkbin_pocketlx_PocketLxNative_nativeSpawn(
+        JNIEnv* env,
+        jobject /*thiz*/,
+        jstring jLoaderPath,
+        jstring jRootfsPath,
+        jstring jGuestCmd,
+        jobjectArray jArgs,
+        jobjectArray jEnv,
+        jint rows,
+        jint cols,
+        jboolean debugLog) {
+
+    std::string loaderPath = jstr_to_std(env, jLoaderPath);
+    std::string rootfsPath = jstr_to_std(env, jRootfsPath);
+    std::string guestCmd   = jstr_to_std(env, jGuestCmd);
+
+    std::vector<std::string> argvStorage;
+    argvStorage.push_back(loaderPath);
+    argvStorage.push_back("--rootfs");
+    argvStorage.push_back(rootfsPath);
+    if (debugLog) {
+        argvStorage.push_back("--debug");
+    }
+    argvStorage.push_back(guestCmd);
+
+    if (jArgs != nullptr) {
+        jsize argc = env->GetArrayLength(jArgs);
+        for (jsize i = 0; i < argc; ++i) {
+            auto s = static_cast<jstring>(env->GetObjectArrayElement(jArgs, i));
+            argvStorage.push_back(jstr_to_std(env, s));
+            env->DeleteLocalRef(s);
+        }
+    }
+
+    std::vector<std::string> envStorage;
+    envStorage.push_back("TERM=xterm-256color");
+    envStorage.push_back("HOME=/root");
+    envStorage.push_back("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    envStorage.push_back("LANG=C.UTF-8");
+    envStorage.push_back("USER=root");
+    envStorage.push_back("LOGNAME=root");
+    if (debugLog) {
+        envStorage.push_back("__POCKETLX_DEBUG=1");
+    }
+    if (jEnv != nullptr) {
+        jsize envc = env->GetArrayLength(jEnv);
+        for (jsize i = 0; i < envc; ++i) {
+            auto s = static_cast<jstring>(env->GetObjectArrayElement(jEnv, i));
+            envStorage.push_back(jstr_to_std(env, s));
+            env->DeleteLocalRef(s);
+        }
+    }
+
+    // Open master PTY
+    int masterFd = posix_openpt(O_RDWR | O_NOCTTY);
+    if (masterFd < 0) {
+        LOGE("posix_openpt failed: %s", strerror(errno));
+        return nullptr;
+    }
+    if (grantpt(masterFd) != 0 || unlockpt(masterFd) != 0) {
+        LOGE("grantpt/unlockpt failed: %s", strerror(errno));
+        close(masterFd);
+        return nullptr;
+    }
+
+    char slaveName[128] = {};
+    int ptn = -1;
+    if (ioctl(masterFd, TIOCGPTN, &ptn) == 0) {
+        snprintf(slaveName, sizeof(slaveName), "/dev/pts/%d", ptn);
+    } else if (ptsname_r(masterFd, slaveName, sizeof(slaveName)) != 0) {
+        LOGE("ptsname_r failed: %s", strerror(errno));
+        close(masterFd);
+        return nullptr;
+    }
+
+    struct winsize ws{};
+    ws.ws_row = static_cast<unsigned short>(rows > 0 ? rows : 32);
+    ws.ws_col = static_cast<unsigned short>(cols > 0 ? cols : 96);
+    ioctl(masterFd, TIOCSWINSZ, &ws);
+
+    // Prepare C pointer arrays before fork (async-signal-safe in child)
+    std::vector<char*> argvPtrs;
+    argvPtrs.reserve(argvStorage.size() + 1);
+    for (auto& s : argvStorage) argvPtrs.push_back(s.data());
+    argvPtrs.push_back(nullptr);
+
+    std::vector<char*> envPtrs;
+    envPtrs.reserve(envStorage.size() + 1);
+    for (auto& s : envStorage) envPtrs.push_back(s.data());
+    envPtrs.push_back(nullptr);
+
+    LOGI("spawning loader=%s rootfs=%s cmd=%s", loaderPath.c_str(), rootfsPath.c_str(), guestCmd.c_str());
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        LOGE("fork failed: %s", strerror(errno));
+        close(masterFd);
+        return nullptr;
+    }
+
+    if (pid == 0) {
+        // Child process
+        close(masterFd);
+        setsid();
+
+        int slaveFd = open(slaveName, O_RDWR);
+        if (slaveFd < 0) {
+            _exit(126);
+        }
+        ioctl(slaveFd, TIOCSCTTY, 0);
+
+        // Disable ONLCR/echo? Leave canonical tty defaults so interactive shell works naturally.
+        dup2(slaveFd, STDIN_FILENO);
+        dup2(slaveFd, STDOUT_FILENO);
+        dup2(slaveFd, STDERR_FILENO);
+        if (slaveFd > STDERR_FILENO) {
+            close(slaveFd);
+        }
+
+        // Start inside rootfs
+        if (chdir(rootfsPath.c_str()) != 0) {
+            const char msg[] = "[PocketLX] chdir(rootfs) failed\n";
+            write(STDERR_FILENO, msg, sizeof(msg) - 1);
+        }
+
+        execve(loaderPath.c_str(), argvPtrs.data(), envPtrs.data());
+
+        // Only reached if execve failed
+        const char* err = strerror(errno);
+        write(STDERR_FILENO, "[PocketLX] execve(liblxloader.so) failed: ", 42);
+        write(STDERR_FILENO, err, strlen(err));
+        write(STDERR_FILENO, "\n", 1);
+        _exit(125);
+    }
+
+    // Parent process
+    int fcntlFlags = fcntl(masterFd, F_GETFD);
+    if (fcntlFlags >= 0) {
+        fcntl(masterFd, F_SETFD, fcntlFlags | FD_CLOEXEC);
+    }
+
+    jintArray result = env->NewIntArray(2);
+    jint vals[2] = {masterFd, static_cast<jint>(pid)};
+    env->SetIntArrayRegion(result, 0, 2, vals);
+    return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_github_wkbin_pocketlx_PocketLxNative_nativeRead(
+        JNIEnv* env, jobject /*thiz*/, jint fd, jbyteArray buf) {
+    if (fd < 0 || !buf) return -1;
+    jsize cap = env->GetArrayLength(buf);
+    if (cap <= 0) return 0;
+
+    std::vector<jbyte> tmp(static_cast<size_t>(cap));
+    ssize_t n;
+    do {
+        n = read(fd, tmp.data(), static_cast<size_t>(cap));
+    } while (n < 0 && errno == EINTR);
+
+    if (n > 0) {
+        env->SetByteArrayRegion(buf, 0, static_cast<jsize>(n), tmp.data());
+        return static_cast<jint>(n);
+    }
+    if (n == 0) return 0;
+    if (errno == EIO) return 0; // PTY slave closed
+    return -1;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_github_wkbin_pocketlx_PocketLxNative_nativeWrite(
+        JNIEnv* env, jobject /*thiz*/, jint fd, jbyteArray data) {
+    if (fd < 0 || !data) return -1;
+    jsize len = env->GetArrayLength(data);
+    if (len <= 0) return 0;
+
+    jbyte* bytes = env->GetByteArrayElements(data, nullptr);
+    if (!bytes) return -1;
+
+    ssize_t total = 0;
+    while (total < len) {
+        ssize_t n = write(fd, bytes + total, static_cast<size_t>(len - total));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            env->ReleaseByteArrayElements(data, bytes, JNI_ABORT);
+            return -1;
+        }
+        total += n;
+    }
+
+    env->ReleaseByteArrayElements(data, bytes, JNI_ABORT);
+    return static_cast<jint>(total);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_PocketLxNative_nativeResize(
+        JNIEnv* /*env*/, jobject /*thiz*/, jint fd, jint rows, jint cols) {
+    if (fd < 0) return;
+    struct winsize ws{};
+    ws.ws_row = static_cast<unsigned short>(rows > 0 ? rows : 24);
+    ws.ws_col = static_cast<unsigned short>(cols > 0 ? cols : 80);
+    ioctl(fd, TIOCSWINSZ, &ws);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_github_wkbin_pocketlx_PocketLxNative_nativeWaitPid(
+        JNIEnv* /*env*/, jobject /*thiz*/, jint pid, jboolean noHang) {
+    if (pid <= 0) return -1;
+    int status = 0;
+    int opts = noHang ? WNOHANG : 0;
+    pid_t r = waitpid(static_cast<pid_t>(pid), &status, opts);
+    if (r == 0) return -2; // still running
+    if (r < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_PocketLxNative_nativeKill(
+        JNIEnv* /*env*/, jobject /*thiz*/, jint pid, jint sig) {
+    if (pid > 0) {
+        kill(-static_cast<pid_t>(pid), sig); // kill process group
+        kill(static_cast<pid_t>(pid), sig);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_PocketLxNative_nativeClose(
+        JNIEnv* /*env*/, jobject /*thiz*/, jint fd) {
+    if (fd >= 0) {
+        close(fd);
+    }
+}

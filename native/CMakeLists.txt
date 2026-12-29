@@ -1,0 +1,82 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(PocketLXNative LANGUAGES C CXX ASM)
+
+# Clear NDK default standard libraries (-latomic -lm) for the freestanding target
+set(CMAKE_C_STANDARD_LIBRARIES "")
+set(CMAKE_CXX_STANDARD_LIBRARIES "")
+
+# ---------------------------------------------------------------------------
+# Target 1: liblxloader.so
+# A -nostdlib statically linked ARM64 PIE executable disguised as a .so so
+# Android packages it in nativeLibraryDir with execute permission under
+# targetSdk >= 29 (W^X compliance) and runs zero Bionic linker syscalls.
+# ---------------------------------------------------------------------------
+add_executable(lxloader
+    lxloader/start.S
+    lxloader/nostdlib_util.cpp
+    lxloader/vfs.cpp
+    lxloader/seccomp_filter.cpp
+    lxloader/sigsys_handler.cpp
+    lxloader/elf_loader.cpp
+    lxloader/main.cpp
+)
+
+set_target_properties(lxloader PROPERTIES
+    OUTPUT_NAME "lxloader"
+    PREFIX "lib"
+    SUFFIX ".so"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+)
+
+target_include_directories(lxloader PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/lxloader"
+)
+
+target_compile_options(lxloader PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-std=c++20 -fno-exceptions -fno-rtti>
+    -O2
+    -fPIE
+    -ffreestanding
+    -fno-stack-protector
+    -fno-asynchronous-unwind-tables
+    -fno-unwind-tables
+    -fno-builtin
+    -fvisibility=hidden
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+
+target_link_options(lxloader PRIVATE
+    -nostdlib
+    -nodefaultlibs
+    -pie
+    -Wl,-e,_start
+    -Wl,--no-dynamic-linker
+    -Wl,--pack-dyn-relocs=none
+    -Wl,--no-undefined
+    -Wl,--build-id=none
+    -Wl,-z,noexecstack
+    -Wl,-z,max-page-size=16384
+)
+
+# ---------------------------------------------------------------------------
+# Target 2: libpocketlx_jni.so
+# Standard NDK Bionic shared library providing PTY spawn / I/O / resize.
+# ---------------------------------------------------------------------------
+add_library(pocketlx_jni SHARED
+    jni/pocketlx_jni.cpp
+)
+
+target_compile_options(pocketlx_jni PRIVATE
+    -std=c++20
+    -O2
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(pocketlx_jni
+    log
+    c
+    m
+)
