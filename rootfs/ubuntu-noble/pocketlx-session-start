@@ -135,16 +135,23 @@ if [ ! -S /tmp/.X11-unix/X0 ]; then
 fi
 log_msg "Xwayland ready on $DISPLAY (pid=$XWAYLAND_PID)"
 
-# Start optional M4 guest bridges (IME & Clipboard) when installed
+# Start M4 guest bridges (IME & Clipboard) before XFCE4 launches
 if command -v pocketlx-ime-bridge >/dev/null 2>&1; then
-    pocketlx-ime-bridge >>/tmp/pocketlx-ime-bridge.log 2>&1 &
-    CHILD_PIDS+=("$!")
+    pocketlx-ime-bridge >/tmp/pocketlx-ime-bridge.log 2>&1 &
+    IME_BRIDGE_PID=$!
+    CHILD_PIDS+=("$IME_BRIDGE_PID")
+    log_msg "Started pocketlx-ime-bridge (pid=$IME_BRIDGE_PID)"
 fi
 
 if command -v pocketlx-clip-bridge >/dev/null 2>&1; then
-    pocketlx-clip-bridge >>/tmp/pocketlx-clip-bridge.log 2>&1 &
-    CHILD_PIDS+=("$!")
+    pocketlx-clip-bridge >/tmp/pocketlx-clip-bridge.log 2>&1 &
+    CLIP_BRIDGE_PID=$!
+    CHILD_PIDS+=("$CLIP_BRIDGE_PID")
+    log_msg "Started pocketlx-clip-bridge (pid=$CLIP_BRIDGE_PID)"
 fi
+
+# Give XIM/clipboard bridges a brief moment to claim X11 selections before XFCE apps start
+sleep 0.1
 
 # Launch XFCE4 desktop session
 log_msg "Launching startxfce4..."

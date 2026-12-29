@@ -38,6 +38,7 @@ public:
     void injectPointer(int displayId, float x, float y, float dx, float dy,
                        int buttons, float vscroll, float hscroll, bool isRelative);
     void injectKey(int linuxKeycode, bool pressed, int modifiers);
+    void injectImeKeyAction(int linuxKeycode, bool pressed, int modifiers);
     void injectTextPreedit(const std::string& text, int cursorBegin, int cursorEnd);
     void injectTextCommit(const std::string& text);
     void setHostClipboard(const std::string& text);

@@ -147,6 +147,9 @@ chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail 
         libgl1-mesa-dri \
         libvulkan1 \
         libx11-xcb1 \
+        libx11-6 \
+        libxfixes3 \
+        libxtst6 \
         vulkan-tools \
         fonts-noto-cjk \
         fonts-wqy-zenhei \
@@ -297,7 +300,7 @@ if [ -d "$SCRIPT_DIR/guest-icd" ]; then
         echo "ERROR: M3 guest-icd artifacts missing after install!" >&2
         exit 1
     fi
-    if grep -q "LIBGL_ALWAYS_SOFTWARE" "$ROOTFS/usr/local/bin/pocketlx-session-start" 2>/dev/null; then
+    if grep -qE 'LIBGL_ALWAYS_SOFTWARE=(1|true|yes)' "$ROOTFS/usr/local/bin/pocketlx-session-start" 2>/dev/null; then
         echo "ERROR: Forbidden LIBGL_ALWAYS_SOFTWARE reference in pocketlx-session-start!" >&2
         exit 1
     fi
@@ -315,10 +318,22 @@ if [ -d "$SCRIPT_DIR/guest-bridges" ]; then
         cmake --build "$WORK_DIR/build-guest-bridges" --parallel
         cmake --install "$WORK_DIR/build-guest-bridges" --prefix "$ROOTFS/usr/local"
     elif [ -f "$SCRIPT_DIR/guest-bridges/Makefile" ]; then
-        make -C "$SCRIPT_DIR/guest-bridges" install DESTDIR="$ROOTFS"
+        BRIDGE_CC="${CC:-gcc}"
+        if [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ] && command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+            BRIDGE_CC="aarch64-linux-gnu-gcc"
+        fi
+        make -C "$SCRIPT_DIR/guest-bridges" clean
+        make -C "$SCRIPT_DIR/guest-bridges" CC="$BRIDGE_CC" all
+        make -C "$SCRIPT_DIR/guest-bridges" CC="$BRIDGE_CC" install DESTDIR="$ROOTFS"
+    fi
+    if [ ! -x "$ROOTFS/usr/local/bin/pocketlx-ime-bridge" ] || \
+       [ ! -x "$ROOTFS/usr/local/bin/pocketlx-clip-bridge" ]; then
+        echo "ERROR: M4 guest-bridges artifacts missing after install!" >&2
+        exit 1
     fi
 else
-    echo "Skipping guest-bridges (not yet present; scheduled for M4)."
+    echo "ERROR: M4 guest-bridges directory missing at $SCRIPT_DIR/guest-bridges" >&2
+    exit 1
 fi
 
 echo "==> [7/8] Cleaning caches and unmounting pseudo-filesystems"

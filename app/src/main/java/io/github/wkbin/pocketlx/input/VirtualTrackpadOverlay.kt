@@ -1,0 +1,976 @@
+package io.github.wkbin.pocketlx.input
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.util.AttributeSet
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.edit
+import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/**
+ * Touch interaction mode for [VirtualTrackpadOverlay], persisted in [SharedPreferences].
+ */
+enum class InputTouchMode {
+    DIRECT_TOUCH,
+    TRACKPAD
+}
+
+/**
+ * Pure JVM-testable virtual trackpad and multi-touch viewport gesture state machine.
+ *
+ * Supported gestures in [InputTouchMode.TRACKPAD]:
+ * - 1-finger move: relative `(dx, dy)` pointer motion with velocity acceleration curve
+ * - 1-finger tap: left click press + release
+ * - Long press + move: left-button drag (press on hold, move with button held, release on up)
+ * - 2-finger tap: right click press + release
+ * - 2-finger drag: smooth vertical & horizontal scroll (`vscroll` / `hscroll`)
+ * - 2-finger pinch: desktop viewport zoom (`scale`, `panX`, `panY`)
+ * - 3-finger pan: viewport pan while zoomed
+ */
+class TrackpadGestureProcessor(
+    private val listener: TrackpadActionListener,
+    private val config: Config = Config()
+) {
+    data class Config(
+        val touchSlopPx: Float = 14f,
+        val tapTimeoutMs: Long = 220L,
+        val longPressTimeoutMs: Long = 380L,
+        val twoFingerTapTimeoutMs: Long = 280L,
+        val baseSensitivity: Float = 1.25f,
+        val accelKneePxPerSec: Float = 420f,
+        val accelExponent: Float = 1.15f,
+        val maxAccelBoost: Float = 2.4f,
+        val scrollScale: Float = 0.65f,
+        val pinchSlopPx: Float = 22f,
+        val minViewportScale: Float = 1.0f,
+        val maxViewportScale: Float = 4.0f
+    )
+
+    data class PointerSample(
+        val id: Int,
+        val x: Float,
+        val y: Float
+    )
+
+    enum class GestureAction {
+        DOWN,
+        POINTER_DOWN,
+        MOVE,
+        POINTER_UP,
+        UP,
+        CANCEL
+    }
+
+    interface TrackpadActionListener {
+        fun onPointerMove(dx: Float, dy: Float, buttonsMask: Int)
+        fun onPointerAbsolute(x: Float, y: Float, buttonsMask: Int)
+        fun onPointerButtons(buttonsMask: Int)
+        fun onScroll(vscroll: Float, hscroll: Float)
+        fun onViewportTransform(scale: Float, panX: Float, panY: Float)
+    }
+
+    private enum class MultiMode {
+        NONE,
+        TWO_FINGER_UNDECIDED,
+        TWO_FINGER_SCROLL,
+        TWO_FINGER_PINCH,
+        THREE_FINGER_PAN
+    }
+
+    var touchMode: InputTouchMode = InputTouchMode.TRACKPAD
+        set(value) {
+            if (field != value) {
+                resetGestureState()
+                field = value
+            }
+        }
+
+    var externalButtonsMask: Int = 0
+    var surfaceWidth: Float = 1920f
+    var surfaceHeight: Float = 1080f
+    var viewWidth: Float = 1080f
+    var viewHeight: Float = 1920f
+
+    var viewportScale: Float = 1.0f
+        private set
+    var viewportPanX: Float = 0f
+        private set
+    var viewportPanY: Float = 0f
+        private set
+
+    private var activePointerCount = 0
+    private var maxPointersInGesture = 0
+    private var gestureStartTimeMs = 0L
+    private var lastEventTimeMs = 0L
+
+    // Single-finger tracking
+    private var primaryId = -1
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var totalTravel = 0f
+    private var singlePointerMoved = false
+    private var longPressDragActive = false
+    private var directTouchLeftDown = false
+
+    // Multi-finger tracking
+    private var multiMode = MultiMode.NONE
+    private var twoFingerStartTimeMs = 0L
+    private var twoFingerStartPositions = mutableMapOf<Int, Pair<Float, Float>>()
+    private var prevPointers = mutableMapOf<Int, Pair<Float, Float>>()
+    private var initialTwoFingerDist = 0f
+    private var prevTwoFingerDist = 0f
+    private var prevCentroidX = 0f
+    private var prevCentroidY = 0f
+    private var twoFingerTravel = 0f
+
+    fun resetViewportTransform() {
+        viewportScale = 1.0f
+        viewportPanX = 0f
+        viewportPanY = 0f
+        listener.onViewportTransform(viewportScale, viewportPanX, viewportPanY)
+    }
+
+    /**
+     * Checks if an idle single-finger press has crossed [Config.longPressTimeoutMs] and should
+     * promote into a left-button drag immediately (can be driven by a UI handler timer).
+     */
+    fun checkLongPress(nowMs: Long): Boolean {
+        if (touchMode != InputTouchMode.TRACKPAD) return false
+        if (activePointerCount == 1 &&
+            maxPointersInGesture == 1 &&
+            !singlePointerMoved &&
+            !longPressDragActive &&
+            (nowMs - gestureStartTimeMs) >= config.longPressTimeoutMs
+        ) {
+            longPressDragActive = true
+            listener.onPointerButtons(effectiveButtonsMask())
+            return true
+        }
+        return false
+    }
+
+    fun onTouch(action: GestureAction, pointers: List<PointerSample>, timestampMs: Long) {
+        if (touchMode == InputTouchMode.DIRECT_TOUCH) {
+            handleDirectTouch(action, pointers, timestampMs)
+            return
+        }
+        handleTrackpadTouch(action, pointers, timestampMs)
+    }
+
+    private fun handleDirectTouch(
+        action: GestureAction,
+        pointers: List<PointerSample>,
+        timestampMs: Long
+    ) {
+        when (action) {
+            GestureAction.DOWN -> {
+                resetGestureState()
+                val p = pointers.firstOrNull() ?: return
+                activePointerCount = 1
+                maxPointersInGesture = 1
+                gestureStartTimeMs = timestampMs
+                lastEventTimeMs = timestampMs
+                primaryId = p.id
+                downX = p.x
+                downY = p.y
+                lastX = p.x
+                lastY = p.y
+                directTouchLeftDown = true
+                val (sx, sy) = mapToSurface(p.x, p.y)
+                listener.onPointerAbsolute(sx, sy, externalButtonsMask or InputBridge.BUTTON_PRIMARY)
+                snapshotPointers(pointers)
+            }
+            GestureAction.POINTER_DOWN -> {
+                if (directTouchLeftDown) {
+                    directTouchLeftDown = false
+                    val (sx, sy) = mapToSurface(lastX, lastY)
+                    listener.onPointerAbsolute(sx, sy, externalButtonsMask)
+                }
+                activePointerCount = pointers.size
+                maxPointersInGesture = max(maxPointersInGesture, pointers.size)
+                initMultiFinger(pointers, timestampMs)
+            }
+            GestureAction.MOVE -> {
+                if (pointers.size == 1 && maxPointersInGesture == 1 && directTouchLeftDown) {
+                    val p = pointers[0]
+                    lastX = p.x
+                    lastY = p.y
+                    val (sx, sy) = mapToSurface(p.x, p.y)
+                    listener.onPointerAbsolute(sx, sy, externalButtonsMask or InputBridge.BUTTON_PRIMARY)
+                    lastEventTimeMs = timestampMs
+                } else if (pointers.size >= 2) {
+                    processMultiFingerMove(pointers, timestampMs)
+                }
+            }
+            GestureAction.POINTER_UP -> {
+                activePointerCount = (pointers.size - 1).coerceAtLeast(0)
+                if (activePointerCount == 1) {
+                    multiMode = MultiMode.NONE
+                }
+            }
+            GestureAction.UP, GestureAction.CANCEL -> {
+                if (directTouchLeftDown) {
+                    directTouchLeftDown = false
+                    val p = pointers.firstOrNull()
+                    val x = p?.x ?: lastX
+                    val y = p?.y ?: lastY
+                    val (sx, sy) = mapToSurface(x, y)
+                    listener.onPointerAbsolute(sx, sy, externalButtonsMask)
+                }
+                resetGestureState()
+            }
+        }
+    }
+
+    private fun handleTrackpadTouch(
+        action: GestureAction,
+        pointers: List<PointerSample>,
+        timestampMs: Long
+    ) {
+        when (action) {
+            GestureAction.DOWN -> {
+                resetGestureState()
+                val p = pointers.firstOrNull() ?: return
+                activePointerCount = 1
+                maxPointersInGesture = 1
+                gestureStartTimeMs = timestampMs
+                lastEventTimeMs = timestampMs
+                primaryId = p.id
+                downX = p.x
+                downY = p.y
+                lastX = p.x
+                lastY = p.y
+                snapshotPointers(pointers)
+            }
+            GestureAction.POINTER_DOWN -> {
+                // Cancel single-finger drag if second/third finger joins before drag started
+                activePointerCount = pointers.size
+                maxPointersInGesture = max(maxPointersInGesture, pointers.size)
+                initMultiFinger(pointers, timestampMs)
+            }
+            GestureAction.MOVE -> {
+                if (pointers.isEmpty()) return
+                if (pointers.size == 1 && maxPointersInGesture == 1) {
+                    val p = pointers.firstOrNull { it.id == primaryId } ?: pointers[0]
+                    val dx = p.x - lastX
+                    val dy = p.y - lastY
+                    val distFromDown = hypot(p.x - downX, p.y - downY)
+
+                    if (!singlePointerMoved && !longPressDragActive) {
+                        // Check if user held long enough before moving -> left-button drag
+                        if ((timestampMs - gestureStartTimeMs) >= config.longPressTimeoutMs &&
+                            distFromDown <= config.touchSlopPx
+                        ) {
+                            longPressDragActive = true
+                            listener.onPointerButtons(effectiveButtonsMask())
+                        } else if (distFromDown > config.touchSlopPx) {
+                            if ((timestampMs - gestureStartTimeMs) >= config.longPressTimeoutMs) {
+                                longPressDragActive = true
+                                listener.onPointerButtons(effectiveButtonsMask())
+                            }
+                            singlePointerMoved = true
+                        }
+                    }
+
+                    if (singlePointerMoved || longPressDragActive) {
+                        val dtMs = max(1L, timestampMs - lastEventTimeMs)
+                        val (scaledDx, scaledDy) = applyAcceleration(dx, dy, dtMs)
+                        if (scaledDx != 0f || scaledDy != 0f) {
+                            listener.onPointerMove(scaledDx, scaledDy, effectiveButtonsMask())
+                        }
+                    }
+
+                    totalTravel += hypot(dx, dy)
+                    lastX = p.x
+                    lastY = p.y
+                    lastEventTimeMs = timestampMs
+                    snapshotPointers(pointers)
+                } else if (pointers.size >= 2) {
+                    processMultiFingerMove(pointers, timestampMs)
+                }
+            }
+            GestureAction.POINTER_UP -> {
+                val remaining = (pointers.size - 1).coerceAtLeast(0)
+                activePointerCount = remaining
+                if (maxPointersInGesture == 2 &&
+                    remaining == 1 &&
+                    multiMode == MultiMode.TWO_FINGER_UNDECIDED &&
+                    (timestampMs - twoFingerStartTimeMs) <= config.twoFingerTapTimeoutMs &&
+                    twoFingerTravel <= config.touchSlopPx * 1.8f
+                ) {
+                    // Wait for final UP to fire 2-finger tap (or keep candidate active)
+                }
+                if (remaining < 2) {
+                    multiMode = MultiMode.NONE
+                } else if (remaining == 2) {
+                    // Dropped from 3 to 2 fingers
+                    val remainingList = pointers.dropLast(1)
+                    initMultiFinger(remainingList, timestampMs)
+                }
+            }
+            GestureAction.UP -> {
+                if (longPressDragActive) {
+                    longPressDragActive = false
+                    listener.onPointerButtons(externalButtonsMask)
+                } else if (maxPointersInGesture == 1 &&
+                    !singlePointerMoved &&
+                    totalTravel <= config.touchSlopPx &&
+                    (timestampMs - gestureStartTimeMs) <= config.tapTimeoutMs
+                ) {
+                    // 1-finger tap -> left click press + release
+                    listener.onPointerButtons(externalButtonsMask or InputBridge.BUTTON_PRIMARY)
+                    listener.onPointerButtons(externalButtonsMask)
+                } else if (maxPointersInGesture == 2 &&
+                    (multiMode == MultiMode.TWO_FINGER_UNDECIDED || multiMode == MultiMode.NONE) &&
+                    twoFingerTravel <= config.touchSlopPx * 2.0f &&
+                    (timestampMs - twoFingerStartTimeMs) <= config.twoFingerTapTimeoutMs
+                ) {
+                    // 2-finger tap -> right click press + release
+                    listener.onPointerButtons(externalButtonsMask or InputBridge.BUTTON_SECONDARY)
+                    listener.onPointerButtons(externalButtonsMask)
+                }
+                resetGestureState()
+            }
+            GestureAction.CANCEL -> {
+                if (longPressDragActive) {
+                    longPressDragActive = false
+                    listener.onPointerButtons(externalButtonsMask)
+                }
+                resetGestureState()
+            }
+        }
+    }
+
+    private fun initMultiFinger(pointers: List<PointerSample>, timestampMs: Long) {
+        snapshotPointers(pointers)
+        val (cx, cy) = centroid(pointers)
+        prevCentroidX = cx
+        prevCentroidY = cy
+        lastEventTimeMs = timestampMs
+
+        if (pointers.size == 2) {
+            multiMode = MultiMode.TWO_FINGER_UNDECIDED
+            twoFingerStartTimeMs = timestampMs
+            twoFingerTravel = 0f
+            twoFingerStartPositions.clear()
+            for (p in pointers) {
+                twoFingerStartPositions[p.id] = p.x to p.y
+            }
+            val dist = hypot(pointers[1].x - pointers[0].x, pointers[1].y - pointers[0].y)
+            initialTwoFingerDist = dist
+            prevTwoFingerDist = dist
+        } else if (pointers.size >= 3) {
+            multiMode = MultiMode.THREE_FINGER_PAN
+        }
+    }
+
+    private fun processMultiFingerMove(pointers: List<PointerSample>, timestampMs: Long) {
+        val (cx, cy) = centroid(pointers)
+        val cdx = cx - prevCentroidX
+        val cdy = cy - prevCentroidY
+
+        if (pointers.size >= 3) {
+            multiMode = MultiMode.THREE_FINGER_PAN
+            if (viewportScale > 1.001f && (abs(cdx) > 0.25f || abs(cdy) > 0.25f)) {
+                viewportPanX = clampPanX(viewportPanX + cdx, viewportScale)
+                viewportPanY = clampPanY(viewportPanY + cdy, viewportScale)
+                listener.onViewportTransform(viewportScale, viewportPanX, viewportPanY)
+            }
+        } else if (pointers.size == 2) {
+            val p0 = pointers[0]
+            val p1 = pointers[1]
+            val dist = hypot(p1.x - p0.x, p1.y - p0.y)
+            val distChangeFromStart = abs(dist - initialTwoFingerDist)
+            val distDelta = dist - prevTwoFingerDist
+
+            // Track maximum individual finger movement for 2-finger tap detection
+            for (p in pointers) {
+                val start = twoFingerStartPositions[p.id]
+                if (start != null) {
+                    twoFingerTravel = max(twoFingerTravel, hypot(p.x - start.first, p.y - start.second))
+                }
+            }
+
+            if (multiMode == MultiMode.TWO_FINGER_UNDECIDED) {
+                val centroidTravel = hypot(cdx, cdy)
+                if (distChangeFromStart > config.pinchSlopPx && distChangeFromStart > twoFingerTravel * 0.55f) {
+                    multiMode = MultiMode.TWO_FINGER_PINCH
+                } else if (twoFingerTravel > config.touchSlopPx || centroidTravel > config.touchSlopPx) {
+                    multiMode = MultiMode.TWO_FINGER_SCROLL
+                }
+            }
+
+            when (multiMode) {
+                MultiMode.TWO_FINGER_PINCH -> {
+                    if (prevTwoFingerDist > 1f && abs(distDelta) > 0.2f) {
+                        val ratio = dist / prevTwoFingerDist
+                        val nextScale = (viewportScale * ratio)
+                            .coerceIn(config.minViewportScale, config.maxViewportScale)
+                        if (abs(nextScale - viewportScale) > 0.0005f) {
+                            viewportScale = nextScale
+                            if (viewportScale <= 1.001f) {
+                                viewportScale = 1.0f
+                                viewportPanX = 0f
+                                viewportPanY = 0f
+                            } else {
+                                viewportPanX = clampPanX(viewportPanX + cdx, viewportScale)
+                                viewportPanY = clampPanY(viewportPanY + cdy, viewportScale)
+                            }
+                            listener.onViewportTransform(viewportScale, viewportPanX, viewportPanY)
+                        }
+                    }
+                }
+                MultiMode.TWO_FINGER_SCROLL -> {
+                    // Wayland wl_pointer.axis: positive vertical = scroll down, positive horizontal = scroll right
+                    val vscroll = -cdy * config.scrollScale
+                    val hscroll = -cdx * config.scrollScale
+                    if (abs(vscroll) > 0.01f || abs(hscroll) > 0.01f) {
+                        listener.onScroll(vscroll, hscroll)
+                    }
+                }
+                else -> Unit
+            }
+            prevTwoFingerDist = dist
+        }
+
+        prevCentroidX = cx
+        prevCentroidY = cy
+        lastEventTimeMs = timestampMs
+        snapshotPointers(pointers)
+    }
+
+    private fun applyAcceleration(dx: Float, dy: Float, dtMs: Long): Pair<Float, Float> {
+        val dist = hypot(dx, dy)
+        if (dist <= 0.0001f) return 0f to 0f
+        val dtSec = max(0.001f, dtMs / 1000f)
+        val speed = dist / dtSec
+        val boost = min(
+            config.maxAccelBoost,
+            (speed / config.accelKneePxPerSec).pow(config.accelExponent)
+        )
+        val gain = config.baseSensitivity * (1f + boost)
+        return (dx * gain) to (dy * gain)
+    }
+
+    private fun effectiveButtonsMask(): Int =
+        if (longPressDragActive) (externalButtonsMask or InputBridge.BUTTON_PRIMARY) else externalButtonsMask
+
+    private fun mapToSurface(vx: Float, vy: Float): Pair<Float, Float> {
+        val vw = max(1f, viewWidth)
+        val vh = max(1f, viewHeight)
+        val sx = (vx / vw) * surfaceWidth
+        val sy = (vy / vh) * surfaceHeight
+        return sx.coerceIn(0f, max(1f, surfaceWidth - 1f)) to
+            sy.coerceIn(0f, max(1f, surfaceHeight - 1f))
+    }
+
+    private fun clampPanX(panX: Float, scale: Float): Float {
+        val maxPan = max(0f, (viewWidth * (scale - 1f)) * 0.5f)
+        return panX.coerceIn(-maxPan, maxPan)
+    }
+
+    private fun clampPanY(panY: Float, scale: Float): Float {
+        val maxPan = max(0f, (viewHeight * (scale - 1f)) * 0.5f)
+        return panY.coerceIn(-maxPan, maxPan)
+    }
+
+    private fun centroid(pointers: List<PointerSample>): Pair<Float, Float> {
+        var sx = 0f
+        var sy = 0f
+        for (p in pointers) {
+            sx += p.x
+            sy += p.y
+        }
+        val n = max(1, pointers.size).toFloat()
+        return (sx / n) to (sy / n)
+    }
+
+    private fun snapshotPointers(pointers: List<PointerSample>) {
+        prevPointers.clear()
+        for (p in pointers) {
+            prevPointers[p.id] = p.x to p.y
+        }
+    }
+
+    private fun resetGestureState() {
+        activePointerCount = 0
+        maxPointersInGesture = 0
+        gestureStartTimeMs = 0L
+        lastEventTimeMs = 0L
+        primaryId = -1
+        downX = 0f
+        downY = 0f
+        lastX = 0f
+        lastY = 0f
+        totalTravel = 0f
+        singlePointerMoved = false
+        longPressDragActive = false
+        directTouchLeftDown = false
+        multiMode = MultiMode.NONE
+        twoFingerStartTimeMs = 0L
+        twoFingerStartPositions.clear()
+        prevPointers.clear()
+        initialTwoFingerDist = 0f
+        prevTwoFingerDist = 0f
+        prevCentroidX = 0f
+        prevCentroidY = 0f
+        twoFingerTravel = 0f
+    }
+}
+
+/**
+ * Interactive touch overlay providing [InputTouchMode.TRACKPAD] and [InputTouchMode.DIRECT_TOUCH]
+ * (persisted in [SharedPreferences]) plus a collapsible quick-dock with mouse buttons,
+ * Esc/Tab, sticky modifiers (`Ctrl`/`Alt`/`Super`), and IME toggle.
+ */
+class VirtualTrackpadOverlay @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : FrameLayout(context, attrs, defStyleAttr) {
+
+    companion object {
+        const val PREFS_NAME = "pocketlx_input_prefs"
+        const val KEY_TOUCH_MODE = "input_touch_mode"
+        const val KEY_DOCK_EXPANDED = "quick_dock_expanded"
+
+        private const val COLOR_DOCK_BG = 0xD9131922.toInt()
+        private const val COLOR_BTN_IDLE = 0xFF1B2431.toInt()
+        private const val COLOR_BTN_ACTIVE = 0xFF38BDF8.toInt()
+        private const val COLOR_TEXT_IDLE = 0xFFE6EDF3.toInt()
+        private const val COLOR_TEXT_ACTIVE = 0xFF07111A.toInt()
+        private const val COLOR_BORDER = 0xFF263244.toInt()
+    }
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var displayController: DesktopSurfaceController? = null
+    private var inputBridge: InputBridge? = null
+    private var displayId: Int = DesktopSurfaceController.PRIMARY_DISPLAY_ID
+
+    var onTouchModeChanged: ((InputTouchMode) -> Unit)? = null
+    var onImeToggleRequested: (() -> Unit)? = null
+
+    private var stickyCtrl = false
+    private var stickyAlt = false
+    private var stickySuper = false
+
+    private var dockExpanded: Boolean = prefs.getBoolean(KEY_DOCK_EXPANDED, true)
+    private lateinit var dockRowScroll: HorizontalScrollView
+    private lateinit var toggleDockBtn: TextView
+    private lateinit var modeToggleBtn: TextView
+    private lateinit var btnCtrl: TextView
+    private lateinit var btnAlt: TextView
+    private lateinit var btnSuper: TextView
+
+    private val actionListener = object : TrackpadGestureProcessor.TrackpadActionListener {
+        override fun onPointerMove(dx: Float, dy: Float, buttonsMask: Int) {
+            displayController?.injectPointer(
+                displayId = displayId,
+                x = 0f,
+                y = 0f,
+                dx = dx,
+                dy = dy,
+                buttons = buttonsMask,
+                vscroll = 0f,
+                hscroll = 0f,
+                isRelative = true
+            )
+        }
+
+        override fun onPointerAbsolute(x: Float, y: Float, buttonsMask: Int) {
+            displayController?.injectPointer(
+                displayId = displayId,
+                x = x,
+                y = y,
+                dx = 0f,
+                dy = 0f,
+                buttons = buttonsMask,
+                vscroll = 0f,
+                hscroll = 0f,
+                isRelative = false
+            )
+        }
+
+        override fun onPointerButtons(buttonsMask: Int) {
+            displayController?.injectPointer(
+                displayId = displayId,
+                x = 0f,
+                y = 0f,
+                dx = 0f,
+                dy = 0f,
+                buttons = buttonsMask,
+                vscroll = 0f,
+                hscroll = 0f,
+                isRelative = true
+            )
+        }
+
+        override fun onScroll(vscroll: Float, hscroll: Float) {
+            displayController?.injectPointer(
+                displayId = displayId,
+                x = 0f,
+                y = 0f,
+                dx = 0f,
+                dy = 0f,
+                buttons = 0,
+                vscroll = vscroll,
+                hscroll = hscroll,
+                isRelative = true
+            )
+        }
+
+        override fun onViewportTransform(scale: Float, panX: Float, panY: Float) {
+            displayController?.setViewportTransform(displayId, scale, panX, panY)
+        }
+    }
+
+    val gestureProcessor = TrackpadGestureProcessor(actionListener)
+
+    private val longPressChecker = Runnable {
+        gestureProcessor.checkLongPress(android.os.SystemClock.uptimeMillis())
+    }
+
+    init {
+        gestureProcessor.touchMode = loadPersistedTouchMode()
+        buildQuickDockUi()
+    }
+
+    fun bind(
+        controller: DesktopSurfaceController,
+        bridge: InputBridge? = null,
+        targetDisplayId: Int = DesktopSurfaceController.PRIMARY_DISPLAY_ID
+    ) {
+        displayController = controller
+        inputBridge = bridge
+        displayId = targetDisplayId
+        bridge?.onConsumeStickyModifiers = {
+            post { clearStickyModifiers() }
+        }
+        syncStickyMaskToBridge()
+    }
+
+    fun setSurfaceSize(width: Int, height: Int) {
+        if (width > 0 && height > 0) {
+            gestureProcessor.surfaceWidth = width.toFloat()
+            gestureProcessor.surfaceHeight = height.toFloat()
+        }
+    }
+
+    fun getTouchMode(): InputTouchMode = gestureProcessor.touchMode
+
+    fun setTouchMode(mode: InputTouchMode) {
+        gestureProcessor.touchMode = mode
+        prefs.edit { putString(KEY_TOUCH_MODE, mode.name) }
+        updateModeToggleUi()
+        onTouchModeChanged?.invoke(mode)
+    }
+
+    fun toggleTouchMode(): InputTouchMode {
+        val next = if (gestureProcessor.touchMode == InputTouchMode.TRACKPAD) {
+            InputTouchMode.DIRECT_TOUCH
+        } else {
+            InputTouchMode.TRACKPAD
+        }
+        setTouchMode(next)
+        return next
+    }
+
+    fun resetZoom() {
+        gestureProcessor.resetViewportTransform()
+    }
+
+    fun clearStickyModifiers() {
+        val ctrl = displayController
+        val maskBefore = currentStickyMask()
+        if (stickyCtrl) {
+            stickyCtrl = false
+            ctrl?.injectKey(KeycodeMap.KEY_LEFTCTRL, false, maskBefore and KeycodeMap.MOD_CTRL.inv())
+        }
+        if (stickyAlt) {
+            stickyAlt = false
+            ctrl?.injectKey(KeycodeMap.KEY_LEFTALT, false, maskBefore and KeycodeMap.MOD_ALT.inv())
+        }
+        if (stickySuper) {
+            stickySuper = false
+            ctrl?.injectKey(KeycodeMap.KEY_LEFTMETA, false, maskBefore and KeycodeMap.MOD_META.inv())
+        }
+        syncStickyMaskToBridge()
+        updateModifierButtonsUi()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            gestureProcessor.viewWidth = w.toFloat()
+            gestureProcessor.viewHeight = h.toFloat()
+        }
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Never swallow hardware mouse / stylus events so InputBridge PointerCapture & hover handle them.
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+            (event.pointerCount > 0 && (
+                event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE ||
+                    event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
+                ))
+        ) {
+            return false
+        }
+
+        val action = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> TrackpadGestureProcessor.GestureAction.DOWN
+            MotionEvent.ACTION_POINTER_DOWN -> TrackpadGestureProcessor.GestureAction.POINTER_DOWN
+            MotionEvent.ACTION_MOVE -> TrackpadGestureProcessor.GestureAction.MOVE
+            MotionEvent.ACTION_POINTER_UP -> TrackpadGestureProcessor.GestureAction.POINTER_UP
+            MotionEvent.ACTION_UP -> TrackpadGestureProcessor.GestureAction.UP
+            MotionEvent.ACTION_CANCEL -> TrackpadGestureProcessor.GestureAction.CANCEL
+            else -> return false
+        }
+
+        val samples = ArrayList<TrackpadGestureProcessor.PointerSample>(event.pointerCount)
+        val skipIdx = if (action == TrackpadGestureProcessor.GestureAction.POINTER_UP) event.actionIndex else -1
+        for (i in 0 until event.pointerCount) {
+            if (i == skipIdx && event.pointerCount == 1) continue
+            samples.add(
+                TrackpadGestureProcessor.PointerSample(
+                    id = event.getPointerId(i),
+                    x = event.getX(i),
+                    y = event.getY(i)
+                )
+            )
+        }
+
+        mainHandler.removeCallbacks(longPressChecker)
+        gestureProcessor.onTouch(action, samples, event.eventTime)
+        if (action == TrackpadGestureProcessor.GestureAction.DOWN &&
+            gestureProcessor.touchMode == InputTouchMode.TRACKPAD
+        ) {
+            mainHandler.postDelayed(longPressChecker, 390L)
+        } else if (action == TrackpadGestureProcessor.GestureAction.UP) {
+            performClick()
+        }
+        return true
+    }
+
+    private fun loadPersistedTouchMode(): InputTouchMode {
+        val raw = prefs.getString(KEY_TOUCH_MODE, InputTouchMode.TRACKPAD.name)
+        return try {
+            InputTouchMode.valueOf(raw ?: InputTouchMode.TRACKPAD.name)
+        } catch (_: IllegalArgumentException) {
+            InputTouchMode.TRACKPAD
+        }
+    }
+
+    private fun buildQuickDockUi() {
+        val dockWrapper = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        modeToggleBtn = createChipButton("") {
+            toggleTouchMode()
+        }
+        updateModeToggleUi()
+
+        toggleDockBtn = createChipButton(if (dockExpanded) "▾ Keys" else "▴ Keys") {
+            dockExpanded = !dockExpanded
+            prefs.edit { putBoolean(KEY_DOCK_EXPANDED, dockExpanded) }
+            dockRowScroll.visibility = if (dockExpanded) View.VISIBLE else View.GONE
+            toggleDockBtn.text = if (dockExpanded) "▾ Keys" else "▴ Keys"
+        }
+
+        headerRow.addView(modeToggleBtn, marginEndLp(dp(6)))
+        headerRow.addView(toggleDockBtn)
+
+        val keysRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(COLOR_DOCK_BG, dp(10).toFloat(), COLOR_BORDER)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+
+        keysRow.addView(createChipButton("Left") { sendMouseClick(InputBridge.BUTTON_PRIMARY) }, marginEndLp(dp(5)))
+        keysRow.addView(createChipButton("Right") { sendMouseClick(InputBridge.BUTTON_SECONDARY) }, marginEndLp(dp(5)))
+        keysRow.addView(createChipButton("Middle") { sendMouseClick(InputBridge.BUTTON_TERTIARY) }, marginEndLp(dp(5)))
+        keysRow.addView(createChipButton("Esc") { sendTapKey(KeycodeMap.KEY_ESC) }, marginEndLp(dp(5)))
+        keysRow.addView(createChipButton("Tab") { sendTapKey(KeycodeMap.KEY_TAB) }, marginEndLp(dp(5)))
+
+        btnCtrl = createChipButton("Ctrl") { toggleStickyCtrl() }
+        btnAlt = createChipButton("Alt") { toggleStickyAlt() }
+        btnSuper = createChipButton("Super") { toggleStickySuper() }
+
+        keysRow.addView(btnCtrl, marginEndLp(dp(5)))
+        keysRow.addView(btnAlt, marginEndLp(dp(5)))
+        keysRow.addView(btnSuper, marginEndLp(dp(5)))
+        keysRow.addView(createChipButton("IME") { onImeToggleRequested?.invoke() })
+
+        dockRowScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = if (dockExpanded) View.VISIBLE else View.GONE
+            addView(keysRow)
+        }
+
+        val scrollLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(6)
+        }
+        dockWrapper.addView(headerRow)
+        dockWrapper.addView(dockRowScroll, scrollLp)
+
+        val overlayLp = LayoutParams(
+            LayoutParams.WRAP_CONTENT,
+            LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END
+        )
+        addView(dockWrapper, overlayLp)
+        updateModifierButtonsUi()
+    }
+
+    private fun createChipButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(COLOR_TEXT_IDLE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            background = roundedBg(COLOR_BTN_IDLE, dp(8).toFloat(), COLOR_BORDER)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            isFocusable = false
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun sendMouseClick(buttonMask: Int) {
+        val ctrl = displayController ?: return
+        ctrl.injectPointer(displayId, 0f, 0f, 0f, 0f, buttonMask, 0f, 0f, isRelative = true)
+        ctrl.injectPointer(displayId, 0f, 0f, 0f, 0f, 0, 0f, 0f, isRelative = true)
+    }
+
+    private fun sendTapKey(linuxKeycode: Int) {
+        val ctrl = displayController ?: return
+        val mods = currentStickyMask()
+        ctrl.injectKey(linuxKeycode, true, mods)
+        ctrl.injectKey(linuxKeycode, false, mods)
+        if (mods != 0) {
+            clearStickyModifiers()
+        }
+    }
+
+    private fun toggleStickyCtrl() {
+        stickyCtrl = !stickyCtrl
+        val mods = currentStickyMask()
+        displayController?.injectKey(KeycodeMap.KEY_LEFTCTRL, stickyCtrl, mods)
+        syncStickyMaskToBridge()
+        updateModifierButtonsUi()
+    }
+
+    private fun toggleStickyAlt() {
+        stickyAlt = !stickyAlt
+        val mods = currentStickyMask()
+        displayController?.injectKey(KeycodeMap.KEY_LEFTALT, stickyAlt, mods)
+        syncStickyMaskToBridge()
+        updateModifierButtonsUi()
+    }
+
+    private fun toggleStickySuper() {
+        stickySuper = !stickySuper
+        val mods = currentStickyMask()
+        displayController?.injectKey(KeycodeMap.KEY_LEFTMETA, stickySuper, mods)
+        syncStickyMaskToBridge()
+        updateModifierButtonsUi()
+    }
+
+    private fun currentStickyMask(): Int {
+        var mask = 0
+        if (stickyCtrl) mask = mask or KeycodeMap.MOD_CTRL
+        if (stickyAlt) mask = mask or KeycodeMap.MOD_ALT
+        if (stickySuper) mask = mask or KeycodeMap.MOD_META
+        return mask
+    }
+
+    private fun syncStickyMaskToBridge() {
+        inputBridge?.stickyModifierMask = currentStickyMask()
+    }
+
+    private fun updateModeToggleUi() {
+        val isTrackpad = gestureProcessor.touchMode == InputTouchMode.TRACKPAD
+        modeToggleBtn.text = if (isTrackpad) "Trackpad" else "Touch"
+        styleChip(modeToggleBtn, isTrackpad)
+    }
+
+    private fun updateModifierButtonsUi() {
+        styleChip(btnCtrl, stickyCtrl)
+        styleChip(btnAlt, stickyAlt)
+        styleChip(btnSuper, stickySuper)
+    }
+
+    private fun styleChip(view: TextView, active: Boolean) {
+        view.setTextColor(if (active) COLOR_TEXT_ACTIVE else COLOR_TEXT_IDLE)
+        view.background = roundedBg(
+            if (active) COLOR_BTN_ACTIVE else COLOR_BTN_IDLE,
+            dp(8).toFloat(),
+            if (active) COLOR_BTN_ACTIVE else COLOR_BORDER
+        )
+    }
+
+    private fun roundedBg(fillColor: Int, radiusPx: Float, strokeColor: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(fillColor)
+            setStroke(dp(1), strokeColor)
+        }
+    }
+
+    private fun marginEndLp(endPx: Int): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginEnd = endPx
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+}

@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketLX_DisplayJNI", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketLX_DisplayJNI", __VA_ARGS__)
@@ -20,10 +21,103 @@ JavaVM* gJavaVm = nullptr;
 
 std::string jstrToStd(JNIEnv* env, jstring s) {
     if (!s) return {};
-    const char* c = env->GetStringUTFChars(s, nullptr);
-    std::string out = c ? c : "";
-    if (c) env->ReleaseStringUTFChars(s, c);
+    const jchar* chars = env->GetStringChars(s, nullptr);
+    const jsize len = env->GetStringLength(s);
+    if (!chars || len <= 0) {
+        if (chars) env->ReleaseStringChars(s, chars);
+        return {};
+    }
+    std::string out;
+    out.reserve(static_cast<size_t>(len) * 3u);
+    for (jsize i = 0; i < len; ++i) {
+        uint32_t cp = chars[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < len) {
+            uint32_t lo = chars[i + 1];
+            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                ++i;
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+        }
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    env->ReleaseStringChars(s, chars);
     return out;
+}
+
+jstring stdToJstr(JNIEnv* env, const std::string& utf8) {
+    if (utf8.empty()) {
+        return env->NewString(nullptr, 0);
+    }
+    std::vector<jchar> u16;
+    u16.reserve(utf8.size());
+    const size_t n = utf8.size();
+    size_t i = 0;
+    while (i < n) {
+        uint8_t b0 = static_cast<uint8_t>(utf8[i]);
+        uint32_t cp = 0xFFFDu;
+        if (b0 < 0x80u) {
+            cp = b0;
+            i += 1;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < n) {
+            uint8_t b1 = static_cast<uint8_t>(utf8[i + 1]);
+            if ((b1 & 0xC0u) == 0x80u) {
+                cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+                if (cp < 0x80u) cp = 0xFFFDu;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < n) {
+            uint8_t b1 = static_cast<uint8_t>(utf8[i + 1]);
+            uint8_t b2 = static_cast<uint8_t>(utf8[i + 2]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+                if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < n) {
+            uint8_t b1 = static_cast<uint8_t>(utf8[i + 1]);
+            uint8_t b2 = static_cast<uint8_t>(utf8[i + 2]);
+            uint8_t b3 = static_cast<uint8_t>(utf8[i + 3]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+                cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+                if (cp < 0x10000u || cp > 0x10FFFFu) cp = 0xFFFDu;
+                i += 4;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+        if (cp <= 0xFFFFu) {
+            u16.push_back(static_cast<jchar>(cp));
+        } else {
+            cp -= 0x10000u;
+            u16.push_back(static_cast<jchar>(0xD800u + (cp >> 10)));
+            u16.push_back(static_cast<jchar>(0xDC00u + (cp & 0x3FFu)));
+        }
+    }
+    return env->NewString(u16.data(), static_cast<jsize>(u16.size()));
 }
 
 struct PocketLxDisplayEngine {
@@ -322,7 +416,7 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeSetClipboardCa
                     }
                 }
                 if (listenerRef && mid) {
-                    jstring jText = cbEnv->NewStringUTF(text.c_str());
+                    jstring jText = stdToJstr(cbEnv, text);
                     if (jText) {
                         cbEnv->CallVoidMethod(listenerRef, mid, jText);
                         cbEnv->DeleteLocalRef(jText);

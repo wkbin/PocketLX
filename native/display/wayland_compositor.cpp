@@ -1,5 +1,7 @@
 #include "wayland_compositor.h"
+#include "ime_clipboard_bridge.h"
 #include "pocketlx_gpu_proto.h"
+#include "seat_bridge.h"
 #include "wayland_wire.h"
 
 #include <android/log.h>
@@ -310,8 +312,12 @@ struct WaylandCompositor::Impl {
     uint32_t lastButtons = 0;
     bool compositeDirty = false;
     std::string hostClipboardText;
+    SeatBridge seatBridge;
+    std::unique_ptr<ImeClipboardBridge> imeClipBridge;
 
-    Impl(std::string path, GpuPresenter& pres) : socketPath(std::move(path)), presenter(pres) {}
+    Impl(std::string path, GpuPresenter& pres) : socketPath(std::move(path)), presenter(pres) {
+        seatBridge.setDisplayDimensions(activeWidth, activeHeight);
+    }
 
     void wakeLoop() {
         if (wakeFd >= 0) {
@@ -1156,6 +1162,10 @@ struct WaylandCompositor::Impl {
                             }
                             ::close(pipeFds[0]);
                             if (!clipText.empty()) {
+                                hostClipboardText = clipText;
+                                if (imeClipBridge) {
+                                    imeClipBridge->sendHostClipboard(clipText);
+                                }
                                 ClipboardCallback cb;
                                 {
                                     std::lock_guard<std::mutex> slk(stateMutex);
@@ -1441,11 +1451,37 @@ bool WaylandCompositor::start() {
 
     impl_->running.store(true, std::memory_order_release);
     impl_->loopThread = std::thread([this]() { impl_->runLoop(); });
+
+    const std::string runtimeDir = ImeClipboardBridge::runtimeDirFromWaylandSocket(impl_->socketPath);
+    impl_->imeClipBridge = std::make_unique<ImeClipboardBridge>(runtimeDir);
+    impl_->imeClipBridge->setClipboardCallback([this](const std::string& text) {
+        impl_->postTask([this, text]() {
+            impl_->hostClipboardText = text;
+        });
+        ClipboardCallback cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->stateMutex);
+            cb = impl_->clipboardCb;
+        }
+        if (cb) {
+            cb(text);
+        }
+    });
+    if (!impl_->imeClipBridge->start()) {
+        LOGW("WaylandCompositor: ImeClipboardBridge failed to start in %s", runtimeDir.c_str());
+        impl_->imeClipBridge.reset();
+    }
+
     LOGI("WaylandCompositor listening on %s", impl_->socketPath.c_str());
     return true;
 }
 
 void WaylandCompositor::stop() {
+    if (impl_->imeClipBridge) {
+        impl_->imeClipBridge->setClipboardCallback(nullptr);
+        impl_->imeClipBridge->stop();
+        impl_->imeClipBridge.reset();
+    }
     if (impl_->running.exchange(false, std::memory_order_acq_rel)) {
         impl_->wakeLoop();
         if (impl_->loopThread.joinable()) {
@@ -1496,6 +1532,7 @@ void WaylandCompositor::onDisplayAttached(int displayId, int width, int height, 
             impl_->activeHeight = ah;
             impl_->activeDpi = adpi;
             impl_->activeRefreshHz = ahz;
+            impl_->seatBridge.setDisplayDimensions(aw, ah);
             impl_->broadcastOutputAndConfigure();
         }
         impl_->compositeDirty = true;
@@ -1510,6 +1547,7 @@ void WaylandCompositor::onDisplayResized(int displayId, int width, int height, i
             impl_->activeHeight = height;
             impl_->activeDpi = dpi;
             impl_->activeRefreshHz = refreshHz;
+            impl_->seatBridge.setDisplayDimensions(width, height);
             impl_->broadcastOutputAndConfigure();
         }
         impl_->compositeDirty = true;
@@ -1519,13 +1557,17 @@ void WaylandCompositor::onDisplayResized(int displayId, int width, int height, i
 void WaylandCompositor::onDisplayDetached(int displayId) {
     impl_->postTask([this, displayId]() {
         impl_->displays.erase(displayId);
-        if (impl_->displays.find(0) != impl_->displays.end()) {
+        if (impl_->displays.empty()) {
+            impl_->seatBridge.resetModifiers();
+            impl_->seatBridge.resetScrollAccumulators();
+        } else if (impl_->displays.find(0) != impl_->displays.end()) {
             impl_->primaryCompositeDisplayId = 0;
             auto [aw, ah, adpi, ahz] = impl_->displays[0];
             impl_->activeWidth = aw;
             impl_->activeHeight = ah;
             impl_->activeDpi = adpi;
             impl_->activeRefreshHz = ahz;
+            impl_->seatBridge.setDisplayDimensions(aw, ah);
             impl_->broadcastOutputAndConfigure();
         }
         impl_->compositeDirty = true;
@@ -1574,17 +1616,12 @@ void WaylandCompositor::notifySurfaceFramePresented(uint64_t surfaceToken, uint6
 void WaylandCompositor::injectPointer(int /*displayId*/, float x, float y, float dx, float dy,
                                       int buttons, float vscroll, float hscroll, bool isRelative) {
     impl_->postTask([this, x, y, dx, dy, buttons, vscroll, hscroll, isRelative]() {
-        if (isRelative) {
-            impl_->cursorX = std::clamp(impl_->cursorX + dx, 0.0f, static_cast<float>(std::max(1, impl_->activeWidth - 1)));
-            impl_->cursorY = std::clamp(impl_->cursorY + dy, 0.0f, static_cast<float>(std::max(1, impl_->activeHeight - 1)));
-        } else {
-            impl_->cursorX = std::clamp(x, 0.0f, static_cast<float>(std::max(1, impl_->activeWidth - 1)));
-            impl_->cursorY = std::clamp(y, 0.0f, static_cast<float>(std::max(1, impl_->activeHeight - 1)));
-        }
+        const SeatPointerUpdate upd = impl_->seatBridge.processPointer(
+            x, y, dx, dy, buttons, vscroll, hscroll, isRelative);
+        impl_->cursorX = upd.cursorX;
+        impl_->cursorY = upd.cursorY;
 
         uint32_t ts = nowMs();
-        uint32_t newButtons = static_cast<uint32_t>(buttons);
-        uint32_t changed = newButtons ^ impl_->lastButtons;
 
         for (auto& [_, cl] : impl_->clients) {
             if (cl->pointers.empty()) continue;
@@ -1592,8 +1629,8 @@ void WaylandCompositor::injectPointer(int /*displayId*/, float x, float y, float
             if (!focus) continue;
             impl_->ensurePointerFocus(*cl, focus);
 
-            double sx = impl_->cursorX - focus->x;
-            double sy = impl_->cursorY - focus->y;
+            double sx = upd.cursorX - focus->x;
+            double sy = upd.cursorY - focus->y;
             for (uint32_t pid : cl->pointers) {
                 {
                     wl::MsgWriter wm(pid, 2); // motion
@@ -1612,28 +1649,28 @@ void WaylandCompositor::injectPointer(int /*displayId*/, float x, float y, float
                     {1u << 4, BTN_EXTRA},
                 };
                 for (const auto& bm : kBtns) {
-                    if (changed & bm.mask) {
+                    if (upd.changedButtons & bm.mask) {
                         wl::MsgWriter wb(pid, 3); // button
                         wb.writeU32(impl_->allocSerial());
                         wb.writeU32(ts);
                         wb.writeU32(bm.linuxCode);
-                        wb.writeU32((newButtons & bm.mask) ? 1u : 0u);
+                        wb.writeU32((upd.buttons & bm.mask) ? 1u : 0u);
                         impl_->sendEvent(*cl, wb);
                     }
                 }
 
-                if (std::fabs(vscroll) > 0.001f) {
+                if (upd.hasVscroll) {
                     wl::MsgWriter wa(pid, 4); // axis vertical (0)
                     wa.writeU32(ts);
                     wa.writeU32(0u);
-                    wa.writeFixed(static_cast<double>(vscroll));
+                    wa.writeI32(upd.vscrollFixed);
                     impl_->sendEvent(*cl, wa);
                 }
-                if (std::fabs(hscroll) > 0.001f) {
+                if (upd.hasHscroll) {
                     wl::MsgWriter wa(pid, 4); // axis horizontal (1)
                     wa.writeU32(ts);
                     wa.writeU32(1u);
-                    wa.writeFixed(static_cast<double>(hscroll));
+                    wa.writeI32(upd.hscrollFixed);
                     impl_->sendEvent(*cl, wa);
                 }
 
@@ -1641,13 +1678,16 @@ void WaylandCompositor::injectPointer(int /*displayId*/, float x, float y, float
                 impl_->sendEvent(*cl, wf);
             }
         }
-        impl_->lastButtons = newButtons;
+        impl_->lastButtons = upd.buttons;
         impl_->compositeDirty = true;
     });
 }
 
 void WaylandCompositor::injectKey(int linuxKeycode, bool pressed, int modifiers) {
     impl_->postTask([this, linuxKeycode, pressed, modifiers]() {
+        const SeatKeyUpdate upd = impl_->seatBridge.processKey(linuxKeycode, pressed, modifiers);
+        if (!upd.valid) return;
+
         uint32_t ts = nowMs();
         for (auto& [_, cl] : impl_->clients) {
             if (cl->keyboards.empty()) continue;
@@ -1660,23 +1700,37 @@ void WaylandCompositor::injectKey(int linuxKeycode, bool pressed, int modifiers)
                 wl::MsgWriter wk(kid, 3); // key
                 wk.writeU32(ser);
                 wk.writeU32(ts);
-                wk.writeU32(static_cast<uint32_t>(linuxKeycode));
-                wk.writeU32(pressed ? 1u : 0u);
+                wk.writeU32(upd.linuxKeycode);
+                wk.writeU32(upd.pressed ? 1u : 0u);
                 impl_->sendEvent(*cl, wk);
 
                 wl::MsgWriter wm(kid, 4); // modifiers
                 wm.writeU32(impl_->allocSerial());
-                wm.writeU32(static_cast<uint32_t>(modifiers));
-                wm.writeU32(0u);
-                wm.writeU32(0u);
-                wm.writeU32(0u);
+                wm.writeU32(upd.modsDepressed);
+                wm.writeU32(upd.modsLatched);
+                wm.writeU32(upd.modsLocked);
+                wm.writeU32(upd.group);
                 impl_->sendEvent(*cl, wm);
             }
         }
     });
 }
 
+void WaylandCompositor::injectImeKeyAction(int linuxKeycode, bool pressed, int modifiers) {
+    const uint32_t normKey = SeatBridge::normalizeKeycode(linuxKeycode);
+    if (normKey == 0) return;
+    if (impl_->imeClipBridge) {
+        impl_->imeClipBridge->sendKeyAction(
+            static_cast<int32_t>(normKey),
+            pressed,
+            static_cast<uint16_t>(static_cast<uint32_t>(modifiers) & 0xFFFFu));
+    }
+}
+
 void WaylandCompositor::injectTextPreedit(const std::string& text, int cursorBegin, int cursorEnd) {
+    if (impl_->imeClipBridge) {
+        impl_->imeClipBridge->sendPreedit(text, cursorBegin, cursorEnd);
+    }
     impl_->postTask([this, text, cursorBegin, cursorEnd]() {
         for (auto& [_, cl] : impl_->clients) {
             for (uint32_t tid : cl->textInputs) {
@@ -1695,6 +1749,9 @@ void WaylandCompositor::injectTextPreedit(const std::string& text, int cursorBeg
 }
 
 void WaylandCompositor::injectTextCommit(const std::string& text) {
+    if (impl_->imeClipBridge) {
+        impl_->imeClipBridge->sendCommit(text);
+    }
     impl_->postTask([this, text]() {
         for (auto& [_, cl] : impl_->clients) {
             for (uint32_t tid : cl->textInputs) {
@@ -1711,6 +1768,9 @@ void WaylandCompositor::injectTextCommit(const std::string& text) {
 }
 
 void WaylandCompositor::setHostClipboard(const std::string& text) {
+    if (impl_->imeClipBridge) {
+        impl_->imeClipBridge->sendHostClipboard(text);
+    }
     impl_->postTask([this, text]() {
         impl_->hostClipboardText = text;
         for (auto& [_, cl] : impl_->clients) {

@@ -94,6 +94,8 @@ target_link_libraries(pocketlx_jni
 add_library(pocketlx_display SHARED
     display/gpu_presenter.cpp
     display/wayland_wire.cpp
+    display/seat_bridge.cpp
+    display/ime_clipboard_bridge.cpp
     display/wayland_compositor.cpp
     display/gpu_server.cpp
     display/display_jni.cpp

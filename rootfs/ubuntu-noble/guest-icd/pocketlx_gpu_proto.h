@@ -244,7 +244,7 @@ typedef enum GpuCmdStreamOpcode {
     CMD_EXECUTE_COMMANDS            = 46,
     CMD_SET_CULL_MODE               = 47,
     CMD_SET_FRONT_FACE              = 48,
-    CMD_SET_PRIMITIVE_TOPOLOGY     = 49,
+    CMD_SET_PRIMITIVE_TOPOLOGY      = 49,
     CMD_SET_VIEWPORT_WITH_COUNT     = 50,
     CMD_SET_SCISSOR_WITH_COUNT      = 51,
     CMD_SET_DEPTH_TEST_ENABLE       = 52,
