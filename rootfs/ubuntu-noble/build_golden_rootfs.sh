@@ -145,6 +145,8 @@ chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail 
         dbus-x11 \
         mesa-vulkan-drivers \
         libgl1-mesa-dri \
+        libvulkan1 \
+        libx11-xcb1 \
         vulkan-tools \
         fonts-noto-cjk \
         fonts-wqy-zenhei \
@@ -172,20 +174,42 @@ CHROMIUM_POLICY="$(chroot "$ROOTFS" apt-cache policy chromium)"
 echo "$FIREFOX_POLICY"
 echo "$CHROMIUM_POLICY"
 
-if ! echo "$FIREFOX_POLICY" | grep -q "packages.mozilla.org"; then
-    echo "ERROR: firefox did not resolve from packages.mozilla.org!" >&2
+FF_INSTALLED="$(echo "$FIREFOX_POLICY" | awk -F': ' '/Installed:/ {print $2; exit}')"
+FF_CANDIDATE="$(echo "$FIREFOX_POLICY" | awk -F': ' '/Candidate:/ {print $2; exit}')"
+FF_SELECTED="$(echo "$FIREFOX_POLICY" | awk '/^\s*\*\*\*/ {getline; print; exit}')"
+
+CR_INSTALLED="$(echo "$CHROMIUM_POLICY" | awk -F': ' '/Installed:/ {print $2; exit}')"
+CR_CANDIDATE="$(echo "$CHROMIUM_POLICY" | awk -F': ' '/Candidate:/ {print $2; exit}')"
+CR_SELECTED="$(echo "$CHROMIUM_POLICY" | awk '/^\s*\*\*\*/ {getline; print; exit}')"
+
+if [ -z "$FF_INSTALLED" ] || [ "$FF_INSTALLED" = "(none)" ] || echo "$FF_INSTALLED" | grep -qi "snap"; then
+    echo "ERROR: firefox Installed version invalid or snap: '$FF_INSTALLED'" >&2
     exit 1
 fi
-if echo "$FIREFOX_POLICY" | grep -qi "snap"; then
-    echo "ERROR: firefox policy references snap!" >&2
+if [ -z "$FF_CANDIDATE" ] || [ "$FF_CANDIDATE" = "(none)" ] || echo "$FF_CANDIDATE" | grep -qi "snap"; then
+    echo "ERROR: firefox Candidate version invalid or snap: '$FF_CANDIDATE'" >&2
     exit 1
 fi
-if ! echo "$CHROMIUM_POLICY" | grep -qi "xtradeb"; then
-    echo "ERROR: chromium did not resolve from xtradeb PPA!" >&2
+if ! echo "$FF_SELECTED" | grep -q "packages.mozilla.org"; then
+    echo "ERROR: firefox selected source is not packages.mozilla.org: '$FF_SELECTED'" >&2
     exit 1
 fi
-if chroot "$ROOTFS" dpkg -l | grep -qE '^ii[[:space:]]+snapd([[:space:]]|$)'; then
-    echo "ERROR: snapd is installed in rootfs!" >&2
+
+if [ -z "$CR_INSTALLED" ] || [ "$CR_INSTALLED" = "(none)" ] || echo "$CR_INSTALLED" | grep -qi "snap"; then
+    echo "ERROR: chromium Installed version invalid or snap: '$CR_INSTALLED'" >&2
+    exit 1
+fi
+if [ -z "$CR_CANDIDATE" ] || [ "$CR_CANDIDATE" = "(none)" ] || echo "$CR_CANDIDATE" | grep -qi "snap"; then
+    echo "ERROR: chromium Candidate version invalid or snap: '$CR_CANDIDATE'" >&2
+    exit 1
+fi
+if ! echo "$CR_SELECTED" | grep -qi "xtradeb"; then
+    echo "ERROR: chromium selected source is not xtradeb PPA: '$CR_SELECTED'" >&2
+    exit 1
+fi
+
+if chroot "$ROOTFS" dpkg -l | grep -qE '^ii[[:space:]]+(snapd|tightvncserver|tigervnc[^[:space:]]*|x11vnc|vnc4server)([[:space:]]|$)'; then
+    echo "ERROR: Forbidden snapd or VNC package found in rootfs!" >&2
     exit 1
 fi
 
@@ -260,10 +284,26 @@ if [ -d "$SCRIPT_DIR/guest-icd" ]; then
         cmake --build "$WORK_DIR/build-guest-icd" --parallel
         cmake --install "$WORK_DIR/build-guest-icd" --prefix "$ROOTFS/usr"
     elif [ -f "$SCRIPT_DIR/guest-icd/Makefile" ]; then
-        make -C "$SCRIPT_DIR/guest-icd" install DESTDIR="$ROOTFS"
+        ICD_CC="${CC:-gcc}"
+        if [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ] && command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+            ICD_CC="aarch64-linux-gnu-gcc"
+        fi
+        make -C "$SCRIPT_DIR/guest-icd" clean
+        make -C "$SCRIPT_DIR/guest-icd" CC="$ICD_CC" all
+        make -C "$SCRIPT_DIR/guest-icd" CC="$ICD_CC" install DESTDIR="$ROOTFS"
+    fi
+    if [ ! -s "$ROOTFS/usr/lib/aarch64-linux-gnu/libvulkan_pocketlx.so" ] || \
+       [ ! -s "$ROOTFS/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json" ]; then
+        echo "ERROR: M3 guest-icd artifacts missing after install!" >&2
+        exit 1
+    fi
+    if grep -q "LIBGL_ALWAYS_SOFTWARE" "$ROOTFS/usr/local/bin/pocketlx-session-start" 2>/dev/null; then
+        echo "ERROR: Forbidden LIBGL_ALWAYS_SOFTWARE reference in pocketlx-session-start!" >&2
+        exit 1
     fi
 else
-    echo "Skipping guest-icd (not yet present; scheduled for M3)."
+    echo "ERROR: M3 guest-icd directory missing at $SCRIPT_DIR/guest-icd" >&2
+    exit 1
 fi
 
 if [ -d "$SCRIPT_DIR/guest-bridges" ]; then

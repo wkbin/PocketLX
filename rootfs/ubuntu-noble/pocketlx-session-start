@@ -5,6 +5,15 @@ set -euo pipefail
 # Runs inside the lxloader guest environment with host WaylandCompositor on /tmp/wayland-0
 # and host PocketLxGpuServer on /tmp/.pocketlx_gpu.
 
+LOG_FILE="/tmp/pocketlx_session.log"
+: > "$LOG_FILE" 2>/dev/null || true
+
+log_msg() {
+    local ts
+    ts="$(date -u +%H:%M:%S 2>/dev/null || echo 00:00:00)"
+    printf '[%s] pocketlx-session-start: %s\n' "$ts" "$*" | tee -a "$LOG_FILE" >&2
+}
+
 export HOME="${HOME:-/root}"
 export USER="${USER:-root}"
 export LOGNAME="${LOGNAME:-$USER}"
@@ -13,6 +22,9 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
 # Locale & CJK defaults
 export LANG="${LANG:-zh_CN.UTF-8}"
 export LC_ALL="${LC_ALL:-$LANG}"
+
+# Never allow software GL override
+unset LIBGL_ALWAYS_SOFTWARE || true
 
 # Wayland / X11 / GPU / Zink environment
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
@@ -40,8 +52,10 @@ export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" /tmp/.X11-unix /run/dbus
-chmod 1777 /tmp/.X11-unix || true
-chmod 0700 "$XDG_RUNTIME_DIR" || true
+chmod 1777 /tmp /tmp/.X11-unix || true
+if [ "$XDG_RUNTIME_DIR" != "/tmp" ]; then
+    chmod 0700 "$XDG_RUNTIME_DIR" || true
+fi
 
 # Clean stale X11 lock files from crashed sessions
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
@@ -58,6 +72,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+log_msg "Starting session (WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY VK_ICD_FILENAMES=$VK_ICD_FILENAMES GALLIUM_DRIVER=$GALLIUM_DRIVER)"
+
 # Wait briefly for host Wayland socket if launched concurrently with display init
 for _ in $(seq 1 50); do
     if [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
@@ -67,8 +83,22 @@ for _ in $(seq 1 50); do
 done
 
 if [ ! -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
-    echo "pocketlx-session-start: ERROR Wayland socket ${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY} not found" >&2
+    log_msg "ERROR Wayland socket ${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY} not found"
     exit 1
+fi
+
+# Wait briefly for host PocketLxGpuServer socket
+for _ in $(seq 1 50); do
+    if [ -S /tmp/.pocketlx_gpu ]; then
+        break
+    fi
+    sleep 0.1
+done
+
+if [ ! -S /tmp/.pocketlx_gpu ]; then
+    log_msg "WARNING /tmp/.pocketlx_gpu socket not found; Vulkan/Zink GPU calls may fail"
+else
+    log_msg "Connected sockets ready: ${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY} and /tmp/.pocketlx_gpu"
 fi
 
 # Start session D-Bus if not already running
@@ -80,10 +110,11 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     if [ -n "$DBUS_PID" ]; then
         CHILD_PIDS+=("$DBUS_PID")
     fi
+    log_msg "D-Bus session started (pid=$DBUS_PID)"
 fi
 
 # Start rootless Xwayland attached to PocketLX WaylandCompositor
-Xwayland "$DISPLAY" -ac -noreset -nolisten tcp >/tmp/pocketlx-xwayland.log 2>&1 &
+Xwayland "$DISPLAY" -ac -noreset -nolisten tcp >>"$LOG_FILE" 2>&1 &
 XWAYLAND_PID=$!
 CHILD_PIDS+=("$XWAYLAND_PID")
 
@@ -92,23 +123,32 @@ for _ in $(seq 1 50); do
         break
     fi
     if ! kill -0 "$XWAYLAND_PID" 2>/dev/null; then
-        echo "pocketlx-session-start: ERROR Xwayland exited prematurely" >&2
-        cat /tmp/pocketlx-xwayland.log >&2 || true
+        log_msg "ERROR Xwayland exited prematurely"
         exit 1
     fi
     sleep 0.1
 done
 
+if [ ! -S /tmp/.X11-unix/X0 ]; then
+    log_msg "ERROR Xwayland socket /tmp/.X11-unix/X0 not ready in time"
+    exit 1
+fi
+log_msg "Xwayland ready on $DISPLAY (pid=$XWAYLAND_PID)"
+
 # Start optional M4 guest bridges (IME & Clipboard) when installed
 if command -v pocketlx-ime-bridge >/dev/null 2>&1; then
-    pocketlx-ime-bridge >/tmp/pocketlx-ime-bridge.log 2>&1 &
+    pocketlx-ime-bridge >>/tmp/pocketlx-ime-bridge.log 2>&1 &
     CHILD_PIDS+=("$!")
 fi
 
 if command -v pocketlx-clip-bridge >/dev/null 2>&1; then
-    pocketlx-clip-bridge >/tmp/pocketlx-clip-bridge.log 2>&1 &
+    pocketlx-clip-bridge >>/tmp/pocketlx-clip-bridge.log 2>&1 &
     CHILD_PIDS+=("$!")
 fi
 
 # Launch XFCE4 desktop session
-exec startxfce4
+log_msg "Launching startxfce4..."
+startxfce4 >>"$LOG_FILE" 2>&1 &
+XFCE_PID=$!
+CHILD_PIDS+=("$XFCE_PID")
+wait "$XFCE_PID"

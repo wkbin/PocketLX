@@ -2,10 +2,23 @@ package io.github.wkbin.pocketlx
 
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class DesktopLaunchConfig(
+    val waylandDisplay: String = "wayland-0",
+    val display: String = ":0",
+    val xdgRuntimeDir: String = "/tmp",
+    val locale: String = "zh_CN.UTF-8",
+    val sessionStartCommand: String = "/usr/local/bin/pocketlx-session-start",
+    val extraEnv: Map<String, String> = emptyMap()
+)
+
 class PocketLxSession(
     private val loaderPath: String,
     private val rootfsPath: String
 ) {
+    companion object {
+        private val FORBIDDEN_SOFTWARE_ENV_KEYS = setOf("LIBGL_ALWAYS_SOFTWARE")
+    }
+
     private var masterFd: Int = -1
     private var childPid: Int = -1
     private val running = AtomicBoolean(false)
@@ -34,13 +47,33 @@ class PocketLxSession(
         onExit: (Int) -> Unit,
         debugLog: Boolean = false
     ): Boolean {
-        stop()
-        val pair = PocketLxNative.nativeSpawn(
-            loaderPath = loaderPath,
-            rootfsPath = rootfsPath,
+        return startCommand(
             guestCmd = guestCmd,
             args = args,
             env = emptyArray(),
+            onOutput = onOutput,
+            onExit = onExit,
+            debugLog = debugLog,
+            targetRootfsPath = rootfsPath
+        )
+    }
+
+    fun startCommand(
+        guestCmd: String,
+        args: Array<String>,
+        env: Array<String>,
+        onOutput: (String) -> Unit,
+        onExit: (Int) -> Unit,
+        debugLog: Boolean = false,
+        targetRootfsPath: String = rootfsPath
+    ): Boolean {
+        stop()
+        val pair = PocketLxNative.nativeSpawn(
+            loaderPath = loaderPath,
+            rootfsPath = targetRootfsPath,
+            guestCmd = guestCmd,
+            args = args,
+            env = env,
             rows = 36,
             cols = 100,
             debugLog = debugLog
@@ -65,6 +98,67 @@ class PocketLxSession(
             start()
         }
         return true
+    }
+
+    fun startUbuntuDesktopSession(
+        ubuntuRootfsPath: String = rootfsPath,
+        config: DesktopLaunchConfig = DesktopLaunchConfig(),
+        onOutput: (String) -> Unit,
+        onExit: (Int) -> Unit,
+        debugLog: Boolean = false
+    ): Boolean {
+        val env = buildUbuntuDesktopEnv(config)
+        return startCommand(
+            guestCmd = "/bin/sh",
+            args = arrayOf("-lc", config.sessionStartCommand),
+            env = env,
+            onOutput = onOutput,
+            onExit = onExit,
+            debugLog = debugLog,
+            targetRootfsPath = ubuntuRootfsPath
+        )
+    }
+
+    fun buildUbuntuDesktopEnv(config: DesktopLaunchConfig = DesktopLaunchConfig()): Array<String> {
+        val envMap = linkedMapOf(
+            "HOME" to "/root",
+            "USER" to "root",
+            "LOGNAME" to "root",
+            "TERM" to "xterm-256color",
+            "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "LANG" to config.locale,
+            "LC_ALL" to config.locale,
+            "XDG_RUNTIME_DIR" to config.xdgRuntimeDir,
+            "WAYLAND_DISPLAY" to config.waylandDisplay,
+            "DISPLAY" to config.display,
+            "VK_ICD_FILENAMES" to "/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json",
+            "MESA_LOADER_DRIVER_OVERRIDE" to "zink",
+            "GALLIUM_DRIVER" to "zink",
+            "LIBGL_KOPPER_DRI2" to "1",
+            "GDK_BACKEND" to "x11",
+            "QT_QPA_PLATFORM" to "xcb",
+            "MOZ_ENABLE_WAYLAND" to "1",
+            "XMODIFIERS" to "@im=pocketlx",
+            "GTK_IM_MODULE" to "xim",
+            "QT_IM_MODULE" to "xim",
+            "XDG_CURRENT_DESKTOP" to "XFCE",
+            "XDG_SESSION_TYPE" to "x11"
+        )
+
+        for ((rawKey, rawVal) in config.extraEnv) {
+            val key = rawKey.trim()
+            if (key.isEmpty() || FORBIDDEN_SOFTWARE_ENV_KEYS.contains(key)) continue
+            if ((key == "GALLIUM_DRIVER" || key == "MESA_LOADER_DRIVER_OVERRIDE") &&
+                (rawVal.equals("llvmpipe", ignoreCase = true) ||
+                    rawVal.equals("softpipe", ignoreCase = true) ||
+                    rawVal.equals("swrast", ignoreCase = true))
+            ) {
+                continue
+            }
+            envMap[key] = rawVal
+        }
+
+        return envMap.entries.map { "${it.key}=${it.value}" }.toTypedArray()
     }
 
     fun runCommandBlocking(

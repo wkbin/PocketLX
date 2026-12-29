@@ -1,0 +1,9 @@
+*.sh text eol=lf
+*.conf text eol=lf
+*.xml text eol=lf
+*.json text eol=lf
+*.h text eol=lf
+*.c text eol=lf
+*.cpp text eol=lf
+Makefile text eol=lf
+rootfs/ubuntu-noble/pocketlx-session-start text eol=lf

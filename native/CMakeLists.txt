@@ -85,3 +85,38 @@ target_link_libraries(pocketlx_jni
     c
     m
 )
+
+# ---------------------------------------------------------------------------
+# Target 3: libpocketlx_display.so
+# Host Native GPU Display Presenter (Vulkan 1.1+ / GLES 3.2), C++20 Wayland
+# Compositor, and PocketLxGpuServer (/tmp/.pocketlx_gpu memfd ring + AHB).
+# ---------------------------------------------------------------------------
+add_library(pocketlx_display SHARED
+    display/gpu_presenter.cpp
+    display/wayland_wire.cpp
+    display/wayland_compositor.cpp
+    display/gpu_server.cpp
+    display/display_jni.cpp
+)
+
+target_include_directories(pocketlx_display PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/display"
+)
+
+target_compile_options(pocketlx_display PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter>
+)
+
+target_link_options(pocketlx_display PRIVATE
+    -Wl,-z,max-page-size=16384
+)
+
+target_link_libraries(pocketlx_display
+    android
+    EGL
+    GLESv3
+    vulkan
+    log
+    c
+    m
+)

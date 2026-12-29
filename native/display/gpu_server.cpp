@@ -1,0 +1,2485 @@
+#include "gpu_server.h"
+#include "pocketlx_gpu_proto.h"
+
+#include <android/hardware_buffer.h>
+#include <android/log.h>
+#include <errno.h>
+#include <linux/futex.h>
+#include <linux/memfd.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketLX_GPU", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketLX_GPU", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketLX_GPU", __VA_ARGS__)
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+
+namespace pocketlx {
+
+namespace {
+
+int createMemfd(const char* name) {
+    return static_cast<int>(syscall(SYS_memfd_create, name, MFD_CLOEXEC));
+}
+
+int futexWait(volatile uint32_t* addr, uint32_t expected, int timeoutMs) {
+    struct timespec ts{};
+    ts.tv_sec = timeoutMs / 1000;
+    ts.tv_nsec = (timeoutMs % 1000) * 1000000L;
+    return static_cast<int>(syscall(SYS_futex, addr, FUTEX_WAIT, expected, &ts, nullptr, 0));
+}
+
+void futexWake(volatile uint32_t* addr, int count) {
+    syscall(SYS_futex, addr, FUTEX_WAKE, count, nullptr, nullptr, 0);
+}
+
+class PayloadReader {
+public:
+    PayloadReader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
+
+    template <typename T>
+    bool readPod(T& out) {
+        if (pos_ + sizeof(T) > size_) return false;
+        std::memcpy(&out, data_ + pos_, sizeof(T));
+        pos_ += sizeof(T);
+        return true;
+    }
+
+    bool readBytes(void* dst, size_t len) {
+        if (len > size_ - pos_) return false;
+        if (len > 0) std::memcpy(dst, data_ + pos_, len);
+        pos_ += len;
+        return true;
+    }
+
+    const uint8_t* ptr(size_t len) {
+        if (len > size_ - pos_) return nullptr;
+        const uint8_t* p = data_ + pos_;
+        pos_ += len;
+        return p;
+    }
+
+    size_t remaining() const { return size_ - pos_; }
+
+private:
+    const uint8_t* data_;
+    size_t size_;
+    size_t pos_ = 0;
+};
+
+class PayloadWriter {
+public:
+    explicit PayloadWriter(uint8_t* dst, size_t cap) : dst_(dst), cap_(cap) {}
+
+    template <typename T>
+    bool writePod(const T& val) {
+        if (pos_ + sizeof(T) > cap_) return false;
+        std::memcpy(dst_ + pos_, &val, sizeof(T));
+        pos_ += sizeof(T);
+        return true;
+    }
+
+    bool writeBytes(const void* src, size_t len) {
+        if (len > cap_ - pos_) return false;
+        if (len > 0) std::memcpy(dst_ + pos_, src, len);
+        pos_ += len;
+        return true;
+    }
+
+    uint32_t bytesWritten() const { return static_cast<uint32_t>(pos_); }
+
+private:
+    uint8_t* dst_;
+    size_t cap_;
+    size_t pos_ = 0;
+};
+
+struct HostMemAlloc {
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+    int memfd = -1;
+    void* shadowPtr = nullptr;
+    size_t shadowSize = 0;
+    void* hostMapped = nullptr;
+    bool hostCoherent = false;
+};
+
+struct HostSwapchainImage {
+    AHardwareBuffer* ahb = nullptr;
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    uint64_t bufferToken = 0;
+    uint64_t imageHandle = 0;
+};
+
+struct HostSwapchain {
+    uint64_t handle = 0;
+    uint64_t surfaceToken = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    uint32_t nextImageIdx = 0;
+    std::vector<HostSwapchainImage> images;
+    VkCommandPool presentCmdPool = VK_NULL_HANDLE;
+    VkFence presentFence = VK_NULL_HANDLE;
+};
+
+struct ClientSession {
+    int sockFd = -1;
+    void* ringBase = MAP_FAILED;
+    PocketLxRingCtrl* ctrl = nullptr;
+    std::thread worker;
+    std::atomic<bool> finished{false};
+
+    uint64_t nextHandle = 1;
+    std::unordered_map<uint64_t, HostMemAlloc> memories;
+    std::unordered_map<uint64_t, VkBuffer> buffers;
+    std::unordered_map<uint64_t, VkBufferView> bufferViews;
+    std::unordered_map<uint64_t, VkImage> images;
+    std::unordered_map<uint64_t, VkImageView> imageViews;
+    std::unordered_map<uint64_t, VkSampler> samplers;
+    std::unordered_map<uint64_t, VkShaderModule> shaderModules;
+    std::unordered_map<uint64_t, VkDescriptorSetLayout> descSetLayouts;
+    std::unordered_map<uint64_t, VkPipelineLayout> pipelineLayouts;
+    std::unordered_map<uint64_t, VkDescriptorPool> descPools;
+    std::unordered_map<uint64_t, VkDescriptorSet> descSets;
+    std::unordered_map<uint64_t, VkRenderPass> renderPasses;
+    std::unordered_map<uint64_t, VkFramebuffer> framebuffers;
+    std::unordered_map<uint64_t, VkPipeline> pipelines;
+    std::unordered_map<uint64_t, VkPipelineCache> pipelineCaches;
+    std::unordered_map<uint64_t, VkCommandPool> commandPools;
+    std::unordered_map<uint64_t, std::pair<VkCommandPool, VkCommandBuffer>> commandBuffers;
+    std::unordered_map<uint64_t, VkFence> fences;
+    std::unordered_map<uint64_t, VkSemaphore> semaphores;
+    std::unordered_map<uint64_t, VkEvent> events;
+    std::unordered_map<uint64_t, VkQueryPool> queryPools;
+    std::unordered_map<uint64_t, HostSwapchain> swapchains;
+
+    VkCommandPool internalCmdPool = VK_NULL_HANDLE;
+};
+
+void ringCopyOut(const uint8_t* ringBuf, uint32_t ringSize, uint32_t tail, void* dst, uint32_t len) {
+    uint32_t off = tail % ringSize;
+    uint32_t first = std::min(len, ringSize - off);
+    std::memcpy(dst, ringBuf + off, first);
+    if (len > first) {
+        std::memcpy(static_cast<uint8_t*>(dst) + first, ringBuf, len - first);
+    }
+}
+
+uint32_t findMemTypeIdx(const VkPhysicalDeviceMemoryProperties& props, uint32_t bits, VkMemoryPropertyFlags flags) {
+    for (uint32_t i = 0; i < props.memoryTypeCount; ++i) {
+        if ((bits & (1u << i)) && ((props.memoryTypes[i].propertyFlags & flags) == flags)) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+} // namespace
+
+struct PocketLxGpuServer::Impl {
+    std::string socketPath;
+    GpuPresenter& presenter;
+    WaylandCompositor& compositor;
+
+    int listenFd = -1;
+    std::atomic<bool> running{false};
+    std::thread acceptThread;
+
+    std::mutex sessionsMutex;
+    std::vector<std::unique_ptr<ClientSession>> sessions;
+    std::atomic<uint64_t> nextAhbToken{1};
+
+    Impl(std::string path, GpuPresenter& pres, WaylandCompositor& comp)
+        : socketPath(std::move(path)), presenter(pres), compositor(comp) {}
+
+    bool sendHandshake(int clientFd, int memfd) {
+        PocketLxGpuHandshake hs{};
+        hs.magic = POCKETLX_GPU_HANDSHAKE_MAGIC;
+        hs.version = POCKETLX_GPU_PROTO_VERSION;
+        hs.ring_bytes = POCKETLX_GPU_RING_BYTES;
+        hs.max_payload = POCKETLX_GPU_MAX_PAYLOAD;
+
+        struct iovec iov{};
+        iov.iov_base = &hs;
+        iov.iov_len = sizeof(hs);
+
+        char cmsgBuf[CMSG_SPACE(sizeof(int))]{};
+        struct msghdr msg{};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsgBuf;
+        msg.msg_controllen = sizeof(cmsgBuf);
+
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        std::memcpy(CMSG_DATA(cmsg), &memfd, sizeof(int));
+
+        ssize_t n = ::sendmsg(clientFd, &msg, MSG_NOSIGNAL);
+        return n == sizeof(hs);
+    }
+
+    bool recvAncillaryFds(int clientFd, int count, std::vector<int>& outFds) {
+        if (count <= 0) return true;
+        char dummy[64];
+        struct iovec iov{dummy, sizeof(dummy)};
+        std::vector<char> cmsgBuf(CMSG_SPACE(sizeof(int) * static_cast<size_t>(count)), 0);
+        struct msghdr msg{};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsgBuf.data();
+        msg.msg_controllen = static_cast<socklen_t>(cmsgBuf.size());
+
+        ssize_t n = ::recvmsg(clientFd, &msg, 0);
+        if (n <= 0) return false;
+
+        for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+            if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+                size_t dataLen = cmsg->cmsg_len - CMSG_LEN(0);
+                size_t nFds = dataLen / sizeof(int);
+                const int* fds = reinterpret_cast<const int*>(CMSG_DATA(cmsg));
+                for (size_t i = 0; i < nFds; ++i) {
+                    outFds.push_back(fds[i]);
+                }
+            }
+        }
+        return static_cast<int>(outFds.size()) >= count;
+    }
+
+    void syncShadowToHost(ClientSession& s) {
+        VkDevice dev = presenter.vkDevice();
+        if (dev == VK_NULL_HANDLE) return;
+        for (auto& [_, mem] : s.memories) {
+            if (mem.shadowPtr && mem.hostMapped) {
+                size_t copyBytes = std::min<size_t>(mem.shadowSize, static_cast<size_t>(mem.size));
+                std::memcpy(mem.hostMapped, mem.shadowPtr, copyBytes);
+                if (!mem.hostCoherent) {
+                    VkMappedMemoryRange rng{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem.mem, 0, VK_WHOLE_SIZE};
+                    vkFlushMappedMemoryRanges(dev, 1, &rng);
+                }
+            }
+        }
+    }
+
+    void syncHostToShadow(ClientSession& s) {
+        VkDevice dev = presenter.vkDevice();
+        if (dev == VK_NULL_HANDLE) return;
+        for (auto& [_, mem] : s.memories) {
+            if (mem.shadowPtr && mem.hostMapped) {
+                if (!mem.hostCoherent) {
+                    VkMappedMemoryRange rng{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem.mem, 0, VK_WHOLE_SIZE};
+                    vkInvalidateMappedMemoryRanges(dev, 1, &rng);
+                }
+                size_t copyBytes = std::min<size_t>(mem.shadowSize, static_cast<size_t>(mem.size));
+                std::memcpy(mem.shadowPtr, mem.hostMapped, copyBytes);
+            }
+        }
+    }
+
+    void cleanupClientResources(ClientSession& s) {
+        VkDevice dev = presenter.vkDevice();
+        if (dev != VK_NULL_HANDLE) {
+            std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
+            vkDeviceWaitIdle(dev);
+
+            for (auto& [_, sc] : s.swapchains) {
+                for (auto& img : sc.images) {
+                    if (img.bufferToken) compositor.unregisterAhbBuffer(img.bufferToken);
+                    if (img.image != VK_NULL_HANDLE) vkDestroyImage(dev, img.image, nullptr);
+                    if (img.mem != VK_NULL_HANDLE) vkFreeMemory(dev, img.mem, nullptr);
+                    if (img.ahb) AHardwareBuffer_release(img.ahb);
+                }
+                if (sc.presentFence != VK_NULL_HANDLE) vkDestroyFence(dev, sc.presentFence, nullptr);
+                if (sc.presentCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(dev, sc.presentCmdPool, nullptr);
+            }
+            for (auto& [_, p] : s.pipelines) vkDestroyPipeline(dev, p, nullptr);
+            for (auto& [_, pc] : s.pipelineCaches) vkDestroyPipelineCache(dev, pc, nullptr);
+            for (auto& [_, fb] : s.framebuffers) vkDestroyFramebuffer(dev, fb, nullptr);
+            for (auto& [_, rp] : s.renderPasses) vkDestroyRenderPass(dev, rp, nullptr);
+            for (auto& [_, dp] : s.descPools) vkDestroyDescriptorPool(dev, dp, nullptr);
+            for (auto& [_, pl] : s.pipelineLayouts) vkDestroyPipelineLayout(dev, pl, nullptr);
+            for (auto& [_, dsl] : s.descSetLayouts) vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+            for (auto& [_, sm] : s.shaderModules) vkDestroyShaderModule(dev, sm, nullptr);
+            for (auto& [_, smp] : s.samplers) vkDestroySampler(dev, smp, nullptr);
+            for (auto& [_, iv] : s.imageViews) vkDestroyImageView(dev, iv, nullptr);
+            for (auto& [_, img] : s.images) vkDestroyImage(dev, img, nullptr);
+            for (auto& [_, bv] : s.bufferViews) vkDestroyBufferView(dev, bv, nullptr);
+            for (auto& [_, buf] : s.buffers) vkDestroyBuffer(dev, buf, nullptr);
+            for (auto& [_, qp] : s.queryPools) vkDestroyQueryPool(dev, qp, nullptr);
+            for (auto& [_, ev] : s.events) vkDestroyEvent(dev, ev, nullptr);
+            for (auto& [_, sem] : s.semaphores) vkDestroySemaphore(dev, sem, nullptr);
+            for (auto& [_, f] : s.fences) vkDestroyFence(dev, f, nullptr);
+            for (auto& [_, cp] : s.commandPools) vkDestroyCommandPool(dev, cp, nullptr);
+            if (s.internalCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(dev, s.internalCmdPool, nullptr);
+            for (auto& [_, m] : s.memories) {
+                if (m.hostMapped && m.mem != VK_NULL_HANDLE) vkUnmapMemory(dev, m.mem);
+                if (m.mem != VK_NULL_HANDLE) vkFreeMemory(dev, m.mem, nullptr);
+                if (m.shadowPtr && m.shadowPtr != MAP_FAILED) munmap(m.shadowPtr, m.shadowSize);
+                if (m.memfd >= 0) ::close(m.memfd);
+            }
+        } else {
+            for (auto& [_, m] : s.memories) {
+                if (m.shadowPtr && m.shadowPtr != MAP_FAILED) munmap(m.shadowPtr, m.shadowSize);
+                if (m.memfd >= 0) ::close(m.memfd);
+            }
+        }
+        s.swapchains.clear();
+        s.pipelines.clear();
+        s.pipelineCaches.clear();
+        s.framebuffers.clear();
+        s.renderPasses.clear();
+        s.descPools.clear();
+        s.descSets.clear();
+        s.pipelineLayouts.clear();
+        s.descSetLayouts.clear();
+        s.shaderModules.clear();
+        s.samplers.clear();
+        s.imageViews.clear();
+        s.images.clear();
+        s.bufferViews.clear();
+        s.buffers.clear();
+        s.queryPools.clear();
+        s.events.clear();
+        s.semaphores.clear();
+        s.fences.clear();
+        s.commandBuffers.clear();
+        s.commandPools.clear();
+        s.memories.clear();
+        s.internalCmdPool = VK_NULL_HANDLE;
+    }
+
+    bool replayCmdStream(ClientSession& s, VkCommandBuffer cmd, const uint8_t* stream, size_t streamLen) {
+        PayloadReader r(stream, streamLen);
+        while (r.remaining() >= sizeof(GpuCmdStreamPacket)) {
+            GpuCmdStreamPacket pkt{};
+            if (!r.readPod(pkt)) return false;
+            const uint8_t* pData = r.ptr(pkt.payload_bytes);
+            if (!pData) return false;
+            PayloadReader pr(pData, pkt.payload_bytes);
+
+            switch (static_cast<GpuCmdStreamOpcode>(pkt.sub_opcode)) {
+                case CMD_BEGIN_COMMAND_BUFFER: {
+                    uint32_t flags = 0;
+                    pr.readPod(flags);
+                    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                                flags | VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+                    vkBeginCommandBuffer(cmd, &bi);
+                    break;
+                }
+                case CMD_END_COMMAND_BUFFER: {
+                    vkEndCommandBuffer(cmd);
+                    break;
+                }
+                case CMD_BIND_PIPELINE: {
+                    uint32_t bindPt = 0;
+                    uint64_t pipeH = 0;
+                    if (pr.readPod(bindPt) && pr.readPod(pipeH)) {
+                        auto it = s.pipelines.find(pipeH);
+                        if (it != s.pipelines.end()) {
+                            vkCmdBindPipeline(cmd, static_cast<VkPipelineBindPoint>(bindPt), it->second);
+                        }
+                    }
+                    break;
+                }
+                case CMD_SET_VIEWPORT: {
+                    uint32_t first = 0, count = 0;
+                    if (pr.readPod(first) && pr.readPod(count) && count <= 16) {
+                        std::vector<VkViewport> vps(count);
+                        if (pr.readBytes(vps.data(), count * sizeof(VkViewport))) {
+                            vkCmdSetViewport(cmd, first, count, vps.data());
+                        }
+                    }
+                    break;
+                }
+                case CMD_SET_SCISSOR: {
+                    uint32_t first = 0, count = 0;
+                    if (pr.readPod(first) && pr.readPod(count) && count <= 16) {
+                        std::vector<VkRect2D> scs(count);
+                        if (pr.readBytes(scs.data(), count * sizeof(VkRect2D))) {
+                            vkCmdSetScissor(cmd, first, count, scs.data());
+                        }
+                    }
+                    break;
+                }
+                case CMD_SET_LINE_WIDTH: {
+                    float w = 1.0f;
+                    if (pr.readPod(w)) vkCmdSetLineWidth(cmd, w);
+                    break;
+                }
+                case CMD_SET_DEPTH_BIAS: {
+                    float c = 0, cl = 0, sl = 0;
+                    if (pr.readPod(c) && pr.readPod(cl) && pr.readPod(sl)) {
+                        vkCmdSetDepthBias(cmd, c, cl, sl);
+                    }
+                    break;
+                }
+                case CMD_SET_BLEND_CONSTANTS: {
+                    float bc[4]{};
+                    if (pr.readBytes(bc, sizeof(bc))) vkCmdSetBlendConstants(cmd, bc);
+                    break;
+                }
+                case CMD_SET_DEPTH_BOUNDS: {
+                    float mn = 0, mx = 1;
+                    if (pr.readPod(mn) && pr.readPod(mx)) vkCmdSetDepthBounds(cmd, mn, mx);
+                    break;
+                }
+                case CMD_SET_STENCIL_COMPARE_MASK: {
+                    uint32_t face = 0, mask = 0;
+                    if (pr.readPod(face) && pr.readPod(mask)) vkCmdSetStencilCompareMask(cmd, face, mask);
+                    break;
+                }
+                case CMD_SET_STENCIL_WRITE_MASK: {
+                    uint32_t face = 0, mask = 0;
+                    if (pr.readPod(face) && pr.readPod(mask)) vkCmdSetStencilWriteMask(cmd, face, mask);
+                    break;
+                }
+                case CMD_SET_STENCIL_REFERENCE: {
+                    uint32_t face = 0, ref = 0;
+                    if (pr.readPod(face) && pr.readPod(ref)) vkCmdSetStencilReference(cmd, face, ref);
+                    break;
+                }
+                case CMD_BIND_DESCRIPTOR_SETS: {
+                    uint32_t bindPt = 0, firstSet = 0, setCount = 0, dynCount = 0;
+                    uint64_t layoutH = 0;
+                    if (pr.readPod(bindPt) && pr.readPod(layoutH) && pr.readPod(firstSet) &&
+                        pr.readPod(setCount) && pr.readPod(dynCount) && setCount <= 32 && dynCount <= 64) {
+                        std::vector<VkDescriptorSet> sets;
+                        sets.reserve(setCount);
+                        for (uint32_t i = 0; i < setCount; ++i) {
+                            uint64_t sh = 0;
+                            if (!pr.readPod(sh)) break;
+                            auto it = s.descSets.find(sh);
+                            if (it != s.descSets.end()) sets.push_back(it->second);
+                        }
+                        std::vector<uint32_t> dynOffs(dynCount);
+                        if (dynCount > 0) pr.readBytes(dynOffs.data(), dynCount * sizeof(uint32_t));
+                        auto lIt = s.pipelineLayouts.find(layoutH);
+                        if (lIt != s.pipelineLayouts.end() && sets.size() == setCount) {
+                            vkCmdBindDescriptorSets(cmd, static_cast<VkPipelineBindPoint>(bindPt), lIt->second,
+                                                    firstSet, setCount, sets.data(), dynCount, dynOffs.data());
+                        }
+                    }
+                    break;
+                }
+                case CMD_BIND_INDEX_BUFFER: {
+                    uint64_t bufH = 0, off = 0;
+                    uint32_t idxType = 0;
+                    if (pr.readPod(bufH) && pr.readPod(off) && pr.readPod(idxType)) {
+                        auto it = s.buffers.find(bufH);
+                        if (it != s.buffers.end()) {
+                            vkCmdBindIndexBuffer(cmd, it->second, off, static_cast<VkIndexType>(idxType));
+                        }
+                    }
+                    break;
+                }
+                case CMD_BIND_VERTEX_BUFFERS: {
+                    uint32_t first = 0, count = 0;
+                    if (pr.readPod(first) && pr.readPod(count) && count <= 32) {
+                        std::vector<VkBuffer> bufs(count);
+                        std::vector<VkDeviceSize> offs(count);
+                        bool ok = true;
+                        for (uint32_t i = 0; i < count; ++i) {
+                            uint64_t bh = 0;
+                            if (!pr.readPod(bh) || !pr.readPod(offs[i])) { ok = false; break; }
+                            auto it = s.buffers.find(bh);
+                            if (it == s.buffers.end()) { ok = false; break; }
+                            bufs[i] = it->second;
+                        }
+                        if (ok && count > 0) vkCmdBindVertexBuffers(cmd, first, count, bufs.data(), offs.data());
+                    }
+                    break;
+                }
+                case CMD_DRAW: {
+                    uint32_t vc = 0, ic = 0, fv = 0, fi = 0;
+                    if (pr.readPod(vc) && pr.readPod(ic) && pr.readPod(fv) && pr.readPod(fi)) {
+                        vkCmdDraw(cmd, vc, ic, fv, fi);
+                    }
+                    break;
+                }
+                case CMD_DRAW_INDEXED: {
+                    uint32_t ic = 0, inst = 0, fi = 0, fiInst = 0;
+                    int32_t vo = 0;
+                    if (pr.readPod(ic) && pr.readPod(inst) && pr.readPod(fi) && pr.readPod(vo) && pr.readPod(fiInst)) {
+                        vkCmdDrawIndexed(cmd, ic, inst, fi, vo, fiInst);
+                    }
+                    break;
+                }
+                case CMD_DISPATCH: {
+                    uint32_t x = 1, y = 1, z = 1;
+                    if (pr.readPod(x) && pr.readPod(y) && pr.readPod(z)) vkCmdDispatch(cmd, x, y, z);
+                    break;
+                }
+                case CMD_COPY_BUFFER: {
+                    uint64_t srcH = 0, dstH = 0;
+                    uint32_t count = 0;
+                    if (pr.readPod(srcH) && pr.readPod(dstH) && pr.readPod(count) && count <= 64) {
+                        std::vector<VkBufferCopy> regs(count);
+                        if (pr.readBytes(regs.data(), count * sizeof(VkBufferCopy))) {
+                            auto sit = s.buffers.find(srcH);
+                            auto dit = s.buffers.find(dstH);
+                            if (sit != s.buffers.end() && dit != s.buffers.end()) {
+                                vkCmdCopyBuffer(cmd, sit->second, dit->second, count, regs.data());
+                            }
+                        }
+                    }
+                    break;
+                }
+                case CMD_COPY_BUFFER_TO_IMAGE: {
+                    uint64_t bufH = 0, imgH = 0;
+                    uint32_t layout = 0, count = 0;
+                    if (pr.readPod(bufH) && pr.readPod(imgH) && pr.readPod(layout) && pr.readPod(count) && count <= 64) {
+                        std::vector<VkBufferImageCopy> regs(count);
+                        if (pr.readBytes(regs.data(), count * sizeof(VkBufferImageCopy))) {
+                            auto bit = s.buffers.find(bufH);
+                            auto iit = s.images.find(imgH);
+                            if (bit != s.buffers.end() && iit != s.images.end()) {
+                                vkCmdCopyBufferToImage(cmd, bit->second, iit->second,
+                                                       static_cast<VkImageLayout>(layout), count, regs.data());
+                            }
+                        }
+                    }
+                    break;
+                }
+                case CMD_COPY_IMAGE_TO_BUFFER: {
+                    uint64_t imgH = 0, bufH = 0;
+                    uint32_t layout = 0, count = 0;
+                    if (pr.readPod(imgH) && pr.readPod(bufH) && pr.readPod(layout) && pr.readPod(count) && count <= 64) {
+                        std::vector<VkBufferImageCopy> regs(count);
+                        if (pr.readBytes(regs.data(), count * sizeof(VkBufferImageCopy))) {
+                            auto iit = s.images.find(imgH);
+                            auto bit = s.buffers.find(bufH);
+                            if (iit != s.images.end() && bit != s.buffers.end()) {
+                                vkCmdCopyImageToBuffer(cmd, iit->second, static_cast<VkImageLayout>(layout),
+                                                       bit->second, count, regs.data());
+                            }
+                        }
+                    }
+                    break;
+                }
+                case CMD_COPY_IMAGE: {
+                    uint64_t srcH = 0, dstH = 0;
+                    uint32_t srcL = 0, dstL = 0, count = 0;
+                    if (pr.readPod(srcH) && pr.readPod(srcL) && pr.readPod(dstH) && pr.readPod(dstL) && pr.readPod(count) && count <= 64) {
+                        std::vector<VkImageCopy> regs(count);
+                        if (pr.readBytes(regs.data(), count * sizeof(VkImageCopy))) {
+                            auto sit = s.images.find(srcH);
+                            auto dit = s.images.find(dstH);
+                            if (sit != s.images.end() && dit != s.images.end()) {
+                                vkCmdCopyImage(cmd, sit->second, static_cast<VkImageLayout>(srcL),
+                                               dit->second, static_cast<VkImageLayout>(dstL), count, regs.data());
+                            }
+                        }
+                    }
+                    break;
+                }
+                case CMD_BLIT_IMAGE: {
+                    uint64_t srcH = 0, dstH = 0;
+                    uint32_t srcL = 0, dstL = 0, count = 0, filter = 0;
+                    if (pr.readPod(srcH) && pr.readPod(srcL) && pr.readPod(dstH) && pr.readPod(dstL) &&
+                        pr.readPod(count) && pr.readPod(filter) && count <= 64) {
+                        std::vector<VkImageBlit> regs(count);
+                        if (pr.readBytes(regs.data(), count * sizeof(VkImageBlit))) {
+                            auto sit = s.images.find(srcH);
+                            auto dit = s.images.find(dstH);
+                            if (sit != s.images.end() && dit != s.images.end()) {
+                                vkCmdBlitImage(cmd, sit->second, static_cast<VkImageLayout>(srcL),
+                                               dit->second, static_cast<VkImageLayout>(dstL),
+                                               count, regs.data(), static_cast<VkFilter>(filter));
+                            }
+                        }
+                    }
+                    break;
+                }
+                case CMD_CLEAR_COLOR_IMAGE: {
+                    uint64_t imgH = 0;
+                    uint32_t layout = 0, count = 0;
+                    VkClearColorValue color{};
+                    if (pr.readPod(imgH) && pr.readPod(layout) && pr.readPod(color) && pr.readPod(count) && count <= 32) {
+                        std::vector<VkImageSubresourceRange> rngs(count);
+                        if (pr.readBytes(rngs.data(), count * sizeof(VkImageSubresourceRange))) {
+                            auto iit = s.images.find(imgH);
+                            if (iit != s.images.end()) {
+                                vkCmdClearColorImage(cmd, iit->second, static_cast<VkImageLayout>(layout), &color, count, rngs.data());
+                            }
+                        }
+                    }
+                    break;
+                }
+                case CMD_PIPELINE_BARRIER: {
+                    uint32_t srcStage = 0, dstStage = 0, depFlags = 0;
+                    uint32_t memCnt = 0, bufCnt = 0, imgCnt = 0;
+                    if (pr.readPod(srcStage) && pr.readPod(dstStage) && pr.readPod(depFlags) &&
+                        pr.readPod(memCnt) && pr.readPod(bufCnt) && pr.readPod(imgCnt) &&
+                        memCnt <= 32 && bufCnt <= 64 && imgCnt <= 64) {
+                        std::vector<VkMemoryBarrier> mbs(memCnt);
+                        for (uint32_t i = 0; i < memCnt; ++i) {
+                            mbs[i].sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                            pr.readPod(mbs[i].srcAccessMask);
+                            pr.readPod(mbs[i].dstAccessMask);
+                        }
+                        std::vector<VkBufferMemoryBarrier> bbs(bufCnt);
+                        for (uint32_t i = 0; i < bufCnt; ++i) {
+                            uint64_t bh = 0;
+                            bbs[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                            pr.readPod(bbs[i].srcAccessMask);
+                            pr.readPod(bbs[i].dstAccessMask);
+                            pr.readPod(bbs[i].srcQueueFamilyIndex);
+                            pr.readPod(bbs[i].dstQueueFamilyIndex);
+                            pr.readPod(bh);
+                            pr.readPod(bbs[i].offset);
+                            pr.readPod(bbs[i].size);
+                            auto it = s.buffers.find(bh);
+                            bbs[i].buffer = (it != s.buffers.end()) ? it->second : VK_NULL_HANDLE;
+                        }
+                        std::vector<VkImageMemoryBarrier> ibs(imgCnt);
+                        for (uint32_t i = 0; i < imgCnt; ++i) {
+                            uint64_t ih = 0;
+                            ibs[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                            pr.readPod(ibs[i].srcAccessMask);
+                            pr.readPod(ibs[i].dstAccessMask);
+                            pr.readPod(ibs[i].oldLayout);
+                            pr.readPod(ibs[i].newLayout);
+                            pr.readPod(ibs[i].srcQueueFamilyIndex);
+                            pr.readPod(ibs[i].dstQueueFamilyIndex);
+                            pr.readPod(ih);
+                            pr.readPod(ibs[i].subresourceRange);
+                            auto it = s.images.find(ih);
+                            ibs[i].image = (it != s.images.end()) ? it->second : VK_NULL_HANDLE;
+                        }
+                        vkCmdPipelineBarrier(cmd, srcStage, dstStage, depFlags,
+                                             memCnt, mbs.data(), bufCnt, bbs.data(), imgCnt, ibs.data());
+                    }
+                    break;
+                }
+                case CMD_PUSH_CONSTANTS: {
+                    uint64_t layoutH = 0;
+                    uint32_t stages = 0, offset = 0, size = 0;
+                    if (pr.readPod(layoutH) && pr.readPod(stages) && pr.readPod(offset) && pr.readPod(size) && size <= 512) {
+                        const uint8_t* vals = pr.ptr(size);
+                        auto it = s.pipelineLayouts.find(layoutH);
+                        if (vals && it != s.pipelineLayouts.end()) {
+                            vkCmdPushConstants(cmd, it->second, stages, offset, size, vals);
+                        }
+                    }
+                    break;
+                }
+                case CMD_BEGIN_RENDER_PASS: {
+                    uint64_t rpH = 0, fbH = 0;
+                    VkRect2D area{};
+                    uint32_t clearCnt = 0, contents = 0;
+                    if (pr.readPod(rpH) && pr.readPod(fbH) && pr.readPod(area) &&
+                        pr.readPod(clearCnt) && pr.readPod(contents) && clearCnt <= 16) {
+                        std::vector<VkClearValue> clears(clearCnt);
+                        if (clearCnt > 0) pr.readBytes(clears.data(), clearCnt * sizeof(VkClearValue));
+                        auto rpit = s.renderPasses.find(rpH);
+                        auto fbit = s.framebuffers.find(fbH);
+                        if (rpit != s.renderPasses.end() && fbit != s.framebuffers.end()) {
+                            VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr,
+                                                     rpit->second, fbit->second, area, clearCnt, clears.data()};
+                            vkCmdBeginRenderPass(cmd, &bi, static_cast<VkSubpassContents>(contents));
+                        }
+                    }
+                    break;
+                }
+                case CMD_NEXT_SUBPASS: {
+                    uint32_t contents = 0;
+                    if (pr.readPod(contents)) vkCmdNextSubpass(cmd, static_cast<VkSubpassContents>(contents));
+                    break;
+                }
+                case CMD_END_RENDER_PASS: {
+                    vkCmdEndRenderPass(cmd);
+                    break;
+                }
+                case CMD_FILL_BUFFER: {
+                    uint64_t bufH = 0, offset = 0, size = 0;
+                    uint32_t data = 0;
+                    if (pr.readPod(bufH) && pr.readPod(offset) && pr.readPod(size) && pr.readPod(data)) {
+                        auto it = s.buffers.find(bufH);
+                        if (it != s.buffers.end()) vkCmdFillBuffer(cmd, it->second, offset, size, data);
+                    }
+                    break;
+                }
+                case CMD_UPDATE_BUFFER: {
+                    uint64_t bufH = 0, offset = 0, size = 0;
+                    if (pr.readPod(bufH) && pr.readPod(offset) && pr.readPod(size) && size <= 65536) {
+                        const uint8_t* ptr = pr.ptr(static_cast<size_t>(size));
+                        auto it = s.buffers.find(bufH);
+                        if (ptr && it != s.buffers.end()) vkCmdUpdateBuffer(cmd, it->second, offset, size, ptr);
+                    }
+                    break;
+                }
+                case CMD_RESET_QUERY_POOL: {
+                    uint64_t qpH = 0;
+                    uint32_t first = 0, cnt = 0;
+                    if (pr.readPod(qpH) && pr.readPod(first) && pr.readPod(cnt)) {
+                        auto it = s.queryPools.find(qpH);
+                        if (it != s.queryPools.end()) vkCmdResetQueryPool(cmd, it->second, first, cnt);
+                    }
+                    break;
+                }
+                case CMD_BEGIN_QUERY: {
+                    uint64_t qpH = 0;
+                    uint32_t q = 0, flags = 0;
+                    if (pr.readPod(qpH) && pr.readPod(q) && pr.readPod(flags)) {
+                        auto it = s.queryPools.find(qpH);
+                        if (it != s.queryPools.end()) vkCmdBeginQuery(cmd, it->second, q, flags);
+                    }
+                    break;
+                }
+                case CMD_END_QUERY: {
+                    uint64_t qpH = 0;
+                    uint32_t q = 0;
+                    if (pr.readPod(qpH) && pr.readPod(q)) {
+                        auto it = s.queryPools.find(qpH);
+                        if (it != s.queryPools.end()) vkCmdEndQuery(cmd, it->second, q);
+                    }
+                    break;
+                }
+                case CMD_WRITE_TIMESTAMP: {
+                    uint32_t stage = 0, q = 0;
+                    uint64_t qpH = 0;
+                    if (pr.readPod(stage) && pr.readPod(qpH) && pr.readPod(q)) {
+                        auto it = s.queryPools.find(qpH);
+                        if (it != s.queryPools.end()) {
+                            vkCmdWriteTimestamp(cmd, static_cast<VkPipelineStageFlagBits>(stage), it->second, q);
+                        }
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        return true;
+    }
+
+    int32_t handleCommand(ClientSession& s, const GpuCmdHeader& hdr,
+                          const std::vector<uint8_t>& reqBuf,
+                          const std::vector<int>& reqFds,
+                          uint8_t* respBuf, size_t respCap,
+                          uint32_t& outRespBytes) {
+        outRespBytes = 0;
+        PayloadReader r(reqBuf.data(), reqBuf.size());
+        PayloadWriter w(respBuf, respCap);
+
+        VkInstance inst = presenter.vkInstance();
+        VkPhysicalDevice pd = presenter.vkPhysicalDevice();
+        VkDevice dev = presenter.vkDevice();
+
+        if (!presenter.isVulkanActive() || inst == VK_NULL_HANDLE || pd == VK_NULL_HANDLE || dev == VK_NULL_HANDLE) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        switch (static_cast<GpuOpcode>(hdr.opcode)) {
+            case OP_NOP:
+                return VK_SUCCESS;
+
+            case OP_CREATE_INSTANCE: {
+                uint64_t h = s.nextHandle++;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_INSTANCE:
+                return VK_SUCCESS;
+
+            case OP_ENUM_PHYSICAL_DEVICES: {
+                uint32_t cnt = 1;
+                uint64_t pdH = 1;
+                w.writePod(cnt);
+                w.writePod(pdH);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_GET_PHYSDEV_PROPS: {
+                VkPhysicalDeviceProperties props{};
+                vkGetPhysicalDeviceProperties(pd, &props);
+                w.writePod(props);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_GET_PHYSDEV_FEATURES: {
+                VkPhysicalDeviceFeatures feats{};
+                vkGetPhysicalDeviceFeatures(pd, &feats);
+                w.writePod(feats);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_GET_PHYSDEV_MEM_PROPS: {
+                VkPhysicalDeviceMemoryProperties mp{};
+                vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+                w.writePod(mp);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_GET_PHYSDEV_QUEUE_FAMILIES: {
+                uint32_t cnt = 0;
+                vkGetPhysicalDeviceQueueFamilyProperties(pd, &cnt, nullptr);
+                std::vector<VkQueueFamilyProperties> qps(cnt);
+                if (cnt > 0) vkGetPhysicalDeviceQueueFamilyProperties(pd, &cnt, qps.data());
+                w.writePod(cnt);
+                if (cnt > 0) w.writeBytes(qps.data(), cnt * sizeof(VkQueueFamilyProperties));
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_GET_PHYSDEV_FORMAT_PROPS: {
+                uint32_t fmt = 0;
+                if (!r.readPod(fmt)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                VkFormatProperties fp{};
+                vkGetPhysicalDeviceFormatProperties(pd, static_cast<VkFormat>(fmt), &fp);
+                w.writePod(fp);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_GET_PHYSDEV_IMAGE_FORMAT_PROPS: {
+                uint32_t fmt = 0, type = 0, tiling = 0, usage = 0, flags = 0;
+                if (!r.readPod(fmt) || !r.readPod(type) || !r.readPod(tiling) || !r.readPod(usage) || !r.readPod(flags)) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkImageFormatProperties ifp{};
+                VkResult res = vkGetPhysicalDeviceImageFormatProperties(
+                    pd, static_cast<VkFormat>(fmt), static_cast<VkImageType>(type),
+                    static_cast<VkImageTiling>(tiling), usage, flags, &ifp);
+                w.writePod(ifp);
+                outRespBytes = w.bytesWritten();
+                return res;
+            }
+            case OP_ENUM_DEVICE_EXTS: {
+                uint32_t cnt = 0;
+                vkEnumerateDeviceExtensionProperties(pd, nullptr, &cnt, nullptr);
+                std::vector<VkExtensionProperties> exts(cnt);
+                if (cnt > 0) vkEnumerateDeviceExtensionProperties(pd, nullptr, &cnt, exts.data());
+                w.writePod(cnt);
+                if (cnt > 0) w.writeBytes(exts.data(), cnt * sizeof(VkExtensionProperties));
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_DEVICE: {
+                uint64_t devH = s.nextHandle++;
+                w.writePod(devH);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_DEVICE: {
+                cleanupClientResources(s);
+                return VK_SUCCESS;
+            }
+            case OP_GET_DEVICE_QUEUE: {
+                uint64_t qH = s.nextHandle++;
+                w.writePod(qH);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DEVICE_WAIT_IDLE: {
+                VkResult res;
+                {
+                    std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
+                    res = vkDeviceWaitIdle(dev);
+                }
+                syncHostToShadow(s);
+                return res;
+            }
+            case OP_QUEUE_WAIT_IDLE: {
+                VkResult res;
+                {
+                    std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
+                    res = vkQueueWaitIdle(presenter.vkGraphicsQueue());
+                }
+                syncHostToShadow(s);
+                return res;
+            }
+            case OP_ALLOC_MEMORY: {
+                GpuAllocMemoryReq req{};
+                if (!r.readPod(req)) return VK_ERROR_VALIDATION_FAILED_EXT;
+
+                VkPhysicalDeviceMemoryProperties mp{};
+                vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+                bool hostVisible = false;
+                bool hostCoherent = false;
+                if (req.memory_type_index < mp.memoryTypeCount) {
+                    auto pf = mp.memoryTypes[req.memory_type_index].propertyFlags;
+                    hostVisible = (pf & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+                    hostCoherent = (pf & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+                }
+
+                VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr,
+                                        req.allocation_size, req.memory_type_index};
+                VkDeviceMemory mem = VK_NULL_HANDLE;
+                VkResult res = vkAllocateMemory(dev, &ai, nullptr, &mem);
+                if (res != VK_SUCCESS) {
+                    for (int fd : reqFds) if (fd >= 0) ::close(fd);
+                    return res;
+                }
+
+                HostMemAlloc alloc{};
+                alloc.mem = mem;
+                alloc.size = req.allocation_size;
+                alloc.hostCoherent = hostCoherent;
+
+                if (req.has_memfd && !reqFds.empty() && reqFds[0] >= 0) {
+                    alloc.memfd = reqFds[0];
+                    alloc.shadowSize = static_cast<size_t>(req.memfd_size ? req.memfd_size : req.allocation_size);
+                    alloc.shadowPtr = ::mmap(nullptr, alloc.shadowSize, PROT_READ | PROT_WRITE, MAP_SHARED, alloc.memfd, 0);
+                    if (alloc.shadowPtr == MAP_FAILED) {
+                        alloc.shadowPtr = nullptr;
+                    }
+                    if (hostVisible) {
+                        vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, &alloc.hostMapped);
+                        if (alloc.shadowPtr && alloc.hostMapped) {
+                            size_t copyBytes = std::min<size_t>(alloc.shadowSize, static_cast<size_t>(alloc.size));
+                            std::memcpy(alloc.hostMapped, alloc.shadowPtr, copyBytes);
+                        }
+                    }
+                }
+
+                uint64_t h = s.nextHandle++;
+                s.memories[h] = alloc;
+                GpuAllocMemoryResp resp{h, hostVisible ? 1u : 0u, 0u};
+                w.writePod(resp);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_FREE_MEMORY: {
+                uint64_t memH = 0;
+                if (!r.readPod(memH)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.memories.find(memH);
+                if (it != s.memories.end()) {
+                    if (it->second.hostMapped) vkUnmapMemory(dev, it->second.mem);
+                    vkFreeMemory(dev, it->second.mem, nullptr);
+                    if (it->second.shadowPtr) munmap(it->second.shadowPtr, it->second.shadowSize);
+                    if (it->second.memfd >= 0) ::close(it->second.memfd);
+                    s.memories.erase(it);
+                }
+                return VK_SUCCESS;
+            }
+            case OP_FLUSH_MEM_RANGES: {
+                uint32_t count = 0;
+                if (!r.readPod(count)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkMappedMemoryRange> vkRanges;
+                for (uint32_t i = 0; i < count; ++i) {
+                    GpuMemRange rng{};
+                    if (!r.readPod(rng)) break;
+                    auto it = s.memories.find(rng.memory_handle);
+                    if (it == s.memories.end()) continue;
+                    auto& m = it->second;
+                    if (m.shadowPtr && m.hostMapped && rng.offset < m.shadowSize && rng.offset < m.size) {
+                        size_t maxAvail = std::min(m.shadowSize, static_cast<size_t>(m.size)) - static_cast<size_t>(rng.offset);
+                        size_t copySz = (rng.size == VK_WHOLE_SIZE) ? maxAvail : std::min(static_cast<size_t>(rng.size), maxAvail);
+                        std::memcpy(static_cast<uint8_t*>(m.hostMapped) + rng.offset,
+                                    static_cast<const uint8_t*>(m.shadowPtr) + rng.offset,
+                                    copySz);
+                        if (!m.hostCoherent) {
+                            vkRanges.push_back({VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, m.mem, rng.offset, rng.size});
+                        }
+                    }
+                }
+                if (!vkRanges.empty()) {
+                    return vkFlushMappedMemoryRanges(dev, static_cast<uint32_t>(vkRanges.size()), vkRanges.data());
+                }
+                return VK_SUCCESS;
+            }
+            case OP_INVALIDATE_MEM_RANGES: {
+                uint32_t count = 0;
+                if (!r.readPod(count)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<GpuMemRange> ranges(count);
+                for (uint32_t i = 0; i < count; ++i) {
+                    if (!r.readPod(ranges[i])) return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                std::vector<VkMappedMemoryRange> vkRanges;
+                for (const auto& rng : ranges) {
+                    auto it = s.memories.find(rng.memory_handle);
+                    if (it != s.memories.end() && !it->second.hostCoherent) {
+                        vkRanges.push_back({VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, it->second.mem, rng.offset, rng.size});
+                    }
+                }
+                if (!vkRanges.empty()) {
+                    vkInvalidateMappedMemoryRanges(dev, static_cast<uint32_t>(vkRanges.size()), vkRanges.data());
+                }
+                for (const auto& rng : ranges) {
+                    auto it = s.memories.find(rng.memory_handle);
+                    if (it == s.memories.end()) continue;
+                    auto& m = it->second;
+                    if (m.shadowPtr && m.hostMapped && rng.offset < m.shadowSize && rng.offset < m.size) {
+                        size_t maxAvail = std::min(m.shadowSize, static_cast<size_t>(m.size)) - static_cast<size_t>(rng.offset);
+                        size_t copySz = (rng.size == VK_WHOLE_SIZE) ? maxAvail : std::min(static_cast<size_t>(rng.size), maxAvail);
+                        std::memcpy(static_cast<uint8_t*>(m.shadowPtr) + rng.offset,
+                                    static_cast<const uint8_t*>(m.hostMapped) + rng.offset,
+                                    copySz);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_BUFFER: {
+                VkBufferCreateInfo ci{};
+                uint32_t flags = 0, usage = 0, sharing = 0;
+                uint64_t size = 0;
+                if (!r.readPod(flags) || !r.readPod(size) || !r.readPod(usage) || !r.readPod(sharing)) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+                ci.flags = flags;
+                ci.size = size;
+                ci.usage = usage;
+                ci.sharingMode = static_cast<VkSharingMode>(sharing);
+                VkBuffer buf = VK_NULL_HANDLE;
+                VkResult res = vkCreateBuffer(dev, &ci, nullptr, &buf);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.buffers[h] = buf;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_BUFFER: {
+                uint64_t bh = 0;
+                if (r.readPod(bh)) {
+                    auto it = s.buffers.find(bh);
+                    if (it != s.buffers.end()) {
+                        vkDestroyBuffer(dev, it->second, nullptr);
+                        s.buffers.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_GET_BUFFER_MEM_REQS: {
+                uint64_t bh = 0;
+                if (!r.readPod(bh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.buffers.find(bh);
+                if (it == s.buffers.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                VkMemoryRequirements mr{};
+                vkGetBufferMemoryRequirements(dev, it->second, &mr);
+                w.writePod(mr);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_BIND_BUFFER_MEMORY: {
+                uint64_t bh = 0, mh = 0, off = 0;
+                if (!r.readPod(bh) || !r.readPod(mh) || !r.readPod(off)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto bit = s.buffers.find(bh);
+                auto mit = s.memories.find(mh);
+                if (bit == s.buffers.end() || mit == s.memories.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                return vkBindBufferMemory(dev, bit->second, mit->second.mem, off);
+            }
+            case OP_CREATE_IMAGE: {
+                VkImageCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+                if (!r.readPod(ci.flags) || !r.readPod(ci.imageType) || !r.readPod(ci.format) ||
+                    !r.readPod(ci.extent) || !r.readPod(ci.mipLevels) || !r.readPod(ci.arrayLayers) ||
+                    !r.readPod(ci.samples) || !r.readPod(ci.tiling) || !r.readPod(ci.usage) ||
+                    !r.readPod(ci.sharingMode) || !r.readPod(ci.initialLayout)) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkImage img = VK_NULL_HANDLE;
+                VkResult res = vkCreateImage(dev, &ci, nullptr, &img);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.images[h] = img;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_IMAGE: {
+                uint64_t ih = 0;
+                if (r.readPod(ih)) {
+                    auto it = s.images.find(ih);
+                    if (it != s.images.end()) {
+                        vkDestroyImage(dev, it->second, nullptr);
+                        s.images.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_GET_IMAGE_MEM_REQS: {
+                uint64_t ih = 0;
+                if (!r.readPod(ih)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.images.find(ih);
+                if (it == s.images.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                VkMemoryRequirements mr{};
+                vkGetImageMemoryRequirements(dev, it->second, &mr);
+                w.writePod(mr);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_BIND_IMAGE_MEMORY: {
+                uint64_t ih = 0, mh = 0, off = 0;
+                if (!r.readPod(ih) || !r.readPod(mh) || !r.readPod(off)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto iit = s.images.find(ih);
+                auto mit = s.memories.find(mh);
+                if (iit == s.images.end() || mit == s.memories.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                return vkBindImageMemory(dev, iit->second, mit->second.mem, off);
+            }
+            case OP_GET_IMAGE_SUBRESOURCE_LAYOUT: {
+                uint64_t ih = 0;
+                VkImageSubresource sub{};
+                if (!r.readPod(ih) || !r.readPod(sub)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.images.find(ih);
+                if (it == s.images.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                VkSubresourceLayout lay{};
+                vkGetImageSubresourceLayout(dev, it->second, &sub, &lay);
+                w.writePod(lay);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_IMAGE_VIEW: {
+                uint64_t ih = 0;
+                VkImageViewCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                if (!r.readPod(ih) || !r.readPod(ci.flags) || !r.readPod(ci.viewType) || !r.readPod(ci.format) ||
+                    !r.readPod(ci.components) || !r.readPod(ci.subresourceRange)) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                auto it = s.images.find(ih);
+                if (it == s.images.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                ci.image = it->second;
+                VkImageView iv = VK_NULL_HANDLE;
+                VkResult res = vkCreateImageView(dev, &ci, nullptr, &iv);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.imageViews[h] = iv;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_IMAGE_VIEW: {
+                uint64_t ivh = 0;
+                if (r.readPod(ivh)) {
+                    auto it = s.imageViews.find(ivh);
+                    if (it != s.imageViews.end()) {
+                        vkDestroyImageView(dev, it->second, nullptr);
+                        s.imageViews.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_SAMPLER: {
+                VkSamplerCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+                if (!r.readPod(ci.flags) || !r.readPod(ci.magFilter) || !r.readPod(ci.minFilter) ||
+                    !r.readPod(ci.mipmapMode) || !r.readPod(ci.addressModeU) || !r.readPod(ci.addressModeV) ||
+                    !r.readPod(ci.addressModeW) || !r.readPod(ci.mipLodBias) || !r.readPod(ci.anisotropyEnable) ||
+                    !r.readPod(ci.maxAnisotropy) || !r.readPod(ci.compareEnable) || !r.readPod(ci.compareOp) ||
+                    !r.readPod(ci.minLod) || !r.readPod(ci.maxLod) || !r.readPod(ci.borderColor) ||
+                    !r.readPod(ci.unnormalizedCoordinates)) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkSampler smp = VK_NULL_HANDLE;
+                VkResult res = vkCreateSampler(dev, &ci, nullptr, &smp);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.samplers[h] = smp;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_SAMPLER: {
+                uint64_t sh = 0;
+                if (r.readPod(sh)) {
+                    auto it = s.samplers.find(sh);
+                    if (it != s.samplers.end()) {
+                        vkDestroySampler(dev, it->second, nullptr);
+                        s.samplers.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_SHADER_MODULE: {
+                uint32_t codeSize = 0;
+                if (!r.readPod(codeSize) || codeSize == 0 || (codeSize & 3u) != 0) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                const uint8_t* code = r.ptr(codeSize);
+                if (!code) return VK_ERROR_VALIDATION_FAILED_EXT;
+                VkShaderModuleCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+                ci.codeSize = codeSize;
+                ci.pCode = reinterpret_cast<const uint32_t*>(code);
+                VkShaderModule sm = VK_NULL_HANDLE;
+                VkResult res = vkCreateShaderModule(dev, &ci, nullptr, &sm);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.shaderModules[h] = sm;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_SHADER_MODULE: {
+                uint64_t smh = 0;
+                if (r.readPod(smh)) {
+                    auto it = s.shaderModules.find(smh);
+                    if (it != s.shaderModules.end()) {
+                        vkDestroyShaderModule(dev, it->second, nullptr);
+                        s.shaderModules.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_DESCRIPTOR_SET_LAYOUT: {
+                uint32_t flags = 0, bindCount = 0;
+                if (!r.readPod(flags) || !r.readPod(bindCount) || bindCount > 128) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkDescriptorSetLayoutBinding> binds(bindCount);
+                for (uint32_t i = 0; i < bindCount; ++i) {
+                    if (!r.readPod(binds[i].binding) || !r.readPod(binds[i].descriptorType) ||
+                        !r.readPod(binds[i].descriptorCount) || !r.readPod(binds[i].stageFlags)) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    binds[i].pImmutableSamplers = nullptr;
+                }
+                VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+                                                   flags, bindCount, binds.data()};
+                VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+                VkResult res = vkCreateDescriptorSetLayout(dev, &ci, nullptr, &dsl);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.descSetLayouts[h] = dsl;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_DESCRIPTOR_SET_LAYOUT: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.descSetLayouts.find(h);
+                    if (it != s.descSetLayouts.end()) {
+                        vkDestroyDescriptorSetLayout(dev, it->second, nullptr);
+                        s.descSetLayouts.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_PIPELINE_LAYOUT: {
+                uint32_t flags = 0, setCnt = 0, pcCnt = 0;
+                if (!r.readPod(flags) || !r.readPod(setCnt) || !r.readPod(pcCnt) || setCnt > 32 || pcCnt > 32) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                std::vector<VkDescriptorSetLayout> sets;
+                sets.reserve(setCnt);
+                for (uint32_t i = 0; i < setCnt; ++i) {
+                    uint64_t sh = 0;
+                    if (!r.readPod(sh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    auto it = s.descSetLayouts.find(sh);
+                    if (it == s.descSetLayouts.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    sets.push_back(it->second);
+                }
+                std::vector<VkPushConstantRange> pcs(pcCnt);
+                if (pcCnt > 0 && !r.readBytes(pcs.data(), pcCnt * sizeof(VkPushConstantRange))) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkPipelineLayoutCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr,
+                                              flags, setCnt, sets.data(), pcCnt, pcs.data()};
+                VkPipelineLayout pl = VK_NULL_HANDLE;
+                VkResult res = vkCreatePipelineLayout(dev, &ci, nullptr, &pl);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.pipelineLayouts[h] = pl;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_PIPELINE_LAYOUT: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.pipelineLayouts.find(h);
+                    if (it != s.pipelineLayouts.end()) {
+                        vkDestroyPipelineLayout(dev, it->second, nullptr);
+                        s.pipelineLayouts.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_DESCRIPTOR_POOL: {
+                uint32_t flags = 0, maxSets = 0, psCnt = 0;
+                if (!r.readPod(flags) || !r.readPod(maxSets) || !r.readPod(psCnt) || psCnt > 32) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                std::vector<VkDescriptorPoolSize> sizes(psCnt);
+                if (psCnt > 0 && !r.readBytes(sizes.data(), psCnt * sizeof(VkDescriptorPoolSize))) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr,
+                                                flags, maxSets, psCnt, sizes.data()};
+                VkDescriptorPool dp = VK_NULL_HANDLE;
+                VkResult res = vkCreateDescriptorPool(dev, &ci, nullptr, &dp);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.descPools[h] = dp;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_DESCRIPTOR_POOL: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.descPools.find(h);
+                    if (it != s.descPools.end()) {
+                        vkDestroyDescriptorPool(dev, it->second, nullptr);
+                        s.descPools.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_RESET_DESCRIPTOR_POOL: {
+                uint64_t h = 0;
+                uint32_t flags = 0;
+                if (!r.readPod(h) || !r.readPod(flags)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.descPools.find(h);
+                if (it == s.descPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                return vkResetDescriptorPool(dev, it->second, flags);
+            }
+            case OP_ALLOC_DESCRIPTOR_SETS: {
+                uint64_t poolH = 0;
+                uint32_t cnt = 0;
+                if (!r.readPod(poolH) || !r.readPod(cnt) || cnt == 0 || cnt > 64) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto pit = s.descPools.find(poolH);
+                if (pit == s.descPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkDescriptorSetLayout> layouts(cnt);
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    uint64_t lh = 0;
+                    if (!r.readPod(lh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    auto lit = s.descSetLayouts.find(lh);
+                    if (lit == s.descSetLayouts.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    layouts[i] = lit->second;
+                }
+                VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr,
+                                               pit->second, cnt, layouts.data()};
+                std::vector<VkDescriptorSet> sets(cnt);
+                VkResult res = vkAllocateDescriptorSets(dev, &ai, sets.data());
+                if (res != VK_SUCCESS) return res;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    uint64_t h = s.nextHandle++;
+                    s.descSets[h] = sets[i];
+                    w.writePod(h);
+                }
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_FREE_DESCRIPTOR_SETS: {
+                uint64_t poolH = 0;
+                uint32_t cnt = 0;
+                if (!r.readPod(poolH) || !r.readPod(cnt) || cnt > 64) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto pit = s.descPools.find(poolH);
+                if (pit == s.descPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkDescriptorSet> sets;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    uint64_t sh = 0;
+                    if (r.readPod(sh)) {
+                        auto it = s.descSets.find(sh);
+                        if (it != s.descSets.end()) {
+                            sets.push_back(it->second);
+                            s.descSets.erase(it);
+                        }
+                    }
+                }
+                if (!sets.empty()) {
+                    return vkFreeDescriptorSets(dev, pit->second, static_cast<uint32_t>(sets.size()), sets.data());
+                }
+                return VK_SUCCESS;
+            }
+            case OP_UPDATE_DESCRIPTOR_SETS: {
+                uint32_t writeCnt = 0;
+                if (!r.readPod(writeCnt) || writeCnt > 256) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkWriteDescriptorSet> writes(writeCnt);
+                std::vector<std::vector<VkDescriptorImageInfo>> imgInfos(writeCnt);
+                std::vector<std::vector<VkDescriptorBufferInfo>> bufInfos(writeCnt);
+                std::vector<std::vector<VkBufferView>> bvInfos(writeCnt);
+                for (uint32_t i = 0; i < writeCnt; ++i) {
+                    uint64_t dstSetH = 0;
+                    uint32_t kind = 0; // 0=image, 1=buffer, 2=texelBuffer
+                    auto& wr = writes[i];
+                    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    if (!r.readPod(dstSetH) || !r.readPod(wr.dstBinding) || !r.readPod(wr.dstArrayElement) ||
+                        !r.readPod(wr.descriptorCount) || !r.readPod(wr.descriptorType) || !r.readPod(kind) ||
+                        wr.descriptorCount > 64) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    auto sit = s.descSets.find(dstSetH);
+                    if (sit == s.descSets.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    wr.dstSet = sit->second;
+                    if (kind == 0) {
+                        imgInfos[i].resize(wr.descriptorCount);
+                        for (uint32_t j = 0; j < wr.descriptorCount; ++j) {
+                            uint64_t smpH = 0, ivH = 0;
+                            if (!r.readPod(smpH) || !r.readPod(ivH) || !r.readPod(imgInfos[i][j].imageLayout)) {
+                                return VK_ERROR_VALIDATION_FAILED_EXT;
+                            }
+                            auto smpit = s.samplers.find(smpH);
+                            auto ivit = s.imageViews.find(ivH);
+                            imgInfos[i][j].sampler = (smpit != s.samplers.end()) ? smpit->second : VK_NULL_HANDLE;
+                            imgInfos[i][j].imageView = (ivit != s.imageViews.end()) ? ivit->second : VK_NULL_HANDLE;
+                        }
+                        wr.pImageInfo = imgInfos[i].data();
+                    } else if (kind == 1) {
+                        bufInfos[i].resize(wr.descriptorCount);
+                        for (uint32_t j = 0; j < wr.descriptorCount; ++j) {
+                            uint64_t bufH = 0;
+                            if (!r.readPod(bufH) || !r.readPod(bufInfos[i][j].offset) || !r.readPod(bufInfos[i][j].range)) {
+                                return VK_ERROR_VALIDATION_FAILED_EXT;
+                            }
+                            auto bit = s.buffers.find(bufH);
+                            bufInfos[i][j].buffer = (bit != s.buffers.end()) ? bit->second : VK_NULL_HANDLE;
+                        }
+                        wr.pBufferInfo = bufInfos[i].data();
+                    } else {
+                        bvInfos[i].resize(wr.descriptorCount);
+                        for (uint32_t j = 0; j < wr.descriptorCount; ++j) {
+                            uint64_t bvh = 0;
+                            if (!r.readPod(bvh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                            auto bvit = s.bufferViews.find(bvh);
+                            bvInfos[i][j] = (bvit != s.bufferViews.end()) ? bvit->second : VK_NULL_HANDLE;
+                        }
+                        wr.pTexelBufferView = bvInfos[i].data();
+                    }
+                }
+                if (writeCnt > 0) vkUpdateDescriptorSets(dev, writeCnt, writes.data(), 0, nullptr);
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_RENDER_PASS: {
+                uint32_t flags = 0, attCnt = 0, subCnt = 0, depCnt = 0;
+                if (!r.readPod(flags) || !r.readPod(attCnt) || !r.readPod(subCnt) || !r.readPod(depCnt) ||
+                    attCnt > 32 || subCnt > 16 || depCnt > 64) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                std::vector<VkAttachmentDescription> atts(attCnt);
+                if (attCnt > 0 && !r.readBytes(atts.data(), attCnt * sizeof(VkAttachmentDescription))) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                std::vector<VkSubpassDescription> subs(subCnt);
+                std::vector<std::vector<VkAttachmentReference>> inRefs(subCnt), colRefs(subCnt), resRefs(subCnt);
+                std::vector<VkAttachmentReference> depthRefs(subCnt);
+                std::vector<bool> hasDepth(subCnt, false);
+                std::vector<std::vector<uint32_t>> presRefs(subCnt);
+                for (uint32_t i = 0; i < subCnt; ++i) {
+                    uint32_t inC = 0, colC = 0, resC = 0, hasD = 0, presC = 0;
+                    if (!r.readPod(subs[i].flags) || !r.readPod(subs[i].pipelineBindPoint) ||
+                        !r.readPod(inC) || !r.readPod(colC) || !r.readPod(resC) || !r.readPod(hasD) || !r.readPod(presC) ||
+                        inC > 32 || colC > 32 || resC > 32 || presC > 32) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    inRefs[i].resize(inC);
+                    colRefs[i].resize(colC);
+                    resRefs[i].resize(resC);
+                    presRefs[i].resize(presC);
+                    if (inC > 0 && !r.readBytes(inRefs[i].data(), inC * sizeof(VkAttachmentReference))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    if (colC > 0 && !r.readBytes(colRefs[i].data(), colC * sizeof(VkAttachmentReference))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    if (resC > 0 && !r.readBytes(resRefs[i].data(), resC * sizeof(VkAttachmentReference))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    if (hasD) {
+                        hasDepth[i] = true;
+                        if (!r.readPod(depthRefs[i])) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    if (presC > 0 && !r.readBytes(presRefs[i].data(), presC * sizeof(uint32_t))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    subs[i].inputAttachmentCount = inC;
+                    subs[i].pInputAttachments = inRefs[i].data();
+                    subs[i].colorAttachmentCount = colC;
+                    subs[i].pColorAttachments = colRefs[i].data();
+                    subs[i].pResolveAttachments = resC ? resRefs[i].data() : nullptr;
+                    subs[i].pDepthStencilAttachment = hasDepth[i] ? &depthRefs[i] : nullptr;
+                    subs[i].preserveAttachmentCount = presC;
+                    subs[i].pPreserveAttachments = presRefs[i].data();
+                }
+                std::vector<VkSubpassDependency> deps(depCnt);
+                if (depCnt > 0 && !r.readBytes(deps.data(), depCnt * sizeof(VkSubpassDependency))) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, flags,
+                                          attCnt, atts.data(), subCnt, subs.data(), depCnt, deps.data()};
+                VkRenderPass rp = VK_NULL_HANDLE;
+                VkResult res = vkCreateRenderPass(dev, &ci, nullptr, &rp);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.renderPasses[h] = rp;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_RENDER_PASS: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.renderPasses.find(h);
+                    if (it != s.renderPasses.end()) {
+                        vkDestroyRenderPass(dev, it->second, nullptr);
+                        s.renderPasses.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_FRAMEBUFFER: {
+                uint32_t flags = 0, attCnt = 0, width = 0, height = 0, layers = 1;
+                uint64_t rpH = 0;
+                if (!r.readPod(flags) || !r.readPod(rpH) || !r.readPod(attCnt) ||
+                    !r.readPod(width) || !r.readPod(height) || !r.readPod(layers) || attCnt > 32) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                auto rpit = s.renderPasses.find(rpH);
+                if (rpit == s.renderPasses.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkImageView> views(attCnt);
+                for (uint32_t i = 0; i < attCnt; ++i) {
+                    uint64_t ivh = 0;
+                    if (!r.readPod(ivh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    auto it = s.imageViews.find(ivh);
+                    if (it == s.imageViews.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    views[i] = it->second;
+                }
+                VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr,
+                                           flags, rpit->second, attCnt, views.data(), width, height, layers};
+                VkFramebuffer fb = VK_NULL_HANDLE;
+                VkResult res = vkCreateFramebuffer(dev, &ci, nullptr, &fb);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.framebuffers[h] = fb;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_FRAMEBUFFER: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.framebuffers.find(h);
+                    if (it != s.framebuffers.end()) {
+                        vkDestroyFramebuffer(dev, it->second, nullptr);
+                        s.framebuffers.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_COMPUTE_PIPELINES: {
+                uint64_t cacheH = 0;
+                uint32_t count = 0;
+                if (!r.readPod(cacheH) || !r.readPod(count) || count == 0 || count > 32) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkPipelineCache pc = VK_NULL_HANDLE;
+                if (cacheH) {
+                    auto cit = s.pipelineCaches.find(cacheH);
+                    if (cit != s.pipelineCaches.end()) pc = cit->second;
+                }
+                std::vector<VkComputePipelineCreateInfo> cis(count);
+                std::vector<std::string> names(count);
+                for (uint32_t i = 0; i < count; ++i) {
+                    uint32_t flags = 0, stageFlags = 0, stage = 0, nameLen = 0;
+                    uint64_t modH = 0, layoutH = 0;
+                    if (!r.readPod(flags) || !r.readPod(stageFlags) || !r.readPod(stage) ||
+                        !r.readPod(modH) || !r.readPod(layoutH) || !r.readPod(nameLen) || nameLen > 256) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    names[i].resize(nameLen);
+                    if (nameLen > 0 && !r.readBytes(names[i].data(), nameLen)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    auto mit = s.shaderModules.find(modH);
+                    auto lit = s.pipelineLayouts.find(layoutH);
+                    if (mit == s.shaderModules.end() || lit == s.pipelineLayouts.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    cis[i].sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+                    cis[i].flags = flags;
+                    cis[i].stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                    cis[i].stage.flags = stageFlags;
+                    cis[i].stage.stage = static_cast<VkShaderStageFlagBits>(stage);
+                    cis[i].stage.module = mit->second;
+                    cis[i].stage.pName = names[i].empty() ? "main" : names[i].c_str();
+                    cis[i].layout = lit->second;
+                }
+                std::vector<VkPipeline> pipes(count, VK_NULL_HANDLE);
+                VkResult res = vkCreateComputePipelines(dev, pc, count, cis.data(), nullptr, pipes.data());
+                if (res != VK_SUCCESS) return res;
+                for (uint32_t i = 0; i < count; ++i) {
+                    uint64_t h = s.nextHandle++;
+                    s.pipelines[h] = pipes[i];
+                    w.writePod(h);
+                }
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_GRAPHICS_PIPELINES: {
+                uint64_t cacheH = 0;
+                uint32_t count = 0;
+                if (!r.readPod(cacheH) || !r.readPod(count) || count == 0 || count > 16) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkPipelineCache pc = VK_NULL_HANDLE;
+                if (cacheH) {
+                    auto cit = s.pipelineCaches.find(cacheH);
+                    if (cit != s.pipelineCaches.end()) pc = cit->second;
+                }
+                std::vector<VkPipeline> created;
+                created.reserve(count);
+                for (uint32_t p = 0; p < count; ++p) {
+                    uint32_t flags = 0, stageCnt = 0, vbCnt = 0, vaCnt = 0, vpCnt = 0, scCnt = 0, cbCnt = 0, dynCnt = 0;
+                    uint64_t layoutH = 0, rpH = 0;
+                    uint32_t subpass = 0;
+                    if (!r.readPod(flags) || !r.readPod(stageCnt) || stageCnt > 8) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    std::vector<VkPipelineShaderStageCreateInfo> stages(stageCnt);
+                    std::vector<std::string> names(stageCnt);
+                    for (uint32_t i = 0; i < stageCnt; ++i) {
+                        uint32_t sf = 0, st = 0, nlen = 0;
+                        uint64_t mh = 0;
+                        if (!r.readPod(sf) || !r.readPod(st) || !r.readPod(mh) || !r.readPod(nlen) || nlen > 256) {
+                            return VK_ERROR_VALIDATION_FAILED_EXT;
+                        }
+                        names[i].resize(nlen);
+                        if (nlen > 0 && !r.readBytes(names[i].data(), nlen)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        auto mit = s.shaderModules.find(mh);
+                        if (mit == s.shaderModules.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        stages[i] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, sf,
+                                     static_cast<VkShaderStageFlagBits>(st), mit->second,
+                                     names[i].empty() ? "main" : names[i].c_str(), nullptr};
+                    }
+                    if (!r.readPod(vbCnt) || !r.readPod(vaCnt) || vbCnt > 32 || vaCnt > 64) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    std::vector<VkVertexInputBindingDescription> vbs(vbCnt);
+                    std::vector<VkVertexInputAttributeDescription> vas(vaCnt);
+                    if (vbCnt > 0 && !r.readBytes(vbs.data(), vbCnt * sizeof(VkVertexInputBindingDescription))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    if (vaCnt > 0 && !r.readBytes(vas.data(), vaCnt * sizeof(VkVertexInputAttributeDescription))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr,
+                                                            0, vbCnt, vbs.data(), vaCnt, vas.data()};
+
+                    VkPipelineInputAssemblyStateCreateInfo ia{};
+                    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+                    if (!r.readPod(ia.flags) || !r.readPod(ia.topology) || !r.readPod(ia.primitiveRestartEnable)) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+
+                    if (!r.readPod(vpCnt) || !r.readPod(scCnt) || vpCnt > 16 || scCnt > 16) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    std::vector<VkViewport> vps(vpCnt);
+                    std::vector<VkRect2D> scs(scCnt);
+                    if (vpCnt > 0 && !r.readBytes(vps.data(), vpCnt * sizeof(VkViewport))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    if (scCnt > 0 && !r.readBytes(scs.data(), scCnt * sizeof(VkRect2D))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, nullptr, 0,
+                                                         vpCnt, vps.data(), scCnt, scs.data()};
+
+                    VkPipelineRasterizationStateCreateInfo rs{};
+                    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+                    if (!r.readPod(rs.flags) || !r.readPod(rs.depthClampEnable) || !r.readPod(rs.rasterizerDiscardEnable) ||
+                        !r.readPod(rs.polygonMode) || !r.readPod(rs.cullMode) || !r.readPod(rs.frontFace) ||
+                        !r.readPod(rs.depthBiasEnable) || !r.readPod(rs.depthBiasConstantFactor) ||
+                        !r.readPod(rs.depthBiasClamp) || !r.readPod(rs.depthBiasSlopeFactor) || !r.readPod(rs.lineWidth)) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+
+                    VkPipelineMultisampleStateCreateInfo ms{};
+                    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+                    if (!r.readPod(ms.rasterizationSamples) || !r.readPod(ms.sampleShadingEnable) || !r.readPod(ms.minSampleShading)) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+
+                    VkPipelineDepthStencilStateCreateInfo ds{};
+                    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+                    if (!r.readPod(ds.depthTestEnable) || !r.readPod(ds.depthWriteEnable) || !r.readPod(ds.depthCompareOp) ||
+                        !r.readPod(ds.depthBoundsTestEnable) || !r.readPod(ds.stencilTestEnable) ||
+                        !r.readPod(ds.front) || !r.readPod(ds.back) || !r.readPod(ds.minDepthBounds) || !r.readPod(ds.maxDepthBounds)) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+
+                    VkBool32 logicOpEnable = VK_FALSE;
+                    VkLogicOp logicOp = VK_LOGIC_OP_COPY;
+                    float blendConstants[4]{};
+                    if (!r.readPod(logicOpEnable) || !r.readPod(logicOp) || !r.readPod(cbCnt) ||
+                        !r.readBytes(blendConstants, sizeof(blendConstants)) || cbCnt > 16) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    std::vector<VkPipelineColorBlendAttachmentState> cbs(cbCnt);
+                    if (cbCnt > 0 && !r.readBytes(cbs.data(), cbCnt * sizeof(VkPipelineColorBlendAttachmentState))) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, nullptr,
+                                                           0, logicOpEnable, logicOp, cbCnt, cbs.data(),
+                                                           {blendConstants[0], blendConstants[1], blendConstants[2], blendConstants[3]}};
+
+                    if (!r.readPod(dynCnt) || dynCnt > 32) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    std::vector<VkDynamicState> dyns(dynCnt);
+                    if (dynCnt > 0 && !r.readBytes(dyns.data(), dynCnt * sizeof(VkDynamicState))) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, dynCnt, dyns.data()};
+
+                    if (!r.readPod(layoutH) || !r.readPod(rpH) || !r.readPod(subpass)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    auto lit = s.pipelineLayouts.find(layoutH);
+                    auto rpit = s.renderPasses.find(rpH);
+                    if (lit == s.pipelineLayouts.end() || rpit == s.renderPasses.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+
+                    VkGraphicsPipelineCreateInfo gpCi{};
+                    gpCi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                    gpCi.flags = flags;
+                    gpCi.stageCount = stageCnt;
+                    gpCi.pStages = stages.data();
+                    gpCi.pVertexInputState = &vi;
+                    gpCi.pInputAssemblyState = &ia;
+                    gpCi.pViewportState = &vp;
+                    gpCi.pRasterizationState = &rs;
+                    gpCi.pMultisampleState = &ms;
+                    gpCi.pDepthStencilState = &ds;
+                    gpCi.pColorBlendState = &cb;
+                    gpCi.pDynamicState = dynCnt ? &dyn : nullptr;
+                    gpCi.layout = lit->second;
+                    gpCi.renderPass = rpit->second;
+                    gpCi.subpass = subpass;
+
+                    VkPipeline pipe = VK_NULL_HANDLE;
+                    VkResult res = vkCreateGraphicsPipelines(dev, pc, 1, &gpCi, nullptr, &pipe);
+                    if (res != VK_SUCCESS) {
+                        for (auto prev : created) vkDestroyPipeline(dev, prev, nullptr);
+                        return res;
+                    }
+                    created.push_back(pipe);
+                }
+                for (auto pipe : created) {
+                    uint64_t h = s.nextHandle++;
+                    s.pipelines[h] = pipe;
+                    w.writePod(h);
+                }
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_PIPELINE: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.pipelines.find(h);
+                    if (it != s.pipelines.end()) {
+                        vkDestroyPipeline(dev, it->second, nullptr);
+                        s.pipelines.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_COMMAND_POOL: {
+                uint32_t flags = 0, qfi = 0;
+                if (!r.readPod(flags) || !r.readPod(qfi)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                                           flags | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+                                           presenter.vkGraphicsQueueFamily()};
+                VkCommandPool cp = VK_NULL_HANDLE;
+                VkResult res = vkCreateCommandPool(dev, &ci, nullptr, &cp);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.commandPools[h] = cp;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_COMMAND_POOL: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.commandPools.find(h);
+                    if (it != s.commandPools.end()) {
+                        vkDestroyCommandPool(dev, it->second, nullptr);
+                        s.commandPools.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_RESET_COMMAND_POOL: {
+                uint64_t h = 0;
+                uint32_t flags = 0;
+                if (!r.readPod(h) || !r.readPod(flags)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.commandPools.find(h);
+                if (it == s.commandPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                return vkResetCommandPool(dev, it->second, flags);
+            }
+            case OP_ALLOC_COMMAND_BUFFERS: {
+                uint64_t poolH = 0;
+                uint32_t level = 0, cnt = 0;
+                if (!r.readPod(poolH) || !r.readPod(level) || !r.readPod(cnt) || cnt == 0 || cnt > 128) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                auto pit = s.commandPools.find(poolH);
+                if (pit == s.commandPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkCommandBuffer> cbs(cnt);
+                VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
+                                               pit->second, static_cast<VkCommandBufferLevel>(level), cnt};
+                VkResult res = vkAllocateCommandBuffers(dev, &ai, cbs.data());
+                if (res != VK_SUCCESS) return res;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    uint64_t h = s.nextHandle++;
+                    s.commandBuffers[h] = {pit->second, cbs[i]};
+                    w.writePod(h);
+                }
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_FREE_COMMAND_BUFFERS: {
+                uint64_t poolH = 0;
+                uint32_t cnt = 0;
+                if (!r.readPod(poolH) || !r.readPod(cnt) || cnt > 128) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto pit = s.commandPools.find(poolH);
+                if (pit == s.commandPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkCommandBuffer> cbs;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    uint64_t cbh = 0;
+                    if (r.readPod(cbh)) {
+                        auto it = s.commandBuffers.find(cbh);
+                        if (it != s.commandBuffers.end()) {
+                            cbs.push_back(it->second.second);
+                            s.commandBuffers.erase(it);
+                        }
+                    }
+                }
+                if (!cbs.empty()) vkFreeCommandBuffers(dev, pit->second, static_cast<uint32_t>(cbs.size()), cbs.data());
+                return VK_SUCCESS;
+            }
+            case OP_SUBMIT_CMD_BUFS: {
+                // Flush shadow memfd ranges -> host VkDeviceMemory before GPU executes
+                syncShadowToHost(s);
+
+                uint64_t queueH = 0, fenceH = 0;
+                uint32_t submitCount = 0;
+                if (!r.readPod(queueH) || !r.readPod(fenceH) || !r.readPod(submitCount) || submitCount > 32) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+
+                VkFence fence = VK_NULL_HANDLE;
+                if (fenceH) {
+                    auto fit = s.fences.find(fenceH);
+                    if (fit != s.fences.end()) fence = fit->second;
+                }
+
+                if (s.internalCmdPool == VK_NULL_HANDLE) {
+                    VkCommandPoolCreateInfo cpCi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                                                 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+                                                 presenter.vkGraphicsQueueFamily()};
+                    vkCreateCommandPool(dev, &cpCi, nullptr, &s.internalCmdPool);
+                }
+
+                std::vector<VkSubmitInfo> submits(submitCount);
+                std::vector<std::vector<VkSemaphore>> waitSems(submitCount), sigSems(submitCount);
+                std::vector<std::vector<VkPipelineStageFlags>> waitStages(submitCount);
+                std::vector<std::vector<VkCommandBuffer>> cmdBufLists(submitCount);
+                std::vector<VkCommandBuffer> transientCmds;
+
+                for (uint32_t i = 0; i < submitCount; ++i) {
+                    uint32_t wCnt = 0, cCnt = 0, sCnt = 0;
+                    if (!r.readPod(wCnt) || !r.readPod(cCnt) || !r.readPod(sCnt) || wCnt > 32 || cCnt > 32 || sCnt > 32) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    waitSems[i].resize(wCnt);
+                    waitStages[i].resize(wCnt);
+                    for (uint32_t j = 0; j < wCnt; ++j) {
+                        uint64_t sh = 0;
+                        if (!r.readPod(sh) || !r.readPod(waitStages[i][j])) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        auto it = s.semaphores.find(sh);
+                        waitSems[i][j] = (it != s.semaphores.end()) ? it->second : VK_NULL_HANDLE;
+                    }
+                    for (uint32_t j = 0; j < cCnt; ++j) {
+                        uint64_t cbh = 0;
+                        uint32_t streamBytes = 0;
+                        if (!r.readPod(cbh) || !r.readPod(streamBytes)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        const uint8_t* streamPtr = r.ptr(streamBytes);
+                        if (!streamPtr) return VK_ERROR_VALIDATION_FAILED_EXT;
+
+                        VkCommandBuffer hostCb = VK_NULL_HANDLE;
+                        auto cbit = s.commandBuffers.find(cbh);
+                        if (cbit != s.commandBuffers.end()) {
+                            hostCb = cbit->second.second;
+                        } else {
+                            VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
+                                                           s.internalCmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+                            vkAllocateCommandBuffers(dev, &ai, &hostCb);
+                            transientCmds.push_back(hostCb);
+                        }
+                        vkResetCommandBuffer(hostCb, 0);
+                        replayCmdStream(s, hostCb, streamPtr, streamBytes);
+                        cmdBufLists[i].push_back(hostCb);
+                    }
+                    sigSems[i].resize(sCnt);
+                    for (uint32_t j = 0; j < sCnt; ++j) {
+                        uint64_t sh = 0;
+                        if (!r.readPod(sh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        auto it = s.semaphores.find(sh);
+                        sigSems[i][j] = (it != s.semaphores.end()) ? it->second : VK_NULL_HANDLE;
+                    }
+                    submits[i] = {VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr,
+                                  wCnt, waitSems[i].data(), waitStages[i].data(),
+                                  static_cast<uint32_t>(cmdBufLists[i].size()), cmdBufLists[i].data(),
+                                  sCnt, sigSems[i].data()};
+                }
+
+                VkResult res;
+                {
+                    std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
+                    res = vkQueueSubmit(presenter.vkGraphicsQueue(), submitCount, submits.data(), fence);
+                    if (!transientCmds.empty()) {
+                        vkQueueWaitIdle(presenter.vkGraphicsQueue());
+                        vkFreeCommandBuffers(dev, s.internalCmdPool, static_cast<uint32_t>(transientCmds.size()), transientCmds.data());
+                    }
+                }
+                return res;
+            }
+            case OP_CREATE_FENCE: {
+                uint32_t flags = 0;
+                r.readPod(flags);
+                VkFenceCreateInfo ci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, flags};
+                VkFence f = VK_NULL_HANDLE;
+                VkResult res = vkCreateFence(dev, &ci, nullptr, &f);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.fences[h] = f;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_FENCE: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.fences.find(h);
+                    if (it != s.fences.end()) {
+                        vkDestroyFence(dev, it->second, nullptr);
+                        s.fences.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_RESET_FENCES: {
+                uint32_t cnt = 0;
+                if (!r.readPod(cnt) || cnt > 64) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkFence> fs;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    uint64_t fh = 0;
+                    if (r.readPod(fh)) {
+                        auto it = s.fences.find(fh);
+                        if (it != s.fences.end()) fs.push_back(it->second);
+                    }
+                }
+                if (fs.empty()) return VK_SUCCESS;
+                return vkResetFences(dev, static_cast<uint32_t>(fs.size()), fs.data());
+            }
+            case OP_GET_FENCE_STATUS: {
+                uint64_t fh = 0;
+                if (!r.readPod(fh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.fences.find(fh);
+                if (it == s.fences.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                VkResult res = vkGetFenceStatus(dev, it->second);
+                if (res == VK_SUCCESS) syncHostToShadow(s);
+                return res;
+            }
+            case OP_WAIT_FOR_FENCES: {
+                uint32_t cnt = 0, waitAll = 1;
+                uint64_t timeout = UINT64_MAX;
+                if (!r.readPod(cnt) || !r.readPod(waitAll) || !r.readPod(timeout) || cnt > 64) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                std::vector<VkFence> fs;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    uint64_t fh = 0;
+                    if (r.readPod(fh)) {
+                        auto it = s.fences.find(fh);
+                        if (it != s.fences.end()) fs.push_back(it->second);
+                    }
+                }
+                if (fs.empty()) return VK_SUCCESS;
+                VkResult res = vkWaitForFences(dev, static_cast<uint32_t>(fs.size()), fs.data(), waitAll, timeout);
+                if (res == VK_SUCCESS) syncHostToShadow(s);
+                return res;
+            }
+            case OP_CREATE_SEMAPHORE: {
+                uint32_t flags = 0;
+                r.readPod(flags);
+                VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, flags};
+                VkSemaphore sem = VK_NULL_HANDLE;
+                VkResult res = vkCreateSemaphore(dev, &ci, nullptr, &sem);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.semaphores[h] = sem;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_SEMAPHORE: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.semaphores.find(h);
+                    if (it != s.semaphores.end()) {
+                        vkDestroySemaphore(dev, it->second, nullptr);
+                        s.semaphores.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_CREATE_QUERY_POOL: {
+                VkQueryPoolCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                if (!r.readPod(ci.flags) || !r.readPod(ci.queryType) ||
+                    !r.readPod(ci.queryCount) || !r.readPod(ci.pipelineStatistics)) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                VkQueryPool qp = VK_NULL_HANDLE;
+                VkResult res = vkCreateQueryPool(dev, &ci, nullptr, &qp);
+                if (res != VK_SUCCESS) return res;
+                uint64_t h = s.nextHandle++;
+                s.queryPools[h] = qp;
+                w.writePod(h);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_QUERY_POOL: {
+                uint64_t h = 0;
+                if (r.readPod(h)) {
+                    auto it = s.queryPools.find(h);
+                    if (it != s.queryPools.end()) {
+                        vkDestroyQueryPool(dev, it->second, nullptr);
+                        s.queryPools.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_GET_QUERY_POOL_RESULTS: {
+                uint64_t qpH = 0, dataSize = 0, stride = 0;
+                uint32_t first = 0, cnt = 0, flags = 0;
+                if (!r.readPod(qpH) || !r.readPod(first) || !r.readPod(cnt) ||
+                    !r.readPod(dataSize) || !r.readPod(stride) || !r.readPod(flags) ||
+                    dataSize > respCap - 16) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
+                auto it = s.queryPools.find(qpH);
+                if (it == s.queryPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<uint8_t> tmp(static_cast<size_t>(dataSize), 0);
+                VkResult res = vkGetQueryPoolResults(dev, it->second, first, cnt, static_cast<size_t>(dataSize),
+                                                     tmp.data(), stride, flags);
+                w.writePod(static_cast<uint32_t>(dataSize));
+                w.writeBytes(tmp.data(), static_cast<size_t>(dataSize));
+                outRespBytes = w.bytesWritten();
+                return res;
+            }
+            case OP_CREATE_SWAPCHAIN: {
+                GpuCreateSwapchainReq req{};
+                if (!r.readPod(req)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                if (req.surface_token != 0 && !compositor.isValidSurfaceToken(req.surface_token)) {
+                    LOGW("CreateSwapchain called with unknown surface_token=%llu",
+                         static_cast<unsigned long long>(req.surface_token));
+                }
+                uint32_t imgCount = std::clamp(req.min_image_count, 2u, 4u);
+                uint32_t width = std::max(req.width, 1u);
+                uint32_t height = std::max(req.height, 1u);
+                VkFormat fmt = req.image_format ? static_cast<VkFormat>(req.image_format) : VK_FORMAT_R8G8B8A8_UNORM;
+
+                auto pfnAhbProps = presenter.vkGetAhbPropsFn();
+                if (!pfnAhbProps) return VK_ERROR_EXTENSION_NOT_PRESENT;
+
+                VkPhysicalDeviceMemoryProperties mp{};
+                vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+
+                HostSwapchain sc{};
+                sc.handle = s.nextHandle++;
+                sc.surfaceToken = req.surface_token;
+                sc.width = width;
+                sc.height = height;
+                sc.format = fmt;
+
+                VkCommandPoolCreateInfo cpCi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                                             VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+                                             presenter.vkGraphicsQueueFamily()};
+                vkCreateCommandPool(dev, &cpCi, nullptr, &sc.presentCmdPool);
+                VkFenceCreateInfo fCi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+                vkCreateFence(dev, &fCi, nullptr, &sc.presentFence);
+
+                for (uint32_t i = 0; i < imgCount; ++i) {
+                    AHardwareBuffer_Desc desc{};
+                    desc.width = width;
+                    desc.height = height;
+                    desc.layers = 1;
+                    desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+                    desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER;
+                    AHardwareBuffer* ahb = nullptr;
+                    if (AHardwareBuffer_allocate(&desc, &ahb) != 0 || !ahb) {
+                        for (auto& prev : sc.images) {
+                            compositor.unregisterAhbBuffer(prev.bufferToken);
+                            if (prev.image != VK_NULL_HANDLE) vkDestroyImage(dev, prev.image, nullptr);
+                            if (prev.mem != VK_NULL_HANDLE) vkFreeMemory(dev, prev.mem, nullptr);
+                            if (prev.ahb) AHardwareBuffer_release(prev.ahb);
+                        }
+                        if (sc.presentFence != VK_NULL_HANDLE) vkDestroyFence(dev, sc.presentFence, nullptr);
+                        if (sc.presentCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(dev, sc.presentCmdPool, nullptr);
+                        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                    }
+
+                    VkAndroidHardwareBufferPropertiesANDROID ahbProps{};
+                    ahbProps.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
+                    if (pfnAhbProps(dev, ahb, &ahbProps) != VK_SUCCESS) {
+                        AHardwareBuffer_release(ahb);
+                        return VK_ERROR_INITIALIZATION_FAILED;
+                    }
+
+                    VkExternalMemoryImageCreateInfo extCi{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
+                                                          VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID};
+                    VkImageCreateInfo imgCi{};
+                    imgCi.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+                    imgCi.pNext = &extCi;
+                    imgCi.imageType = VK_IMAGE_TYPE_2D;
+                    imgCi.format = VK_FORMAT_R8G8B8A8_UNORM;
+                    imgCi.extent = {width, height, 1};
+                    imgCi.mipLevels = 1;
+                    imgCi.arrayLayers = 1;
+                    imgCi.samples = VK_SAMPLE_COUNT_1_BIT;
+                    imgCi.tiling = VK_IMAGE_TILING_OPTIMAL;
+                    imgCi.usage = req.image_usage ? req.image_usage
+                                                  : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                    imgCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+                    VkImage vkImg = VK_NULL_HANDLE;
+                    VkResult ir = vkCreateImage(dev, &imgCi, nullptr, &vkImg);
+                    if (ir != VK_SUCCESS) {
+                        AHardwareBuffer_release(ahb);
+                        return ir;
+                    }
+
+                    uint32_t mti = findMemTypeIdx(mp, ahbProps.memoryTypeBits, 0);
+                    VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, vkImg, VK_NULL_HANDLE};
+                    VkImportAndroidHardwareBufferInfoANDROID imp{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID, &ded, ahb};
+                    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp, ahbProps.allocationSize, mti};
+                    VkDeviceMemory vkMem = VK_NULL_HANDLE;
+                    VkResult mr = vkAllocateMemory(dev, &mai, nullptr, &vkMem);
+                    if (mr != VK_SUCCESS || vkBindImageMemory(dev, vkImg, vkMem, 0) != VK_SUCCESS) {
+                        vkDestroyImage(dev, vkImg, nullptr);
+                        if (vkMem != VK_NULL_HANDLE) vkFreeMemory(dev, vkMem, nullptr);
+                        AHardwareBuffer_release(ahb);
+                        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                    }
+
+                    uint64_t bufTok = nextAhbToken.fetch_add(1, std::memory_order_relaxed);
+                    uint64_t imgH = s.nextHandle++;
+                    s.images[imgH] = vkImg;
+                    compositor.registerAhbBuffer(bufTok, ahb, width, height);
+
+                    sc.images.push_back({ahb, vkImg, vkMem, bufTok, imgH});
+                }
+
+                s.swapchains[sc.handle] = std::move(sc);
+                const auto& saved = s.swapchains[sc.handle];
+                GpuCreateSwapchainResp resp{saved.handle, imgCount, static_cast<uint32_t>(fmt), width, height};
+                w.writePod(resp);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_DESTROY_SWAPCHAIN: {
+                uint64_t scH = 0;
+                if (r.readPod(scH)) {
+                    auto it = s.swapchains.find(scH);
+                    if (it != s.swapchains.end()) {
+                        std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
+                        vkDeviceWaitIdle(dev);
+                        for (auto& img : it->second.images) {
+                            compositor.unregisterAhbBuffer(img.bufferToken);
+                            s.images.erase(img.imageHandle);
+                            if (img.image != VK_NULL_HANDLE) vkDestroyImage(dev, img.image, nullptr);
+                            if (img.mem != VK_NULL_HANDLE) vkFreeMemory(dev, img.mem, nullptr);
+                            if (img.ahb) AHardwareBuffer_release(img.ahb);
+                        }
+                        if (it->second.presentFence != VK_NULL_HANDLE) vkDestroyFence(dev, it->second.presentFence, nullptr);
+                        if (it->second.presentCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(dev, it->second.presentCmdPool, nullptr);
+                        s.swapchains.erase(it);
+                    }
+                }
+                return VK_SUCCESS;
+            }
+            case OP_GET_SWAPCHAIN_IMAGES: {
+                uint64_t scH = 0;
+                if (!r.readPod(scH)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.swapchains.find(scH);
+                if (it == s.swapchains.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                uint32_t cnt = static_cast<uint32_t>(it->second.images.size());
+                w.writePod(cnt);
+                for (const auto& img : it->second.images) {
+                    GpuSwapchainImageInfo info{img.imageHandle, img.bufferToken};
+                    w.writePod(info);
+                }
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_ACQUIRE_NEXT_IMAGE: {
+                GpuAcquireNextImageReq req{};
+                if (!r.readPod(req)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto it = s.swapchains.find(req.swapchain_handle);
+                if (it == s.swapchains.end() || it->second.images.empty()) return VK_ERROR_SURFACE_LOST_KHR;
+
+                uint32_t idx = it->second.nextImageIdx % static_cast<uint32_t>(it->second.images.size());
+                it->second.nextImageIdx++;
+
+                // Signal semaphore/fence via empty queue submit if provided
+                std::vector<VkSemaphore> sigSems;
+                if (req.semaphore_handle) {
+                    auto sit = s.semaphores.find(req.semaphore_handle);
+                    if (sit != s.semaphores.end()) sigSems.push_back(sit->second);
+                }
+                VkFence fence = VK_NULL_HANDLE;
+                if (req.fence_handle) {
+                    auto fit = s.fences.find(req.fence_handle);
+                    if (fit != s.fences.end()) fence = fit->second;
+                }
+                if (!sigSems.empty() || fence != VK_NULL_HANDLE) {
+                    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 0, nullptr,
+                                    static_cast<uint32_t>(sigSems.size()), sigSems.data()};
+                    std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
+                    vkQueueSubmit(presenter.vkGraphicsQueue(), 1, &si, fence);
+                }
+
+                GpuAcquireNextImageResp resp{idx, 0u};
+                w.writePod(resp);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            case OP_QUEUE_PRESENT: {
+                GpuQueuePresentReq req{};
+                if (!r.readPod(req) || req.wait_semaphore_count > 16) return VK_ERROR_VALIDATION_FAILED_EXT;
+                std::vector<VkSemaphore> waitSems;
+                std::vector<VkPipelineStageFlags> waitStages;
+                for (uint32_t i = 0; i < req.wait_semaphore_count; ++i) {
+                    uint64_t sh = 0;
+                    if (!r.readPod(sh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                    auto sit = s.semaphores.find(sh);
+                    if (sit != s.semaphores.end()) {
+                        waitSems.push_back(sit->second);
+                        waitStages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                    }
+                }
+                auto it = s.swapchains.find(req.swapchain_handle);
+                if (it == s.swapchains.end() || req.image_index >= it->second.images.size()) {
+                    return VK_ERROR_OUT_OF_DATE_KHR;
+                }
+                auto& sc = it->second;
+                const auto& img = sc.images[req.image_index];
+
+                // Synchronize GPU rendering on waitSemaphores before notifying WaylandCompositor
+                {
+                    std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
+                    vkResetFences(dev, 1, &sc.presentFence);
+                    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr,
+                                    static_cast<uint32_t>(waitSems.size()), waitSems.data(), waitStages.data(),
+                                    0, nullptr, 0, nullptr};
+                    vkQueueSubmit(presenter.vkGraphicsQueue(), 1, &si, sc.presentFence);
+                    vkWaitForFences(dev, 1, &sc.presentFence, VK_TRUE, UINT64_MAX);
+                }
+
+                compositor.notifySurfaceFramePresented(sc.surfaceToken, img.bufferToken);
+                GpuQueuePresentResp resp{img.bufferToken, sc.width, sc.height};
+                w.writePod(resp);
+                outRespBytes = w.bytesWritten();
+                return VK_SUCCESS;
+            }
+            default:
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+    }
+
+    void runClientSession(ClientSession* s) {
+        auto* ctrl = s->ctrl;
+        auto* base = static_cast<uint8_t*>(s->ringBase);
+        uint8_t* reqRing = base + POCKETLX_GPU_REQ_OFFSET;
+        uint8_t* respBuf = base + POCKETLX_GPU_RESP_OFFSET;
+
+        std::vector<uint8_t> payloadBuf;
+        while (running.load(std::memory_order_acquire)) {
+            if (__atomic_load_n(&ctrl->client_closed, __ATOMIC_ACQUIRE) != 0) {
+                break;
+            }
+
+            uint32_t head = __atomic_load_n(&ctrl->req_head, __ATOMIC_ACQUIRE);
+            uint32_t tail = __atomic_load_n(&ctrl->req_tail, __ATOMIC_RELAXED);
+            if (head == tail) {
+                struct pollfd pfd{s->sockFd, POLLERR | POLLHUP | POLLRDHUP, 0};
+                if (::poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLRDHUP))) {
+                    break;
+                }
+                uint32_t db = __atomic_load_n(&ctrl->req_doorbell, __ATOMIC_RELAXED);
+                head = __atomic_load_n(&ctrl->req_head, __ATOMIC_ACQUIRE);
+                if (head == tail) {
+                    futexWait(&ctrl->req_doorbell, db, 50);
+                }
+                continue;
+            }
+
+            GpuCmdHeader hdr{};
+            ringCopyOut(reqRing, POCKETLX_GPU_REQ_SIZE, tail, &hdr, sizeof(hdr));
+            tail += sizeof(hdr);
+
+            if (hdr.payload_bytes > POCKETLX_GPU_MAX_PAYLOAD) {
+                LOGE("GPU client payload too large: %u", hdr.payload_bytes);
+                break;
+            }
+            payloadBuf.resize(hdr.payload_bytes);
+            if (hdr.payload_bytes > 0) {
+                ringCopyOut(reqRing, POCKETLX_GPU_REQ_SIZE, tail, payloadBuf.data(), hdr.payload_bytes);
+                tail += hdr.payload_bytes;
+            }
+            __atomic_store_n(&ctrl->req_tail, tail, __ATOMIC_RELEASE);
+
+            std::vector<int> reqFds;
+            if (hdr.fd_count > 0) {
+                if (!recvAncillaryFds(s->sockFd, hdr.fd_count, reqFds)) {
+                    for (int f : reqFds) if (f >= 0) ::close(f);
+                    break;
+                }
+            }
+
+            uint32_t respBytes = 0;
+            int32_t status = handleCommand(*s, hdr, payloadBuf, reqFds, respBuf, POCKETLX_GPU_RESP_SIZE, respBytes);
+
+            ctrl->resp_status = status;
+            ctrl->resp_bytes = respBytes;
+            ctrl->resp_fd_count = 0;
+            __atomic_store_n(&ctrl->resp_seq, hdr.seq, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&ctrl->resp_doorbell, 1u, __ATOMIC_RELEASE);
+            futexWake(&ctrl->resp_doorbell, 1);
+        }
+
+        cleanupClientResources(*s);
+        if (s->ringBase != MAP_FAILED) {
+            ::munmap(s->ringBase, POCKETLX_GPU_RING_BYTES);
+            s->ringBase = MAP_FAILED;
+            s->ctrl = nullptr;
+        }
+        if (s->sockFd >= 0) {
+            ::close(s->sockFd);
+            s->sockFd = -1;
+        }
+        s->finished.store(true, std::memory_order_release);
+    }
+
+    void reapFinishedSessions() {
+        std::lock_guard<std::mutex> lk(sessionsMutex);
+        for (auto it = sessions.begin(); it != sessions.end();) {
+            if ((*it)->finished.load(std::memory_order_acquire)) {
+                if ((*it)->worker.joinable()) (*it)->worker.join();
+                it = sessions.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void acceptLoop() {
+        while (running.load(std::memory_order_acquire)) {
+            struct pollfd pfd{listenFd, POLLIN, 0};
+            int pr = ::poll(&pfd, 1, 200);
+            reapFinishedSessions();
+            if (pr <= 0) continue;
+
+            int cfd = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
+            if (cfd < 0) continue;
+
+            int ringFd = createMemfd("pocketlx_gpu_ring");
+            if (ringFd < 0 || ::ftruncate(ringFd, POCKETLX_GPU_RING_BYTES) != 0) {
+                if (ringFd >= 0) ::close(ringFd);
+                ::close(cfd);
+                continue;
+            }
+            void* base = ::mmap(nullptr, POCKETLX_GPU_RING_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, ringFd, 0);
+            if (base == MAP_FAILED) {
+                ::close(ringFd);
+                ::close(cfd);
+                continue;
+            }
+
+            std::memset(base, 0, POCKETLX_GPU_CTRL_SIZE);
+            auto* ctrl = reinterpret_cast<PocketLxRingCtrl*>(base);
+            ctrl->magic = POCKETLX_GPU_RING_MAGIC;
+            ctrl->version = POCKETLX_GPU_PROTO_VERSION;
+            ctrl->req_ring_offset = POCKETLX_GPU_REQ_OFFSET;
+            ctrl->req_ring_size = POCKETLX_GPU_REQ_SIZE;
+            ctrl->resp_offset = POCKETLX_GPU_RESP_OFFSET;
+            ctrl->resp_size = POCKETLX_GPU_RESP_SIZE;
+
+            if (!sendHandshake(cfd, ringFd)) {
+                ::munmap(base, POCKETLX_GPU_RING_BYTES);
+                ::close(ringFd);
+                ::close(cfd);
+                continue;
+            }
+            ::close(ringFd);
+
+            auto sess = std::make_unique<ClientSession>();
+            sess->sockFd = cfd;
+            sess->ringBase = base;
+            sess->ctrl = ctrl;
+            ClientSession* rawPtr = sess.get();
+            sess->worker = std::thread([this, rawPtr]() { runClientSession(rawPtr); });
+
+            std::lock_guard<std::mutex> lk(sessionsMutex);
+            sessions.push_back(std::move(sess));
+            LOGI("Accepted GPU client fd=%d", cfd);
+        }
+    }
+};
+
+PocketLxGpuServer::PocketLxGpuServer(std::string socketPath, GpuPresenter& presenter, WaylandCompositor& compositor)
+    : impl_(std::make_unique<Impl>(std::move(socketPath), presenter, compositor)) {}
+
+PocketLxGpuServer::~PocketLxGpuServer() {
+    stop();
+}
+
+bool PocketLxGpuServer::start() {
+    if (impl_->running.load()) return true;
+
+    ::unlink(impl_->socketPath.c_str());
+    impl_->listenFd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (impl_->listenFd < 0) {
+        LOGE("PocketLxGpuServer socket(SOCK_SEQPACKET) failed: %s", strerror(errno));
+        return false;
+    }
+
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    if (impl_->socketPath.size() >= sizeof(addr.sun_path)) {
+        LOGE("GPU socket path too long: %s", impl_->socketPath.c_str());
+        ::close(impl_->listenFd);
+        impl_->listenFd = -1;
+        return false;
+    }
+    std::strncpy(addr.sun_path, impl_->socketPath.c_str(), sizeof(addr.sun_path) - 1);
+    if (::bind(impl_->listenFd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+        LOGE("PocketLxGpuServer bind(%s) failed: %s", impl_->socketPath.c_str(), strerror(errno));
+        ::close(impl_->listenFd);
+        impl_->listenFd = -1;
+        return false;
+    }
+    ::chmod(impl_->socketPath.c_str(), 0666);
+    if (::listen(impl_->listenFd, 16) != 0) {
+        LOGE("PocketLxGpuServer listen() failed: %s", strerror(errno));
+        ::close(impl_->listenFd);
+        impl_->listenFd = -1;
+        return false;
+    }
+
+    impl_->running.store(true, std::memory_order_release);
+    impl_->acceptThread = std::thread([this]() { impl_->acceptLoop(); });
+    LOGI("PocketLxGpuServer listening on %s", impl_->socketPath.c_str());
+    return true;
+}
+
+void PocketLxGpuServer::stop() {
+    if (impl_->running.exchange(false, std::memory_order_acq_rel)) {
+        if (impl_->listenFd >= 0) {
+            ::shutdown(impl_->listenFd, SHUT_RDWR);
+            ::close(impl_->listenFd);
+            impl_->listenFd = -1;
+        }
+        if (impl_->acceptThread.joinable()) {
+            impl_->acceptThread.join();
+        }
+    }
+    std::vector<std::unique_ptr<ClientSession>> toJoin;
+    {
+        std::lock_guard<std::mutex> lk(impl_->sessionsMutex);
+        toJoin = std::move(impl_->sessions);
+    }
+    for (auto& s : toJoin) {
+        if (s->ctrl) {
+            __atomic_store_n(&s->ctrl->client_closed, 1u, __ATOMIC_RELEASE);
+            futexWake(&s->ctrl->req_doorbell, 1);
+        }
+        if (s->worker.joinable()) s->worker.join();
+    }
+    ::unlink(impl_->socketPath.c_str());
+}
+
+} // namespace pocketlx
