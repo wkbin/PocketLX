@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <!-- Top Wizard Header -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/bg_surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="10dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/onboarding_title"
+                android:textColor="@color/text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvStepIndicator"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/onboarding_step_default"
+                android:textColor="@color/accent_cyan"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnHeaderDiagnostics"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/onboarding_diagnostics_btn"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            app:strokeColor="@color/border_subtle" />
+    </LinearLayout>
+
+    <com.google.android.material.progressindicator.LinearProgressIndicator
+        android:id="@+id/progressWizard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:max="5"
+        android:progress="1"
+        app:indicatorColor="@color/accent_cyan"
+        app:trackColor="@color/border_subtle"
+        app:trackThickness="4dp" />
+
+    <ScrollView
+        android:id="@+id/scrollOnboarding"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="16dp">
+
+            <include
+                android:id="@+id/step1Container"
+                layout="@layout/step_1_readiness"
+                android:visibility="visible" />
+
+            <include
+                android:id="@+id/step2Container"
+                layout="@layout/step_2_mirrors"
+                android:visibility="gone" />
+
+            <include
+                android:id="@+id/step3Container"
+                layout="@layout/step_3_install"
+                android:visibility="gone" />
+
+            <include
+                android:id="@+id/step4Container"
+                layout="@layout/step_4_controls"
+                android:visibility="gone" />
+
+            <include
+                android:id="@+id/step5Container"
+                layout="@layout/step_5_launch"
+                android:visibility="gone" />
+
+        </FrameLayout>
+    </ScrollView>
+
+</LinearLayout>

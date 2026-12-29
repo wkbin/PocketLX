@@ -2,7 +2,10 @@
 <resources>
     <style name="Theme.PocketLX" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/accent_cyan</item>
-        <item name="colorOnPrimary">#07111A</item>
+        <item name="colorOnPrimary">@color/text_on_accent</item>
+        <item name="colorSurface">@color/bg_surface</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorOutline">@color/border_subtle</item>
         <item name="android:windowBackground">@color/bg_root</item>
         <item name="android:statusBarColor">@color/bg_surface</item>
         <item name="android:navigationBarColor">@color/bg_surface</item>

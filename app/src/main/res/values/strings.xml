@@ -1,4 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PocketLX</string>
+    <string name="ws_checking_status">Checking workstation...</string>
+    <string name="ws_tab_desktop">Desktop</string>
+    <string name="ws_tab_terminal">Terminal</string>
+    <string name="ws_btn_setup">Setup</string>
+    <string name="ws_btn_selftest">Self-Test</string>
+    <string name="ws_btn_diagnostics">Diag</string>
+    <string name="ws_gpu_alpine">Alpine</string>
+    <string name="ws_ext_display_off">DP: Off</string>
+    <string name="ws_ctrl_trackpad">Trackpad</string>
+    <string name="ws_ctrl_touch">Touch</string>
+    <string name="ws_ctrl_ime">IME</string>
+    <string name="ws_ctrl_key_ime">Key: IME</string>
+    <string name="ws_ctrl_key_raw">Key: Raw</string>
+    <string name="ws_ctrl_reset_zoom">1:1</string>
+    <string name="ws_cmd_hint">Enter Linux command...</string>
+    <string name="ws_cmd_run">Run</string>
+    <string name="ws_banner_ubuntu_missing_title">Ubuntu Desktop not provisioned</string>
+    <string name="ws_banner_ubuntu_missing_action">Launch Guided Setup</string>
+    <string name="ws_banner_gpu_error_title">Hardware GPU Initialization Failed</string>
+    <string name="ws_banner_export_diagnostics">Export Diagnostics</string>
+    <string name="ws_banner_retry">Retry</string>
+    <string name="ws_banner_dismiss">Hide</string>
 </resources>

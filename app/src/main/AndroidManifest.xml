@@ -20,6 +20,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".onboarding.OnboardingActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.PocketLX"
+            android:windowSoftInputMode="adjustResize" />
+
     </application>
 
 </manifest>

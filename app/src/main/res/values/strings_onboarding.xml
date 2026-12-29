@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_title">PocketLX Workstation Setup</string>
+    <string name="onboarding_step_default">Step 1 of 5</string>
+    <string name="onboarding_step_format">Step %1$d of %2$d · %3$s</string>
+    <string name="onboarding_diagnostics_btn">Diagnostics</string>
+
+    <!-- Step titles -->
+    <string name="step1_name">Readiness Check</string>
+    <string name="step2_name">Mirrors &amp; Source</string>
+    <string name="step3_name">Golden Image Setup</string>
+    <string name="step4_name">Workstation Controls</string>
+    <string name="step5_name">Ready to Launch</string>
+
+    <!-- Step 1 -->
+    <string name="step1_hero_title">Welcome to PocketLX</string>
+    <string name="step1_hero_subtitle">Native ARM64 Ubuntu 24.04 XFCE4 Workstation powered by Mali/Adreno hardware GPU rendering — zero VNC, zero CPU fallback.</string>
+    <string name="step1_card_title">Device &amp; GPU Readiness</string>
+    <string name="step1_checking">Inspecting SoC, storage, page size, and live Vulkan/GLES 3.2 GPU…</string>
+    <string name="step1_recheck">Re-check</string>
+    <string name="step1_continue">Continue</string>
+    <string name="step1_continue_alpine">Continue Anyway to Alpine CLI</string>
+
+    <!-- Step 2 -->
+    <string name="step2_image_title">Golden Image Download Mirror</string>
+    <string name="step2_image_subtitle">Select the fastest mirror for ubuntu-24.04-xfce-arm64.tar.zst or import a local archive.</string>
+    <string name="step2_probe_btn">Probe Latency</string>
+    <string name="step2_probing">Probing China &amp; Global mirrors…</string>
+    <string name="step2_mirror_gh_proxy">China Accelerated (gh-proxy.com)</string>
+    <string name="step2_mirror_ghfast">China Accelerated (ghfast.top)</string>
+    <string name="step2_mirror_github">Global Direct (GitHub Releases)</string>
+    <string name="step2_mirror_custom">Custom Mirror / Direct URL</string>
+    <string name="step2_custom_url_hint">https://mirror.example.com/ubuntu-24.04-xfce-arm64.tar.zst</string>
+    <string name="step2_apt_title">Ubuntu 24.04 APT Software Mirror</string>
+    <string name="step2_apt_subtitle">Configured inside /etc/apt/sources.list.d/ubuntu.sources for fast apt install.</string>
+    <string name="step2_apt_tuna">Tsinghua TUNA (China)</string>
+    <string name="step2_apt_ustc">USTC (China)</string>
+    <string name="step2_apt_aliyun">Aliyun (China)</string>
+    <string name="step2_apt_official">Ubuntu Ports Official (Global)</string>
+    <string name="step2_offline_title">Offline / PC-Assisted Transfer</string>
+    <string name="step2_copy_link">Copy Download Link</string>
+    <string name="step2_import_local">Import Local .tar.zst</string>
+    <string name="step2_back">Back</string>
+    <string name="step2_next">Continue to Setup</string>
+
+    <!-- Step 3 -->
+    <string name="step3_card_title">Ubuntu 24.04 LTS + XFCE4 Golden Image</string>
+    <string name="step3_source_placeholder">Source: Selecting mirror…</string>
+    <string name="step3_stage_idle">Ready to download, verify SHA-256, and extract via streaming zstd.</string>
+    <string name="step3_percent_default">0%</string>
+    <string name="step3_speed_default">0.0 MB/s</string>
+    <string name="step3_eta_default">ETA --</string>
+    <string name="step3_bytes_default">0 MB / --</string>
+    <string name="step3_sha_pending">SHA-256: Pending</string>
+    <string name="step3_start_install">Start Download &amp; Install</string>
+    <string name="step3_reinstall">Reinstall / Update</string>
+    <string name="step3_cancel">Pause / Cancel</string>
+    <string name="step3_skip_alpine">Skip to Alpine CLI</string>
+    <string name="step3_error_title">Setup Interrupted — Recovery Options</string>
+    <string name="step3_retry">Retry Download</string>
+    <string name="step3_switch_mirror">Switch Mirror</string>
+    <string name="step3_import_local">Import Local .tar.zst</string>
+    <string name="step3_export_diag">Export Diagnostics</string>
+    <string name="step3_use_alpine">Use Alpine CLI Mode</string>
+    <string name="step3_continue">Continue</string>
+
+    <!-- Step 4 -->
+    <string name="step4_header">Workstation Controls Quick-Start</string>
+    <string name="step4_subtitle">PocketLX adapts seamlessly between tablet hardware peripherals, phone touch gestures, and external DP Alt Mode monitors.</string>
+    <string name="step4_kbd_title">Tablet Keyboard &amp; Mouse (PointerCapture)</string>
+    <string name="step4_kbd_body">• Click desktop with hardware mouse for captured relative pointer\n• Right-click, middle-click &amp; smooth wheel scroll supported\n• Shortcuts: Alt+Tab, Ctrl+C/V/X/Z, Meta/Super, Esc, F1–F12\n• Toggle IME mode (Chinese input) or Raw mode (terminal/apps)</string>
+    <string name="step4_trackpad_title">Phone Virtual Trackpad Gestures</string>
+    <string name="step4_trackpad_body">• 1-finger move / tap → Cursor move &amp; Left-click\n• Long-press + move → Left-button drag &amp; text selection\n• 2-finger tap → Right-click context menu\n• 2-finger scroll → Smooth vertical/horizontal wheel\n• 2-finger pinch → Zoom viewport · 3-finger pan when zoomed</string>
+    <string name="step4_dp_title">DP Alt Mode External Display</string>
+    <string name="step4_dp_body">• Connect a USB-C / DisplayPort monitor anytime\n• Desktop auto-switches to native monitor resolution (1080p/4K)\n• Phone screen becomes a dedicated Trackpad + Quick-Keys controller\n• Unplugging restores desktop to your device without killing apps</string>
+    <string name="step4_ime_title">Native Chinese IME &amp; Clipboard Sync</string>
+    <string name="step4_ime_body">• Full Pinyin / Wubi / Voice composing &amp; UTF-8 commit into XFCE4\n• Works across Wayland apps (Firefox) &amp; X11 apps (XIM bridge)\n• Automatic bidirectional Android ↔ Linux clipboard synchronization</string>
+
+    <!-- Step 5 -->
+    <string name="step5_ready_title">Workstation Ready</string>
+    <string name="step5_ready_subtitle">Choose how you would like to enter PocketLX. You can switch between Desktop and Terminal modes anytime from the top bar.</string>
+    <string name="step5_launch_ubuntu">Launch Ubuntu 24.04 XFCE4 Desktop</string>
+    <string name="step5_launch_alpine">Open Alpine CLI &amp; Self-Tests</string>
+    <string name="step5_ubuntu_missing_hint">Ubuntu 24.04 desktop image was skipped. Go back to Step 3 to install it anytime, or open Alpine CLI below.</string>
+    <string name="step5_export_diag">Export &amp; Share Diagnostics</string>
+</resources>

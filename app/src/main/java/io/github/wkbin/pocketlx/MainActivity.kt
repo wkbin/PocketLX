@@ -1,21 +1,49 @@
 package io.github.wkbin.pocketlx
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import android.util.Log
-import android.view.SurfaceHolder
+import android.view.Display
+import android.view.KeyEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import io.github.wkbin.pocketlx.clipboard.ClipboardSyncManager
+import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import io.github.wkbin.pocketlx.display.GpuInfo
+import io.github.wkbin.pocketlx.display.PocketLxDisplayNative
+import io.github.wkbin.pocketlx.extdisplay.DesktopPresentation
+import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayManager
+import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayMode
+import io.github.wkbin.pocketlx.ime.LxImeInputView
+import io.github.wkbin.pocketlx.input.InputBridge
+import io.github.wkbin.pocketlx.input.InputTouchMode
+import io.github.wkbin.pocketlx.input.KeyRoutingMode
+import io.github.wkbin.pocketlx.input.KeycodeMap
+import io.github.wkbin.pocketlx.input.VirtualTrackpadOverlay
+import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
+import io.github.wkbin.pocketlx.onboarding.OnboardingActivity
+import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
+import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -26,89 +54,293 @@ class MainActivity : AppCompatActivity() {
         private val ANSI_REGEX = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]|\u001B\\][^\u0007]*\u0007")
     }
 
+    private enum class Tab {
+        DESKTOP,
+        TERMINAL
+    }
+
     private lateinit var rootfsManager: RootfsManager
-    private lateinit var session: PocketLxSession
+    private lateinit var alpineSession: PocketLxSession
+    private lateinit var ubuntuSession: PocketLxSession
     private val executor = Executors.newSingleThreadExecutor()
 
+    private lateinit var desktopController: DesktopSurfaceController
+    private lateinit var inputBridge: InputBridge
+    private lateinit var clipboardSyncManager: ClipboardSyncManager
+    private lateinit var externalDisplayManager: ExternalDisplayManager
+
     private lateinit var tvStatus: TextView
+    private lateinit var tvGpuBadge: TextView
+    private lateinit var tvExtDisplayPill: TextView
     private lateinit var tvOutput: TextView
     private lateinit var scrollTerminal: ScrollView
     private lateinit var progressBar: ProgressBar
     private lateinit var etCommand: EditText
-    private lateinit var btnSetup: Button
-    private lateinit var btnSelfTest: Button
-    private lateinit var btnTabTerminal: Button
-    private lateinit var btnTabDesktop: Button
+    private lateinit var btnSetup: MaterialButton
+    private lateinit var btnSelfTest: MaterialButton
+    private lateinit var btnDiagnostics: MaterialButton
+    private lateinit var btnTabTerminal: MaterialButton
+    private lateinit var btnTabDesktop: MaterialButton
+    private lateinit var scrollDesktopControls: HorizontalScrollView
+    private lateinit var btnToggleTouchMode: MaterialButton
+    private lateinit var btnToggleIme: MaterialButton
+    private lateinit var btnToggleKeyMode: MaterialButton
+    private lateinit var btnResetZoom: MaterialButton
+
     private lateinit var panelTerminal: LinearLayout
     private lateinit var panelDesktop: FrameLayout
-    private lateinit var tvDesktopInfo: TextView
     private lateinit var surfaceDesktop: SurfaceView
+    private lateinit var lxImeView: LxImeInputView
+    private lateinit var trackpadOverlay: VirtualTrackpadOverlay
+    private lateinit var cardDesktopBanner: MaterialCardView
+    private lateinit var tvDesktopBannerTitle: TextView
+    private lateinit var tvDesktopInfo: TextView
+    private lateinit var btnLaunchGuidedSetup: MaterialButton
+    private lateinit var btnRetryGpu: MaterialButton
+    private lateinit var btnBannerDiagnostics: MaterialButton
+    private lateinit var btnDismissBanner: MaterialButton
 
     private val outputBuffer = StringBuilder()
+
+    private var currentTab: Tab = Tab.TERMINAL
+    private var desktopSurfaceBound: Boolean = false
+    private var ubuntuSessionStarting: Boolean = false
+    private var bannerDismissedByUser: Boolean = false
+    private var lastGpuInfo: GpuInfo? = null
+    private var lastGpuError: GpuInfo? = null
+    private var lastGpuJson: String = ""
+    private var autoDesktopSmoke: Boolean = false
+    private var smokeLogged: Boolean = false
+    private var externalTouchpadControllerActive: Boolean = false
+
+    private val onboardingLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        handleOnboardingResult(result.resultCode, result.data)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         rootfsManager = RootfsManager(this)
-        session = PocketLxSession(
+        alpineSession = PocketLxSession(
             loaderPath = rootfsManager.loaderFile.absolutePath,
             rootfsPath = rootfsManager.rootfsDir.absolutePath
         )
+        ubuntuSession = PocketLxSession(
+            loaderPath = rootfsManager.loaderFile.absolutePath,
+            rootfsPath = rootfsManager.ubuntuRootfsDir.absolutePath
+        )
 
         bindViews()
+        initSubsystems()
         setupListeners()
-        setupDesktopSurface()
 
-        appendLine("=== PocketLX M1 (Direction B: Mobile Linux Workstation) ===")
+        appendLine("=== PocketLX Workstation (Alpine CLI + Ubuntu 24.04 GPU Desktop) ===")
         appendLine("Device: ${Build.MODEL} (${Build.HARDWARE}) | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         appendLine("Loader: ${rootfsManager.loaderFile.absolutePath} (exists=${rootfsManager.loaderFile.exists()}, exec=${rootfsManager.loaderFile.canExecute()})")
-        appendLine("Rootfs: ${rootfsManager.rootfsDir.absolutePath}")
+        appendLine("Alpine rootfs: ${rootfsManager.rootfsDir.absolutePath}")
+        appendLine("Ubuntu rootfs: ${rootfsManager.ubuntuRootfsDir.absolutePath}")
         appendLine("")
 
-        Log.i(TAG, "Started on ${Build.MODEL} SDK=${Build.VERSION.SDK_INT} loader=${rootfsManager.loaderFile.absolutePath} exists=${rootfsManager.loaderFile.exists()} canExec=${rootfsManager.loaderFile.canExecute()}")
+        Log.i(
+            TAG,
+            "Started on ${Build.MODEL} SDK=${Build.VERSION.SDK_INT} loader=${rootfsManager.loaderFile.absolutePath} exists=${rootfsManager.loaderFile.exists()} canExec=${rootfsManager.loaderFile.canExecute()}"
+        )
 
+        // CRITICAL M1 Intent-Extra Guard: check automation flags BEFORE any Onboarding redirect.
         val autoBootstrap = intent.getBooleanExtra("auto_bootstrap", false)
         val runSelfTest = intent.getBooleanExtra("run_selftest", false)
+        autoDesktopSmoke = intent.getBooleanExtra("auto_desktop_smoke", false)
+        val skipOnboarding = intent.getBooleanExtra("skip_onboarding", false)
         val debugLoader = intent.getBooleanExtra("debug_loader", false)
+        val requestedLaunchMode = intent.getStringExtra(OnboardingActivity.EXTRA_LAUNCH_MODE)
 
         updateRootfsStatus()
+        updateTouchModeButton(trackpadOverlay.getTouchMode())
+        updateKeyModeButton()
+        updateExternalDisplayPill(connected = false)
 
-        if (rootfsManager.isInstalled()) {
-            if (runSelfTest) {
-                executeSelfTestSuite(debugLoader)
+        if (autoDesktopSmoke) {
+            selectTab(Tab.DESKTOP)
+            ensureDesktopSessionStarted()
+        } else if (autoBootstrap || runSelfTest) {
+            selectTab(Tab.TERMINAL)
+            if (rootfsManager.isInstalled()) {
+                if (runSelfTest) {
+                    executeSelfTestSuite(debugLoader)
+                } else {
+                    startInteractiveShell(debugLoader)
+                }
             } else {
-                startInteractiveShell(debugLoader)
+                bootstrapAlpine(runSelfTestAfter = runSelfTest, debugLoader = debugLoader)
             }
-        } else if (autoBootstrap) {
-            bootstrapAlpine(runSelfTestAfter = runSelfTest, debugLoader = debugLoader)
+        } else if (requestedLaunchMode == OnboardingActivity.MODE_ALPINE) {
+            selectTab(Tab.TERMINAL)
+            if (rootfsManager.isInstalled()) {
+                startInteractiveShell(debugLoader)
+            } else {
+                bootstrapAlpine(runSelfTestAfter = false, debugLoader = debugLoader)
+            }
         } else {
-            appendLine("[Info] Alpine rootfs not installed yet. Tap 'Setup' to download & extract Alpine ${RootfsManager.ALPINE_VERSION} (aarch64).")
+            if (!skipOnboarding &&
+                !rootfsManager.isUbuntuInstalled() &&
+                !OnboardingPrefs.isCompleted(this)
+            ) {
+                selectTab(Tab.TERMINAL)
+                launchOnboarding()
+            } else if (rootfsManager.isUbuntuInstalled()) {
+                selectTab(Tab.DESKTOP)
+                ensureDesktopSessionStarted()
+            } else {
+                selectTab(Tab.TERMINAL)
+                if (rootfsManager.isInstalled()) {
+                    startInteractiveShell(debugLoader)
+                } else {
+                    appendLine("[Info] Alpine rootfs not installed yet. Tap 'Setup' for guided onboarding or 'Self-Test' to bootstrap Alpine ${RootfsManager.ALPINE_VERSION}.")
+                }
+            }
         }
     }
 
     private fun bindViews() {
         tvStatus = findViewById(R.id.tvStatus)
+        tvGpuBadge = findViewById(R.id.tvGpuBadge)
+        tvExtDisplayPill = findViewById(R.id.tvExtDisplayPill)
         tvOutput = findViewById(R.id.tvOutput)
         scrollTerminal = findViewById(R.id.scrollTerminal)
         progressBar = findViewById(R.id.progressBar)
         etCommand = findViewById(R.id.etCommand)
         btnSetup = findViewById(R.id.btnSetup)
         btnSelfTest = findViewById(R.id.btnSelfTest)
+        btnDiagnostics = findViewById(R.id.btnDiagnostics)
         btnTabTerminal = findViewById(R.id.btnTabTerminal)
         btnTabDesktop = findViewById(R.id.btnTabDesktop)
+        scrollDesktopControls = findViewById(R.id.scrollDesktopControls)
+        btnToggleTouchMode = findViewById(R.id.btnToggleTouchMode)
+        btnToggleIme = findViewById(R.id.btnToggleIme)
+        btnToggleKeyMode = findViewById(R.id.btnToggleKeyMode)
+        btnResetZoom = findViewById(R.id.btnResetZoom)
+
         panelTerminal = findViewById(R.id.panelTerminal)
         panelDesktop = findViewById(R.id.panelDesktop)
-        tvDesktopInfo = findViewById(R.id.tvDesktopInfo)
         surfaceDesktop = findViewById(R.id.surfaceDesktop)
+        lxImeView = findViewById(R.id.lxImeView)
+        trackpadOverlay = findViewById(R.id.trackpadOverlay)
+        cardDesktopBanner = findViewById(R.id.cardDesktopBanner)
+        tvDesktopBannerTitle = findViewById(R.id.tvDesktopBannerTitle)
+        tvDesktopInfo = findViewById(R.id.tvDesktopInfo)
+        btnLaunchGuidedSetup = findViewById(R.id.btnLaunchGuidedSetup)
+        btnRetryGpu = findViewById(R.id.btnRetryGpu)
+        btnBannerDiagnostics = findViewById(R.id.btnBannerDiagnostics)
+        btnDismissBanner = findViewById(R.id.btnDismissBanner)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun initSubsystems() {
+        desktopController = DesktopSurfaceController(
+            context = this,
+            onGpuReady = { gpuInfo ->
+                runOnUiThread { onDesktopGpuReady(gpuInfo) }
+            },
+            onGpuError = { gpuInfo ->
+                runOnUiThread { onDesktopGpuError(gpuInfo) }
+            }
+        )
+
+        inputBridge = InputBridge(desktopController).apply {
+            isComposingProvider = { lxImeView.isComposing() }
+        }
+        inputBridge.attachToSurfaceView(surfaceDesktop)
+        surfaceDesktop.setOnTouchListener { _, event ->
+            inputBridge.maybeCaptureOnHardwareMouseClick(surfaceDesktop, event)
+        }
+        surfaceDesktop.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0) {
+                trackpadOverlay.setSurfaceSize(w, h)
+            }
+        }
+
+        lxImeView.setSurfaceController(desktopController)
+        trackpadOverlay.bind(desktopController, inputBridge, DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+        trackpadOverlay.onTouchModeChanged = { mode ->
+            updateTouchModeButton(mode)
+        }
+        trackpadOverlay.onImeToggleRequested = {
+            openDesktopIme()
+        }
+
+        clipboardSyncManager = ClipboardSyncManager(this, desktopController)
+
+        externalDisplayManager = ExternalDisplayManager(
+            activity = this,
+            displayController = desktopController,
+            primarySurfaceViewProvider = { surfaceDesktop },
+            listener = object : ExternalDisplayManager.Listener {
+                override fun onExternalDisplayConnected(display: Display, presentation: DesktopPresentation) {
+                    runOnUiThread {
+                        val extId = display.displayId
+                        inputBridge.setDisplayId(extId)
+                        trackpadOverlay.bind(desktopController, inputBridge, extId)
+                        updateExternalDisplayPill(connected = true, displayName = display.name)
+                        updateDesktopBanner()
+                    }
+                }
+
+                override fun onExternalDisplayDisconnected(displayId: Int) {
+                    runOnUiThread {
+                        inputBridge.setDisplayId(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+                        trackpadOverlay.bind(
+                            desktopController,
+                            inputBridge,
+                            DesktopSurfaceController.PRIMARY_DISPLAY_ID
+                        )
+                        externalTouchpadControllerActive = false
+                        updateExternalDisplayPill(connected = false)
+                        updateDesktopBanner()
+                    }
+                }
+
+                override fun onPrimaryControllerModeChanged(
+                    touchpadControllerActive: Boolean,
+                    mode: ExternalDisplayMode
+                ) {
+                    runOnUiThread {
+                        externalTouchpadControllerActive = touchpadControllerActive
+                        if (touchpadControllerActive) {
+                            trackpadOverlay.setTouchMode(InputTouchMode.TRACKPAD)
+                        }
+                        updateExternalDisplayPill(
+                            connected = externalDisplayManager.hasExternalDisplay(),
+                            mode = mode
+                        )
+                        updateDesktopBanner()
+                    }
+                }
+
+                override fun onExternalDisplayError(displayId: Int, reason: String) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "External display error ($displayId): $reason",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        )
     }
 
     private fun setupListeners() {
         btnSetup.setOnClickListener {
-            bootstrapAlpine(runSelfTestAfter = false, debugLoader = false)
+            launchOnboarding()
         }
 
         btnSelfTest.setOnClickListener {
+            selectTab(Tab.TERMINAL)
             if (!rootfsManager.isInstalled()) {
                 bootstrapAlpine(runSelfTestAfter = true, debugLoader = false)
             } else {
@@ -116,14 +348,68 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnDiagnostics.setOnClickListener {
+            exportAndShowDiagnostics()
+        }
+
         btnTabTerminal.setOnClickListener {
-            panelTerminal.visibility = View.VISIBLE
-            panelDesktop.visibility = View.GONE
+            selectTab(Tab.TERMINAL)
+            if (rootfsManager.isInstalled() && !alpineSession.isRunning()) {
+                startInteractiveShell(debugLoader = false)
+            }
         }
 
         btnTabDesktop.setOnClickListener {
-            panelTerminal.visibility = View.GONE
-            panelDesktop.visibility = View.VISIBLE
+            bannerDismissedByUser = false
+            selectTab(Tab.DESKTOP)
+            ensureDesktopSessionStarted()
+        }
+
+        btnToggleTouchMode.setOnClickListener {
+            val next = trackpadOverlay.toggleTouchMode()
+            updateTouchModeButton(next)
+        }
+
+        btnToggleIme.setOnClickListener {
+            openDesktopIme()
+        }
+
+        btnToggleKeyMode.setOnClickListener {
+            inputBridge.keyRoutingMode = if (inputBridge.keyRoutingMode == KeyRoutingMode.IME_MODE) {
+                KeyRoutingMode.RAW_DIRECT_MODE
+            } else {
+                KeyRoutingMode.IME_MODE
+            }
+            updateKeyModeButton()
+        }
+
+        btnResetZoom.setOnClickListener {
+            trackpadOverlay.resetZoom()
+        }
+
+        tvExtDisplayPill.setOnClickListener {
+            if (externalDisplayManager.hasExternalDisplay()) {
+                externalDisplayManager.toggleExternalDisplayMode()
+            } else {
+                Toast.makeText(this, "Connect a USB-C DP Alt Mode monitor to use external display", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnLaunchGuidedSetup.setOnClickListener {
+            launchOnboarding()
+        }
+
+        btnRetryGpu.setOnClickListener {
+            retryDesktopSession()
+        }
+
+        btnBannerDiagnostics.setOnClickListener {
+            exportAndShowDiagnostics()
+        }
+
+        btnDismissBanner.setOnClickListener {
+            bannerDismissedByUser = true
+            cardDesktopBanner.visibility = View.GONE
         }
 
         findViewById<Button>(R.id.btnSend).setOnClickListener { sendInputCommand() }
@@ -147,41 +433,406 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupDesktopSurface() {
-        val dm = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(dm)
-        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else Build.BOARD
-        val info = """
-            Display: ${dm.widthPixels} x ${dm.heightPixels} @ ${dm.densityDpi} dpi
-            SoC: ${Build.HARDWARE} ($socModel)
-            ABI: ${Build.SUPPORTED_ABIS.joinToString(", ")}
-            Socket: /tmp/wayland-0 (M2 embedded compositor)
-            Render path: AHardwareBuffer -> SurfaceView (zero-copy)
-        """.trimIndent()
-        tvDesktopInfo.text = info
+    private fun selectTab(tab: Tab) {
+        currentTab = tab
+        val isDesktop = (tab == Tab.DESKTOP)
+        panelDesktop.visibility = if (isDesktop) View.VISIBLE else View.GONE
+        panelTerminal.visibility = if (isDesktop) View.GONE else View.VISIBLE
+        scrollDesktopControls.visibility = if (isDesktop) View.VISIBLE else View.GONE
 
-        surfaceDesktop.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                Log.i(TAG, "Desktop SurfaceView created")
+        styleTabButton(btnTabDesktop, active = isDesktop)
+        styleTabButton(btnTabTerminal, active = !isDesktop)
+
+        if (!isDesktop) {
+            inputBridge.releasePointerCapture(surfaceDesktop)
+        } else {
+            updateDesktopBanner()
+        }
+        updateRootfsStatus()
+    }
+
+    private fun styleTabButton(button: MaterialButton, active: Boolean) {
+        val accent = ContextCompat.getColor(this, R.color.accent_cyan)
+        val onAccent = ContextCompat.getColor(this, R.color.text_on_accent)
+        val textIdle = ContextCompat.getColor(this, R.color.text_secondary)
+        val bgIdle = ContextCompat.getColor(this, R.color.bg_elevated)
+        val strokeIdle = ContextCompat.getColor(this, R.color.border_subtle)
+
+        if (active) {
+            button.setBackgroundColor(accent)
+            button.setTextColor(onAccent)
+            button.strokeWidth = 0
+        } else {
+            button.setBackgroundColor(bgIdle)
+            button.setTextColor(textIdle)
+            button.strokeWidth = resources.displayMetrics.density.toInt().coerceAtLeast(1)
+            button.setStrokeColor(android.content.res.ColorStateList.valueOf(strokeIdle))
+        }
+    }
+
+    private fun launchOnboarding(startStep: Int = 0) {
+        val intent = Intent(this, OnboardingActivity::class.java).apply {
+            if (startStep > 0) {
+                putExtra(OnboardingActivity.EXTRA_START_STEP, startStep)
+            }
+        }
+        onboardingLauncher.launch(intent)
+    }
+
+    private fun handleOnboardingResult(resultCode: Int, data: Intent?) {
+        updateRootfsStatus()
+        if (resultCode == RESULT_OK) {
+            val mode = data?.getStringExtra(OnboardingActivity.EXTRA_LAUNCH_MODE)
+                ?: OnboardingActivity.MODE_UBUNTU
+            if (mode == OnboardingActivity.MODE_ALPINE) {
+                selectTab(Tab.TERMINAL)
+                if (!rootfsManager.isInstalled()) {
+                    bootstrapAlpine(runSelfTestAfter = false, debugLoader = false)
+                } else if (!alpineSession.isRunning()) {
+                    startInteractiveShell(debugLoader = false)
+                }
+            } else {
+                bannerDismissedByUser = false
+                selectTab(Tab.DESKTOP)
+                ensureDesktopSessionStarted()
+            }
+        } else {
+            updateDesktopBanner()
+        }
+    }
+
+    private fun ensureDesktopSessionStarted() {
+        val sessionReady = desktopController.startSessionForRootfs(rootfsManager.ubuntuRootfsDir)
+        if (!sessionReady) {
+            return
+        }
+        clipboardSyncManager.start()
+        externalDisplayManager.start()
+
+        if (!desktopSurfaceBound) {
+            desktopSurfaceBound = true
+            desktopController.bindSurfaceView(surfaceDesktop)
+        }
+        updateDesktopBanner()
+    }
+
+    private fun retryDesktopSession() {
+        lastGpuError = null
+        bannerDismissedByUser = false
+        desktopSurfaceBound = false
+        desktopController.unbindSurfaceView(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+        ensureDesktopSessionStarted()
+    }
+
+    private fun onDesktopGpuReady(gpuInfo: GpuInfo) {
+        lastGpuInfo = gpuInfo
+        lastGpuError = null
+        if (desktopController.isSessionActive()) {
+            lastGpuJson = PocketLxDisplayNative.nativeGetGpuInfoJson(desktopController.getNativeHandle())
+        }
+
+        val gpuLabel = when (gpuInfo.backend.lowercase()) {
+            "vulkan" -> "Vulkan"
+            "gles32" -> "GLES3.2"
+            else -> gpuInfo.backend
+        }
+        applyBadgeStyle(
+            tvGpuBadge,
+            text = gpuLabel,
+            textColorRes = R.color.accent_green,
+            bgColorRes = R.color.badge_ok_bg
+        )
+
+        if (surfaceDesktop.width > 0 && surfaceDesktop.height > 0) {
+            trackpadOverlay.setSurfaceSize(surfaceDesktop.width, surfaceDesktop.height)
+        }
+
+        if (autoDesktopSmoke && !smokeLogged) {
+            smokeLogged = true
+            Log.i(
+                TAG,
+                "DESKTOP_SMOKE gpu=${gpuInfo.backend} hw=${gpuInfo.isHardwareAccelerated()} vendor=${gpuInfo.vendor}"
+            )
+        }
+
+        updateRootfsStatus()
+        updateDesktopBanner()
+
+        if (rootfsManager.isUbuntuInstalled() && !ubuntuSession.isRunning() && !ubuntuSessionStarting) {
+            startUbuntuDesktop()
+        }
+    }
+
+    private fun onDesktopGpuError(gpuInfo: GpuInfo) {
+        lastGpuError = gpuInfo
+        lastGpuInfo = null
+        lastGpuJson = """{"backend":"${gpuInfo.backend}","active":false,"error":"${gpuInfo.error.replace("\"", "'")}"}"""
+        bannerDismissedByUser = false
+
+        applyBadgeStyle(
+            tvGpuBadge,
+            text = "GPU Error",
+            textColorRes = R.color.accent_red,
+            bgColorRes = R.color.badge_err_bg
+        )
+
+        Log.e(TAG, "Hardware GPU presenter error (CPU fallback forbidden): ${gpuInfo.error}")
+        updateRootfsStatus()
+        updateDesktopBanner()
+    }
+
+    private fun startUbuntuDesktop() {
+        ubuntuSessionStarting = true
+        val selectedAptId = OnboardingPrefs.getSelectedAptMirrorId(this)
+        val aptMirror = MirrorConfig.DEFAULT_APT_MIRRORS.firstOrNull { it.id == selectedAptId }
+            ?: MirrorConfig.DEFAULT_APT_MIRROR
+
+        executor.execute {
+            try {
+                rootfsManager.ensureUbuntuConfig(aptMirror)
+            } catch (t: Throwable) {
+                Log.w(TAG, "ensureUbuntuConfig warning: ${t.message}")
             }
 
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                Log.i(TAG, "Desktop SurfaceView resized: ${width}x${height}")
+            runOnUiThread {
+                val ok = ubuntuSession.startUbuntuDesktopSession(
+                    ubuntuRootfsPath = rootfsManager.ubuntuRootfsDir.absolutePath,
+                    onOutput = { chunk ->
+                        val trimmed = chunk.trim()
+                        if (trimmed.isNotEmpty()) {
+                            Log.d(TAG, "[UbuntuDesktop] $trimmed")
+                        }
+                    },
+                    onExit = { code ->
+                        runOnUiThread {
+                            ubuntuSessionStarting = false
+                            Log.w(TAG, "Ubuntu desktop session exited with code $code")
+                            updateRootfsStatus()
+                            if (currentTab == Tab.DESKTOP) {
+                                Toast.makeText(
+                                    this,
+                                    "Ubuntu desktop exited ($code)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                )
+                ubuntuSessionStarting = false
+                if (!ok) {
+                    Log.e(TAG, "Failed to launch Ubuntu desktop session")
+                    Toast.makeText(this, "Failed to start Ubuntu desktop session", Toast.LENGTH_LONG).show()
+                } else {
+                    Log.i(TAG, "Ubuntu 24.04 XFCE4 GPU desktop session started")
+                }
+                updateRootfsStatus()
             }
+        }
+    }
 
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                Log.i(TAG, "Desktop SurfaceView destroyed")
+    private fun updateDesktopBanner() {
+        if (currentTab != Tab.DESKTOP) {
+            cardDesktopBanner.visibility = View.GONE
+            return
+        }
+
+        val gpuErr = lastGpuError
+        if (gpuErr != null) {
+            cardDesktopBanner.visibility = View.VISIBLE
+            tvDesktopBannerTitle.text = getString(R.string.ws_banner_gpu_error_title)
+            tvDesktopBannerTitle.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
+            tvDesktopInfo.text = "${gpuErr.error}\nCPU software fallback is disabled by design."
+            btnLaunchGuidedSetup.visibility = View.GONE
+            btnRetryGpu.visibility = View.VISIBLE
+            btnBannerDiagnostics.visibility = View.VISIBLE
+            btnDismissBanner.visibility = View.VISIBLE
+            return
+        }
+
+        if (!rootfsManager.isUbuntuInstalled()) {
+            if (bannerDismissedByUser) {
+                cardDesktopBanner.visibility = View.GONE
+                return
             }
-        })
+            cardDesktopBanner.visibility = View.VISIBLE
+            tvDesktopBannerTitle.text = getString(R.string.ws_banner_ubuntu_missing_title)
+            tvDesktopBannerTitle.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(dm)
+            val gpuLine = lastGpuInfo?.let { "GPU Ready: ${it.backend.uppercase()} (${it.device})" }
+                ?: "Wayland + GPU presenter ready"
+            tvDesktopInfo.text = "$gpuLine\nDisplay: ${dm.widthPixels}x${dm.heightPixels} @ ${dm.densityDpi}dpi"
+            btnLaunchGuidedSetup.visibility = View.VISIBLE
+            btnRetryGpu.visibility = View.GONE
+            btnBannerDiagnostics.visibility = View.GONE
+            btnDismissBanner.visibility = View.VISIBLE
+            return
+        }
+
+        if (externalDisplayManager.hasExternalDisplay() && externalTouchpadControllerActive && !bannerDismissedByUser) {
+            cardDesktopBanner.visibility = View.VISIBLE
+            tvDesktopBannerTitle.text = "External Display Active · Touchpad Controller"
+            tvDesktopBannerTitle.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
+            tvDesktopInfo.text = "XFCE4 desktop is presented on external monitor (displayId=${externalDisplayManager.getActiveExternalDisplayId()}).\nUse this screen as a multi-touch trackpad or tap DP pill to mirror."
+            btnLaunchGuidedSetup.visibility = View.GONE
+            btnRetryGpu.visibility = View.GONE
+            btnBannerDiagnostics.visibility = View.GONE
+            btnDismissBanner.visibility = View.VISIBLE
+            return
+        }
+
+        cardDesktopBanner.visibility = View.GONE
     }
 
     private fun updateRootfsStatus() {
-        val installed = rootfsManager.isInstalled()
-        tvStatus.text = if (installed) {
-            "Alpine ${RootfsManager.ALPINE_VERSION} ready · seccomp-bpf + SIGSYS"
+        val alpineOk = rootfsManager.isInstalled()
+        val ubuntuOk = rootfsManager.isUbuntuInstalled()
+        val gpu = lastGpuInfo
+
+        if (currentTab == Tab.DESKTOP) {
+            tvStatus.text = when {
+                lastGpuError != null -> "GPU init error · export diagnostics"
+                ubuntuOk && ubuntuSession.isRunning() && gpu != null ->
+                    "Ubuntu 24.04 XFCE4 · ${gpu.backend.uppercase()} (${gpu.vendor.ifBlank { gpu.device }})"
+                ubuntuOk && gpu != null ->
+                    "Ubuntu 24.04 ready · ${gpu.backend.uppercase()}"
+                ubuntuOk ->
+                    "Ubuntu 24.04 installed · attaching surface"
+                else ->
+                    "Ubuntu Desktop not provisioned · tap Setup"
+            }
         } else {
-            "Rootfs not installed · tap Setup"
+            tvStatus.text = when {
+                alpineOk && ubuntuOk -> "Alpine ${RootfsManager.ALPINE_VERSION} + Ubuntu 24.04 ready"
+                alpineOk -> "Alpine ${RootfsManager.ALPINE_VERSION} ready · seccomp-bpf + SIGSYS"
+                ubuntuOk -> "Ubuntu 24.04 ready · tap Self-Test for Alpine CLI"
+                else -> "Rootfs not installed · tap Setup"
+            }
+        }
+
+        if (lastGpuError == null && gpu == null) {
+            val label = if (ubuntuOk) "GPU Ready" else getString(R.string.ws_gpu_alpine)
+            applyBadgeStyle(
+                tvGpuBadge,
+                text = label,
+                textColorRes = R.color.accent_cyan,
+                bgColorRes = R.color.badge_neutral_bg
+            )
+        }
+    }
+
+    private fun updateTouchModeButton(mode: InputTouchMode) {
+        val isTrackpad = (mode == InputTouchMode.TRACKPAD)
+        btnToggleTouchMode.text = getString(
+            if (isTrackpad) R.string.ws_ctrl_trackpad else R.string.ws_ctrl_touch
+        )
+        btnToggleTouchMode.setTextColor(
+            ContextCompat.getColor(this, if (isTrackpad) R.color.accent_cyan else R.color.accent_amber)
+        )
+    }
+
+    private fun updateKeyModeButton() {
+        val isIme = (inputBridge.keyRoutingMode == KeyRoutingMode.IME_MODE)
+        btnToggleKeyMode.text = getString(
+            if (isIme) R.string.ws_ctrl_key_ime else R.string.ws_ctrl_key_raw
+        )
+        btnToggleKeyMode.setTextColor(
+            ContextCompat.getColor(this, if (isIme) R.color.text_primary else R.color.accent_amber)
+        )
+    }
+
+    private fun updateExternalDisplayPill(
+        connected: Boolean,
+        displayName: String? = null,
+        mode: ExternalDisplayMode = externalDisplayManager.externalDisplayMode
+    ) {
+        if (!connected) {
+            applyBadgeStyle(
+                tvExtDisplayPill,
+                text = getString(R.string.ws_ext_display_off),
+                textColorRes = R.color.text_secondary,
+                bgColorRes = R.color.badge_neutral_bg
+            )
+        } else {
+            val shortMode = if (mode == ExternalDisplayMode.TOUCHPAD_CONTROLLER) "Touchpad" else "Mirror"
+            val label = if (!displayName.isNullOrBlank()) "DP: $shortMode" else "DP: $shortMode"
+            applyBadgeStyle(
+                tvExtDisplayPill,
+                text = label,
+                textColorRes = R.color.accent_green,
+                bgColorRes = R.color.badge_ok_bg
+            )
+        }
+    }
+
+    private fun applyBadgeStyle(
+        view: TextView,
+        text: String,
+        textColorRes: Int,
+        bgColorRes: Int
+    ) {
+        view.text = text
+        view.setTextColor(ContextCompat.getColor(this, textColorRes))
+        val radiusPx = resources.displayMetrics.density * 6f
+        view.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(ContextCompat.getColor(this@MainActivity, bgColorRes))
+        }
+    }
+
+    private fun openDesktopIme() {
+        inputBridge.releasePointerCapture(surfaceDesktop)
+        lxImeView.showIme()
+    }
+
+    private fun exportAndShowDiagnostics() {
+        btnDiagnostics.isEnabled = false
+        val rootfsForLogs = if (rootfsManager.ubuntuRootfsDir.exists()) {
+            rootfsManager.ubuntuRootfsDir
+        } else {
+            rootfsManager.rootfsDir
+        }
+        val gpuJson = if (desktopController.isSessionActive()) {
+            PocketLxDisplayNative.nativeGetGpuInfoJson(desktopController.getNativeHandle())
+        } else {
+            lastGpuJson
+        }
+
+        executor.execute {
+            val result = DiagnosticsExporter.exportBundle(applicationContext, rootfsForLogs, gpuJson)
+            runOnUiThread {
+                btnDiagnostics.isEnabled = true
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { file ->
+                    val location = DiagnosticsExporter.getDisplayLocation(file)
+                    AlertDialog.Builder(this)
+                        .setTitle("Diagnostics Exported")
+                        .setMessage("Saved diagnostics bundle to:\n$location\n\nIncludes PocketLX* logcat, GPU probe JSON, rootfs/socket status, and session logs.")
+                        .setPositiveButton("Share") { _, _ ->
+                            DiagnosticsExporter.shareBundle(this, file)
+                        }
+                        .setNeutralButton("Copy") { _, _ ->
+                            val copied = DiagnosticsExporter.copyReportToClipboard(this, file)
+                            Toast.makeText(
+                                this,
+                                if (copied) "Copied diagnostics to clipboard" else "Copy failed",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .setNegativeButton("GitHub Issue") { _, _ ->
+                            DiagnosticsExporter.openGitHubIssue(this)
+                        }
+                        .show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this,
+                        "Failed to export diagnostics: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         }
     }
 
@@ -194,15 +845,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun runOrSend(cmd: String) {
         if (!rootfsManager.isInstalled()) {
-            appendLine("[Warn] Please tap 'Setup' first to install Alpine rootfs.")
+            appendLine("[Warn] Please tap 'Self-Test' or 'Setup' first to install Alpine rootfs.")
             return
         }
-        if (session.isRunning()) {
-            session.sendLine(cmd)
+        if (alpineSession.isRunning()) {
+            alpineSession.sendLine(cmd)
         } else {
             appendLine("$ $cmd")
             executor.execute {
-                val (code, out) = session.runCommandBlocking(cmd)
+                val (code, out) = alpineSession.runCommandBlocking(cmd)
                 runOnUiThread {
                     if (out.isNotEmpty()) appendRaw(out)
                     if (!out.endsWith("\n")) appendLine("")
@@ -228,7 +879,7 @@ class MainActivity : AppCompatActivity() {
                 echo DONE_5000
             """.trimIndent()
             val t0 = System.currentTimeMillis()
-            val (code, out) = session.runCommandBlocking(benchCmd)
+            val (code, out) = alpineSession.runCommandBlocking(benchCmd)
             val dt = System.currentTimeMillis() - t0
             Log.i(TAG, "BENCH exit=$code wall_ms=$dt out=${out.trim()}")
             runOnUiThread {
@@ -281,7 +932,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startInteractiveShell(debugLoader: Boolean) {
         appendLine("[Shell] Launching /bin/sh inside Alpine rootfs...")
-        val ok = session.startShell(
+        val ok = alpineSession.startShell(
             onOutput = { chunk ->
                 runOnUiThread { appendRaw(chunk) }
             },
@@ -305,7 +956,7 @@ class MainActivity : AppCompatActivity() {
         Log.i(TAG, "SELFTEST_BEGIN")
 
         executor.execute {
-            session.stop()
+            alpineSession.stop()
             val tests = listOf(
                 Triple("T1_ID", "id", "uid=0(root) gid=0(root)"),
                 Triple("T2_OS_RELEASE", "cat /etc/os-release", "3.21"),
@@ -331,7 +982,7 @@ class MainActivity : AppCompatActivity() {
             var passed = 0
             for ((name, cmd, expect) in tests) {
                 val t0 = System.currentTimeMillis()
-                val (code, rawOut) = session.runCommandBlocking(cmd, debugLog = debugLoader)
+                val (code, rawOut) = alpineSession.runCommandBlocking(cmd, debugLog = debugLoader)
                 val dt = System.currentTimeMillis() - t0
                 val clean = rawOut.trim()
                 val ok = (code == 0) && (expect.isEmpty() || clean.contains(expect)) &&
@@ -371,8 +1022,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        clipboardSyncManager.onHostWindowFocusChanged(hasFocus)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (currentTab == Tab.DESKTOP && desktopController.isSessionActive()) {
+            if (inputBridge.handleKeyEvent(event)) {
+                return true
+            }
+            val handled = super.dispatchKeyEvent(event)
+            if (!handled && !lxImeView.hasFocus() &&
+                (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
+            ) {
+                val linuxCode = KeycodeMap.toLinuxKeycode(event.keyCode)
+                if (linuxCode != KeycodeMap.KEY_RESERVED) {
+                    val mods = KeycodeMap.buildModifierMask(event) or inputBridge.stickyModifierMask
+                    desktopController.injectKey(linuxCode, event.action == KeyEvent.ACTION_DOWN, mods)
+                    return true
+                }
+            }
+            return handled
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onDestroy() {
-        session.stop()
+        alpineSession.stop()
+        ubuntuSession.stop()
+        clipboardSyncManager.stop()
+        externalDisplayManager.stop()
+        desktopController.destroy()
         executor.shutdownNow()
         super.onDestroy()
     }
