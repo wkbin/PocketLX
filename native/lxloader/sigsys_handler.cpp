@@ -454,6 +454,22 @@ static long handle_getsock_or_peer(long nr, int sockfd, lx_sockaddr_un* addr, ui
 // ---------------------------------------------------------------------------
 // Cross-process SysV SHM emulation (<rootfs>/dev/shm/.sysvshm_<shmid>)
 // ---------------------------------------------------------------------------
+constexpr long kNrFlock = 32;
+constexpr long kNrPread64 = 67;
+constexpr long kNrPwrite64 = 68;
+constexpr long kLxEintr = 4;
+constexpr int kLockSh = 1;
+constexpr int kLockEx = 2;
+constexpr int kLockUn = 8;
+constexpr uint32_t kRenameNoreplace = 1U;
+constexpr int kSigBlock = 0;
+constexpr int kSigUnblock = 1;
+constexpr int kFGetFd = 1;
+constexpr int kFSetFd = 2;
+constexpr int kFdCloexec = 1;
+constexpr unsigned int kCloseRangeUnshare = 2U;
+constexpr unsigned int kCloseRangeCloexec = 4U;
+
 struct ShmAttachEntry {
     bool     valid;
     uint64_t addr;
@@ -461,18 +477,27 @@ struct ShmAttachEntry {
     int      shmid;
 };
 
+struct ShmCtlState {
+    uint32_t attach_cnt;
+    uint32_t rmid;
+};
+
 constexpr size_t kMaxShmAttach = 512;
 static ShmAttachEntry g_shm_attach[kMaxShmAttach] = {};
 static volatile uint32_t g_shm_lock = 0;
 static volatile uint32_t g_shm_seq = 1;
 
-static void shm_format_id_path(char* out, size_t cap, int shmid, bool rmid) {
+static void shm_format_id_path(char* out, size_t cap, int shmid) {
     lx_strlcpy(out, g_rootfs, cap);
     lx_strlcat(out, "/dev/shm/.sysvshm_", cap);
     char num[24];
     lx_fmt_uint(num, sizeof(num), static_cast<uint64_t>(static_cast<unsigned int>(shmid)));
     lx_strlcat(out, num, cap);
-    if (rmid) lx_strlcat(out, ".rmid", cap);
+}
+
+static void shm_format_ctl_path(char* out, size_t cap, int shmid) {
+    shm_format_id_path(out, cap, shmid);
+    lx_strlcat(out, ".ctl", cap);
 }
 
 static void shm_format_key_path(char* out, size_t cap, int key) {
@@ -491,6 +516,40 @@ static void shm_ensure_dir(char* tmp) {
     lx_raw_syscall6(NR_mkdirat, LX_AT_FDCWD, (long)tmp, 0777);
 }
 
+static long lx_flock_retry(int fd, int op) {
+    long r;
+    do {
+        r = lx_raw_syscall6(kNrFlock, fd, op);
+    } while (r == -kLxEintr);
+    return r;
+}
+
+static long lx_pread_all(int fd, void* buf, size_t count, long off) {
+    size_t got = 0;
+    auto* p = static_cast<uint8_t*>(buf);
+    while (got < count) {
+        long r = lx_raw_syscall6(kNrPread64, fd, reinterpret_cast<long>(p + got),
+                                 static_cast<long>(count - got), off + static_cast<long>(got));
+        if (r == -kLxEintr) continue;
+        if (r <= 0) return (r < 0) ? r : static_cast<long>(got);
+        got += static_cast<size_t>(r);
+    }
+    return static_cast<long>(got);
+}
+
+static long lx_pwrite_all(int fd, const void* buf, size_t count, long off) {
+    size_t put = 0;
+    const auto* p = static_cast<const uint8_t*>(buf);
+    while (put < count) {
+        long r = lx_raw_syscall6(kNrPwrite64, fd, reinterpret_cast<long>(p + put),
+                                 static_cast<long>(count - put), off + static_cast<long>(put));
+        if (r == -kLxEintr) continue;
+        if (r <= 0) return (r < 0) ? r : -5L;
+        put += static_cast<size_t>(r);
+    }
+    return static_cast<long>(put);
+}
+
 static long handle_shmget(ScopedScratch& scratch, int key, size_t size, int shmflg) {
     char* key_path = scratch.p1();
     char* shm_path = scratch.p2();
@@ -507,23 +566,40 @@ static long handle_shmget(ScopedScratch& scratch, int key, size_t size, int shmf
                 buf[nr] = '\0';
                 long existing_id = 0;
                 if (lx_parse_int(buf, &existing_id) && existing_id > 0) {
-                    shm_format_id_path(shm_path, kPathMax, static_cast<int>(existing_id), false);
-                    long sfd = lx_sys_openat(LX_AT_FDCWD, shm_path, LX_O_RDONLY | LX_O_CLOEXEC, 0);
-                    if (sfd >= 0) {
-                        lx_stat st{};
-                        long fs = lx_sys_fstat(static_cast<int>(sfd), &st);
-                        lx_sys_close(static_cast<int>(sfd));
-                        if ((shmflg & (LX_IPC_CREAT | LX_IPC_EXCL)) == (LX_IPC_CREAT | LX_IPC_EXCL)) {
-                            return -LX_EEXIST;
+                    shm_format_id_path(shm_path, kPathMax, static_cast<int>(existing_id));
+                    shm_format_ctl_path(tmp, kPathMax, static_cast<int>(existing_id));
+                    bool alive = false;
+                    long cfd = lx_sys_openat(LX_AT_FDCWD, tmp, LX_O_RDONLY | LX_O_CLOEXEC, 0);
+                    if (cfd >= 0) {
+                        lx_flock_retry(static_cast<int>(cfd), kLockSh);
+                        lx_stat cst{};
+                        ShmCtlState state{};
+                        if (lx_sys_fstat(static_cast<int>(cfd), &cst) == 0 && cst.st_nlink > 0 &&
+                            lx_pread_all(static_cast<int>(cfd), &state, sizeof(state), 0) == sizeof(state) &&
+                            state.rmid == 0) {
+                            alive = true;
                         }
-                        if (fs == 0 && size > 0 && size > static_cast<size_t>(st.st_size)) {
-                            return -LX_EINVAL;
+                        lx_flock_retry(static_cast<int>(cfd), kLockUn);
+                        lx_sys_close(static_cast<int>(cfd));
+                    }
+                    if (alive) {
+                        long sfd = lx_sys_openat(LX_AT_FDCWD, shm_path, LX_O_RDONLY | LX_O_CLOEXEC, 0);
+                        if (sfd >= 0) {
+                            lx_stat st{};
+                            long fs = lx_sys_fstat(static_cast<int>(sfd), &st);
+                            lx_sys_close(static_cast<int>(sfd));
+                            if ((shmflg & (LX_IPC_CREAT | LX_IPC_EXCL)) == (LX_IPC_CREAT | LX_IPC_EXCL)) {
+                                return -LX_EEXIST;
+                            }
+                            if (fs == 0 && size > 0 && size > static_cast<size_t>(st.st_size)) {
+                                return -LX_EINVAL;
+                            }
+                            return existing_id;
                         }
-                        return existing_id;
                     }
                 }
             }
-            // Stale key file (segment removed)
+            // Stale key file (segment removed or incomplete)
             lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)key_path, 0);
         }
         if ((shmflg & LX_IPC_CREAT) == 0) {
@@ -546,7 +622,7 @@ static long handle_shmget(ScopedScratch& scratch, int key, size_t size, int shmf
         uint32_t seq = lx_atomic_fetch_add_relaxed32(&g_shm_seq, 1U);
         shmid = static_cast<int>(((cur_pid & 0xFFFFU) << 15) | (seq & 0x7FFFU));
         if (shmid <= 0) shmid = 1;
-        shm_format_id_path(shm_path, kPathMax, shmid, false);
+        shm_format_id_path(shm_path, kPathMax, shmid);
 
         sfd = lx_sys_openat(LX_AT_FDCWD, shm_path,
                             LX_O_RDWR | LX_O_CREAT | LX_O_EXCL | LX_O_CLOEXEC, mode);
@@ -566,16 +642,68 @@ static long handle_shmget(ScopedScratch& scratch, int key, size_t size, int shmf
         return fr;
     }
 
+    // Create sidecar .ctl file initialized to {attach_cnt = 0, rmid = 0}.
+    shm_format_ctl_path(tmp, kPathMax, shmid);
+    long cfd = lx_sys_openat(LX_AT_FDCWD, tmp,
+                             LX_O_RDWR | LX_O_CREAT | LX_O_EXCL | LX_O_CLOEXEC, 0666);
+    if (cfd < 0) {
+        lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+        return cfd;
+    }
+    ShmCtlState init_state{0U, 0U};
+    long cw = lx_pwrite_all(static_cast<int>(cfd), &init_state, sizeof(init_state), 0);
+    lx_sys_close(static_cast<int>(cfd));
+    if (cw != sizeof(init_state)) {
+        lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+        lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+        return (cw < 0) ? cw : -LX_EINVAL;
+    }
+
     if (key != LX_IPC_PRIVATE) {
-        long kfd = lx_sys_openat(LX_AT_FDCWD, key_path,
+        // Atomically publish key file via temp file + renameat2(RENAME_NOREPLACE) (or linkat)
+        // so concurrent processes never observe a 0-byte .sysvkey_<key> file.
+        uint32_t kseq = lx_atomic_fetch_add_relaxed32(&g_shm_seq, 1U);
+        lx_strlcpy(tmp, key_path, kPathMax);
+        lx_strlcat(tmp, ".tmp_", kPathMax);
+        char pbuf[24];
+        lx_fmt_uint(pbuf, sizeof(pbuf), static_cast<uint64_t>(cur_pid));
+        lx_strlcat(tmp, pbuf, kPathMax);
+        lx_strlcat(tmp, "_", kPathMax);
+        lx_fmt_uint(pbuf, sizeof(pbuf), static_cast<uint64_t>(kseq));
+        lx_strlcat(tmp, pbuf, kPathMax);
+
+        long tfd = lx_sys_openat(LX_AT_FDCWD, tmp,
                                  LX_O_WRONLY | LX_O_CREAT | LX_O_EXCL | LX_O_CLOEXEC, 0666);
-        if (kfd >= 0) {
-            char id_buf[24];
-            size_t len = lx_fmt_uint(id_buf, sizeof(id_buf), static_cast<uint64_t>(shmid));
-            lx_sys_write(static_cast<int>(kfd), id_buf, len);
-            lx_sys_close(static_cast<int>(kfd));
-        } else if (kfd == -LX_EEXIST) {
+        if (tfd < 0) {
             lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+            shm_format_ctl_path(tmp, kPathMax, shmid);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+            return tfd;
+        }
+        char id_buf[24];
+        size_t len = lx_fmt_uint(id_buf, sizeof(id_buf), static_cast<uint64_t>(shmid));
+        long wr = lx_sys_write(static_cast<int>(tfd), id_buf, len);
+        lx_sys_close(static_cast<int>(tfd));
+        if (wr != static_cast<long>(len)) {
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+            shm_format_ctl_path(tmp, kPathMax, shmid);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+            return (wr < 0) ? wr : -LX_EINVAL;
+        }
+
+        long rr = lx_raw_syscall6(NR_renameat2, LX_AT_FDCWD, (long)tmp,
+                                  LX_AT_FDCWD, (long)key_path, kRenameNoreplace);
+        if (rr == -LX_ENOSYS || rr == -LX_EINVAL) {
+            rr = lx_raw_syscall6(NR_linkat, LX_AT_FDCWD, (long)tmp,
+                                 LX_AT_FDCWD, (long)key_path, 0);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+        }
+        if (rr == -LX_EEXIST) {
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+            shm_format_ctl_path(tmp, kPathMax, shmid);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
             if ((shmflg & LX_IPC_EXCL) != 0) return -LX_EEXIST;
             long rfd = lx_sys_openat(LX_AT_FDCWD, key_path, LX_O_RDONLY | LX_O_CLOEXEC, 0);
             if (rfd < 0) return rfd;
@@ -588,6 +716,12 @@ static long handle_shmget(ScopedScratch& scratch, int key, size_t size, int shmf
                 if (lx_parse_int(buf, &winner_id) && winner_id > 0) return winner_id;
             }
             return -LX_EEXIST;
+        } else if (rr < 0) {
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+            shm_format_ctl_path(tmp, kPathMax, shmid);
+            lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)tmp, 0);
+            return rr;
         }
     }
 
@@ -597,20 +731,39 @@ static long handle_shmget(ScopedScratch& scratch, int key, size_t size, int shmf
 static long handle_shmat(ScopedScratch& scratch, int shmid, const void* shmaddr, int shmflg) {
     if (shmid <= 0) return -LX_EINVAL;
     char* shm_path = scratch.p1();
+    char* ctl_path = scratch.p2();
     int open_flags = ((shmflg & LX_SHM_RDONLY) ? LX_O_RDONLY : LX_O_RDWR) | LX_O_CLOEXEC;
 
-    shm_format_id_path(shm_path, kPathMax, shmid, false);
-    long fd = lx_sys_openat(LX_AT_FDCWD, shm_path, open_flags, 0);
-    if (fd == -LX_ENOENT) {
-        shm_format_id_path(shm_path, kPathMax, shmid, true);
-        fd = lx_sys_openat(LX_AT_FDCWD, shm_path, open_flags, 0);
+    shm_format_id_path(shm_path, kPathMax, shmid);
+    shm_format_ctl_path(ctl_path, kPathMax, shmid);
+
+    long ctl_fd = lx_sys_openat(LX_AT_FDCWD, ctl_path, LX_O_RDWR | LX_O_CLOEXEC, 0);
+    if (ctl_fd < 0) return -LX_EINVAL;
+    lx_flock_retry(static_cast<int>(ctl_fd), kLockEx);
+
+    lx_stat cst{};
+    ShmCtlState state{};
+    if (lx_sys_fstat(static_cast<int>(ctl_fd), &cst) < 0 || cst.st_nlink == 0 ||
+        lx_pread_all(static_cast<int>(ctl_fd), &state, sizeof(state), 0) != sizeof(state) ||
+        (state.rmid != 0 && state.attach_cnt == 0)) {
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
+        return -LX_EINVAL;
     }
-    if (fd < 0) return -LX_EINVAL;
+
+    long fd = lx_sys_openat(LX_AT_FDCWD, shm_path, open_flags, 0);
+    if (fd < 0) {
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
+        return -LX_EINVAL;
+    }
 
     lx_stat st{};
     long fs = lx_sys_fstat(static_cast<int>(fd), &st);
     if (fs < 0 || st.st_size <= 0) {
         lx_sys_close(static_cast<int>(fd));
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
         return -LX_EINVAL;
     }
 
@@ -631,6 +784,8 @@ static long handle_shmat(ScopedScratch& scratch, int shmid, const void* shmaddr,
     long mapped = lx_sys_mmap(target, sz, prot, mflags, static_cast<int>(fd), 0);
     lx_sys_close(static_cast<int>(fd));
     if (mapped < 0) {
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
         return (mapped == -LX_EEXIST) ? -LX_EINVAL : mapped;
     }
 
@@ -646,9 +801,15 @@ static long handle_shmat(ScopedScratch& scratch, int shmid, const void* shmaddr,
     lx_spin_unlock(&g_shm_lock);
     if (!recorded) {
         lx_sys_munmap(reinterpret_cast<void*>(mapped), sz);
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
         return -LX_ENOMEM;
     }
 
+    state.attach_cnt++;
+    lx_pwrite_all(static_cast<int>(ctl_fd), &state, sizeof(state), 0);
+    lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+    lx_sys_close(static_cast<int>(ctl_fd));
     return mapped;
 }
 
@@ -658,7 +819,6 @@ static long handle_shmdt(ScopedScratch& scratch, const void* shmaddr) {
     size_t sz = 0;
     int shmid = 0;
     bool found = false;
-    bool still_attached = false;
 
     lx_spin_lock(&g_shm_lock);
     for (size_t i = 0; i < kMaxShmAttach; ++i) {
@@ -670,22 +830,32 @@ static long handle_shmdt(ScopedScratch& scratch, const void* shmaddr) {
             break;
         }
     }
-    if (found) {
-        for (size_t i = 0; i < kMaxShmAttach; ++i) {
-            if (g_shm_attach[i].valid && g_shm_attach[i].shmid == shmid) {
-                still_attached = true;
-                break;
-            }
-        }
-    }
     lx_spin_unlock(&g_shm_lock);
 
     if (!found) return -LX_EINVAL;
     long mr = lx_sys_munmap(const_cast<void*>(shmaddr), sz);
-    if (!still_attached) {
-        char* rmid_path = scratch.p1();
-        shm_format_id_path(rmid_path, kPathMax, shmid, true);
-        lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)rmid_path, 0);
+
+    char* shm_path = scratch.p1();
+    char* ctl_path = scratch.p2();
+    shm_format_id_path(shm_path, kPathMax, shmid);
+    shm_format_ctl_path(ctl_path, kPathMax, shmid);
+
+    long ctl_fd = lx_sys_openat(LX_AT_FDCWD, ctl_path, LX_O_RDWR | LX_O_CLOEXEC, 0);
+    if (ctl_fd >= 0) {
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockEx);
+        lx_stat cst{};
+        ShmCtlState state{};
+        if (lx_sys_fstat(static_cast<int>(ctl_fd), &cst) == 0 && cst.st_nlink > 0 &&
+            lx_pread_all(static_cast<int>(ctl_fd), &state, sizeof(state), 0) == sizeof(state)) {
+            if (state.attach_cnt > 0) state.attach_cnt--;
+            lx_pwrite_all(static_cast<int>(ctl_fd), &state, sizeof(state), 0);
+            if (state.attach_cnt == 0 && state.rmid != 0) {
+                lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+                lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)ctl_path, 0);
+            }
+        }
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
     }
     return mr;
 }
@@ -694,46 +864,53 @@ static long handle_shmctl(ScopedScratch& scratch, int shmid, int cmd, void* buf)
     if (shmid <= 0) return -LX_EINVAL;
     int base_cmd = cmd & ~LX_IPC_64;
     char* shm_path = scratch.p1();
-    char* rmid_path = scratch.p2();
+    char* ctl_path = scratch.p2();
+    shm_format_id_path(shm_path, kPathMax, shmid);
+    shm_format_ctl_path(ctl_path, kPathMax, shmid);
 
     if (base_cmd == LX_IPC_RMID) {
-        shm_format_id_path(shm_path, kPathMax, shmid, false);
-        shm_format_id_path(rmid_path, kPathMax, shmid, true);
-        long rr = lx_raw_syscall6(NR_renameat2, LX_AT_FDCWD, (long)shm_path,
-                                  LX_AT_FDCWD, (long)rmid_path, 0);
-        if (rr == -LX_ENOSYS) {
-            rr = lx_raw_syscall6(NR_renameat, LX_AT_FDCWD, (long)shm_path,
-                                 LX_AT_FDCWD, (long)rmid_path);
+        long ctl_fd = lx_sys_openat(LX_AT_FDCWD, ctl_path, LX_O_RDWR | LX_O_CLOEXEC, 0);
+        if (ctl_fd < 0) return -LX_EINVAL;
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockEx);
+        lx_stat cst{};
+        ShmCtlState state{};
+        long rc = 0;
+        if (lx_sys_fstat(static_cast<int>(ctl_fd), &cst) < 0 || cst.st_nlink == 0 ||
+            lx_pread_all(static_cast<int>(ctl_fd), &state, sizeof(state), 0) != sizeof(state)) {
+            rc = -LX_EINVAL;
+        } else {
+            state.rmid = 1U;
+            lx_pwrite_all(static_cast<int>(ctl_fd), &state, sizeof(state), 0);
+            if (state.attach_cnt == 0) {
+                lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)shm_path, 0);
+                lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)ctl_path, 0);
+            }
         }
-        if (rr == 0) return 0;
-        if (rr == -LX_ENOENT) {
-            long ar = lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, (long)rmid_path, LX_F_OK);
-            return (ar == 0) ? 0 : -LX_EINVAL;
-        }
-        return rr;
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
+        return rc;
     }
 
     if (base_cmd == LX_IPC_STAT) {
         if (!buf) return -LX_EFAULT;
-        shm_format_id_path(shm_path, kPathMax, shmid, false);
+        long ctl_fd = lx_sys_openat(LX_AT_FDCWD, ctl_path, LX_O_RDONLY | LX_O_CLOEXEC, 0);
+        if (ctl_fd < 0) return -LX_EINVAL;
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockSh);
+        lx_stat cst{};
+        ShmCtlState state{};
+        bool ok = (lx_sys_fstat(static_cast<int>(ctl_fd), &cst) == 0 && cst.st_nlink > 0 &&
+                   lx_pread_all(static_cast<int>(ctl_fd), &state, sizeof(state), 0) == sizeof(state));
+        lx_flock_retry(static_cast<int>(ctl_fd), kLockUn);
+        lx_sys_close(static_cast<int>(ctl_fd));
+        if (!ok) return -LX_EINVAL;
+
         long fd = lx_sys_openat(LX_AT_FDCWD, shm_path, LX_O_RDONLY | LX_O_CLOEXEC, 0);
-        if (fd == -LX_ENOENT) {
-            shm_format_id_path(rmid_path, kPathMax, shmid, true);
-            fd = lx_sys_openat(LX_AT_FDCWD, rmid_path, LX_O_RDONLY | LX_O_CLOEXEC, 0);
-        }
         if (fd < 0) return -LX_EINVAL;
 
         lx_stat st{};
         long fs = lx_sys_fstat(static_cast<int>(fd), &st);
         lx_sys_close(static_cast<int>(fd));
         if (fs < 0) return fs;
-
-        uint64_t nattch = 0;
-        lx_spin_lock(&g_shm_lock);
-        for (size_t i = 0; i < kMaxShmAttach; ++i) {
-            if (g_shm_attach[i].valid && g_shm_attach[i].shmid == shmid) ++nattch;
-        }
-        lx_spin_unlock(&g_shm_lock);
 
         auto* ds = reinterpret_cast<lx_shmid64_ds*>(buf);
         lx_memset(ds, 0, sizeof(*ds));
@@ -750,16 +927,12 @@ static long handle_shmctl(ScopedScratch& scratch, int shmid, int cmd, void* buf)
         ds->shm_ctime = st.st_ctime;
         ds->shm_cpid = (shmid >> 15) & 0xFFFF;
         ds->shm_lpid = static_cast<int32_t>(lx_sys_getpid());
-        ds->shm_nattch = (nattch > 0) ? nattch : 1;
+        ds->shm_nattch = static_cast<uint64_t>(state.attach_cnt);
         return 0;
     }
 
     if (base_cmd == LX_IPC_SET) {
-        shm_format_id_path(shm_path, kPathMax, shmid, false);
         long ar = lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, (long)shm_path, LX_F_OK);
-        if (ar == 0) return 0;
-        shm_format_id_path(rmid_path, kPathMax, shmid, true);
-        ar = lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, (long)rmid_path, LX_F_OK);
         return (ar == 0) ? 0 : -LX_EINVAL;
     }
 
@@ -771,7 +944,8 @@ static long handle_shmctl(ScopedScratch& scratch, int shmid, int cmd, void* buf)
 }
 
 static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
-                             uint64_t a3, uint64_t a4, uint64_t a5) {
+                             uint64_t a3, uint64_t a4, uint64_t a5,
+                             lx_ucontext* uc) {
     // Fast-path syscalls that do not need a scratch buffer at all
     switch (nr) {
         case NR_fanotify_mark:
@@ -847,26 +1021,72 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
         case NR_rt_sigprocmask: {
             int how = static_cast<int>(a0);
             const uint64_t* set_ptr = reinterpret_cast<const uint64_t*>(a1);
-            uint64_t old_dummy = 0;
-            if (!set_ptr) {
-                return lx_raw_syscall6(NR_rt_sigprocmask, how, 0, (long)a2, (long)a3);
+            uint64_t* oldset_ptr = reinterpret_cast<uint64_t*>(a2);
+            size_t sigsetsize = static_cast<size_t>(a3);
+            if (sigsetsize != sizeof(uint64_t)) {
+                return -LX_EINVAL;
             }
-            uint64_t filtered = *set_ptr;
-            // Ensure SIGSYS (bit 30) is never blocked.
-            if (how == LX_SIG_SETMASK || how == 0 /* SIG_BLOCK */) {
-                filtered &= ~(1ULL << (LX_SIGSYS - 1));
+            if (!uc) {
+                return -LX_EFAULT;
             }
-            return lx_raw_syscall6(NR_rt_sigprocmask, how, (long)&filtered,
-                                   a2 ? (long)a2 : (long)&old_dummy, (long)a3);
+
+            uint64_t old_mask = 0;
+            lx_memcpy(&old_mask, uc->uc_sigmask, sizeof(old_mask));
+
+            if (set_ptr != nullptr) {
+                uint64_t new_set = 0;
+                lx_memcpy(&new_set, set_ptr, sizeof(new_set));
+                uint64_t next_mask = old_mask;
+                if (how == kSigBlock) {
+                    next_mask |= new_set;
+                } else if (how == kSigUnblock) {
+                    next_mask &= ~new_set;
+                } else if (how == LX_SIG_SETMASK) {
+                    next_mask = new_set;
+                } else {
+                    return -LX_EINVAL;
+                }
+                // Never allow SIGSYS (31), SIGKILL (9), or SIGSTOP (19) to be blocked,
+                // and persist into uc->uc_sigmask so rt_sigreturn keeps the change.
+                next_mask &= ~((1ULL << (LX_SIGSYS - 1)) |
+                               (1ULL << (9 - 1)) |
+                               (1ULL << (19 - 1)));
+                lx_memcpy(uc->uc_sigmask, &next_mask, sizeof(next_mask));
+            }
+            if (oldset_ptr != nullptr) {
+                lx_memcpy(oldset_ptr, &old_mask, sizeof(old_mask));
+            }
+            return 0;
         }
 
         case NR_close_range: {
             unsigned int first = static_cast<unsigned int>(a0);
             unsigned int last = static_cast<unsigned int>(a1);
+            unsigned int flags = static_cast<unsigned int>(a2);
+            if ((flags & ~(kCloseRangeUnshare | kCloseRangeCloexec)) != 0) {
+                return -LX_EINVAL;
+            }
             if (first > last) return -LX_EINVAL;
+
+            long r = lx_raw_syscall6(NR_close_range, static_cast<long>(first),
+                                     static_cast<long>(last), static_cast<long>(flags));
+            if (r == 0) return 0;
+            if (r != -LX_ENOSYS && !(r == -LX_EINVAL && (flags & kCloseRangeCloexec) != 0)) {
+                return r;
+            }
+
             if (last > 4096) last = 4096;
-            for (unsigned int fd = first; fd <= last; ++fd) {
-                lx_sys_close(static_cast<int>(fd));
+            if ((flags & kCloseRangeCloexec) != 0) {
+                for (unsigned int fd = first; fd <= last; ++fd) {
+                    long cur = lx_raw_syscall6(NR_fcntl, static_cast<long>(fd), kFGetFd, 0);
+                    if (cur >= 0 && (cur & kFdCloexec) == 0) {
+                        lx_raw_syscall6(NR_fcntl, static_cast<long>(fd), kFSetFd, cur | kFdCloexec);
+                    }
+                }
+            } else {
+                for (unsigned int fd = first; fd <= last; ++fd) {
+                    lx_sys_close(static_cast<int>(fd));
+                }
             }
             return 0;
         }
@@ -1254,7 +1474,7 @@ static void sigsys_handler(int /*signo*/, lx_siginfo* info, void* ucontext_raw) 
     uint64_t a4 = regs[4];
     uint64_t a5 = regs[5];
 
-    long ret = dispatch_syscall(nr, a0, a1, a2, a3, a4, a5);
+    long ret = dispatch_syscall(nr, a0, a1, a2, a3, a4, a5, uc);
     regs[0] = static_cast<uint64_t>(ret);
 }
 

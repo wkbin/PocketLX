@@ -260,19 +260,92 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
         if (*p == '\0') break;
 
         // If we already entered a passthrough mount (/proc, /sys, /dev except /dev/shm),
-        // let the host kernel handle the remaining path directly.
+        // let the host kernel handle the remaining path directly—unless '..' escapes
+        // back into guest rootfs or enters /dev/shm.
         if (vfs_is_passthrough_guest(resolved)) {
-            size_t need = (res_len > 1 ? 1 : 0) + lx_strlen(p);
+            size_t p_len = lx_strlen(p);
+            size_t need = (res_len > 1 ? 1 : 0) + p_len;
             if (res_len + need >= kPathMax) {
                 release_local();
                 return -LX_ENAMETOOLONG;
             }
-            if (res_len > 1) resolved[res_len++] = '/';
-            lx_strlcpy(resolved + res_len, p, kPathMax - res_len);
-            // Strip trailing slashes only if not root
-            vfs_normalize_guest(resolved, temp_a, kPathMax);
-            lx_strlcpy(resolved, temp_a, kPathMax);
-            break;
+            bool trailing_slash = (p_len > 0 && p[p_len - 1] == '/');
+            lx_strlcpy(temp_b, resolved, kPathMax);
+            if (res_len > 1) lx_strlcat(temp_b, "/", kPathMax);
+            lx_strlcat(temp_b, p, kPathMax);
+
+            vfs_normalize_guest(temp_b, temp_a, kPathMax);
+            if (vfs_is_passthrough_guest(temp_a)) {
+                lx_strlcpy(resolved, temp_a, kPathMax);
+                break;
+            }
+
+            if (matches_mount(temp_a, "/dev/shm")) {
+                lx_strlcpy(resolved, "/dev/shm", kPathMax);
+                res_len = 8;
+                const char* rest = temp_a + 8;
+                while (*rest == '/') ++rest;
+                if (*rest != '\0') {
+                    lx_strlcpy(pending, rest, kPathMax);
+                    if (trailing_slash && lx_strlen(pending) + 1 < kPathMax) {
+                        lx_strlcat(pending, "/", kPathMax);
+                    }
+                } else {
+                    pending[0] = '\0';
+                }
+                p = pending;
+
+                if (*rest != '\0' || follow_last || trailing_slash) {
+                    vfs_guest_to_host(resolved, temp_a, kPathMax);
+                    long lr = lx_sys_readlinkat(LX_AT_FDCWD, temp_a, temp_b, kPathMax - 1);
+                    if (lr >= 0) {
+                        if (++symlink_depth > kMaxSymlinks) {
+                            release_local();
+                            return -LX_ELOOP;
+                        }
+                        temp_b[lr] = '\0';
+                        if (lx_strlcpy(temp_c, temp_b, kPathMax) >= kPathMax) {
+                            release_local();
+                            return -LX_ENAMETOOLONG;
+                        }
+                        if (*p != '\0') {
+                            if (lx_strlcat(temp_c, "/", kPathMax) >= kPathMax ||
+                                lx_strlcat(temp_c, p, kPathMax) >= kPathMax) {
+                                release_local();
+                                return -LX_ENAMETOOLONG;
+                            }
+                        } else if (trailing_slash) {
+                            if (lx_strlcat(temp_c, "/", kPathMax) >= kPathMax) {
+                                release_local();
+                                return -LX_ENAMETOOLONG;
+                            }
+                        }
+                        lx_strlcpy(pending, temp_c, kPathMax);
+                        p = pending;
+                        if (temp_b[0] == '/') {
+                            res_len = 1;
+                            resolved[0] = '/';
+                            resolved[1] = '\0';
+                        } else {
+                            res_len = 4;
+                            resolved[4] = '\0';
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // '..' escaped passthrough back into guest rootfs (e.g. /dev/../etc/abs_link):
+            // continue full symlink resolution on the normalized guest path.
+            res_len = 1;
+            resolved[0] = '/';
+            resolved[1] = '\0';
+            lx_strlcpy(pending, temp_a, kPathMax);
+            if (trailing_slash && lx_strcmp(temp_a, "/") != 0 && lx_strlen(pending) + 1 < kPathMax) {
+                lx_strlcat(pending, "/", kPathMax);
+            }
+            p = pending;
+            continue;
         }
 
         char* start = p;

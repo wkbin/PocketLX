@@ -103,6 +103,10 @@ class LxLoaderRuntimeInstrumentedTest {
         assertTrue("Expected non-zero chown on missing path in: $chownOut", !chownOut.contains("MISS_RC=0 "))
         assertTrue("Expected No such file in: $chownOut", chownOut.contains("No such file"))
         assertTrue("Expected OK_RC=0 on existing path in: $chownOut", chownOut.contains("OK_RC=0"))
+
+        val (escapeCode, escapeOut) = session.runCommandBlocking("cat /dev/../etc/os-release")
+        assertEquals("cat /dev/../etc/os-release failed: $escapeOut", 0, escapeCode)
+        assertTrue("Expected Alpine 3.21 via /dev/../etc escape: $escapeOut", escapeOut.contains("3.21"))
     }
 
     @Test

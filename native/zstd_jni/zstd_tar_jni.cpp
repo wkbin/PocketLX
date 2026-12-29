@@ -152,14 +152,23 @@ static bool is_within_root(const std::string& path, const std::string& rootPrefi
 
 static bool check_resolved_within_dest(const std::string& path, const std::string& realDestRoot) {
     char resolved[PATH_MAX];
+    errno = 0;
     if (!realpath(path.c_str(), resolved)) {
         return false;
     }
+    errno = 0;
     std::string resStr(resolved);
     if (resStr == realDestRoot) return true;
     std::string prefix = realDestRoot;
     if (!prefix.empty() && prefix.back() != '/') prefix.push_back('/');
     return resStr.size() > prefix.size() && resStr.compare(0, prefix.size(), prefix) == 0;
+}
+
+static std::string parent_dir_of(const std::string& path) {
+    size_t slash = path.rfind('/');
+    if (slash == std::string::npos) return ".";
+    if (slash == 0) return "/";
+    return path.substr(0, slash);
 }
 
 static bool mkdir_p_safe(
@@ -420,6 +429,27 @@ public:
             return kErrTruncated;
         }
         for (const auto& hl : deferredHardLinks_) {
+            std::string targetParent = parent_dir_of(hl.targetPath);
+            if (!check_resolved_within_dest(targetParent, realDestRoot_)) {
+                if (errno != ENOENT) {
+                    LOGE("Blocked hardlink target parent escape: %s", hl.targetPath.c_str());
+                    return kErrMalformedTar;
+                }
+                LOGW("Skipping hardlink with missing target parent: %s", hl.targetPath.c_str());
+                continue;
+            }
+            std::string linkParent = parent_dir_of(hl.linkPath);
+            if (!check_resolved_within_dest(linkParent, realDestRoot_)) {
+                LOGE("Blocked hardlink link parent escape: %s", hl.linkPath.c_str());
+                return kErrMalformedTar;
+            }
+            struct stat targetLst{};
+            if (lstat(hl.targetPath.c_str(), &targetLst) == 0 && S_ISLNK(targetLst.st_mode)) {
+                if (!check_resolved_within_dest(hl.targetPath, realDestRoot_)) {
+                    LOGE("Blocked hardlink to escaping symlink: %s", hl.targetPath.c_str());
+                    return kErrMalformedTar;
+                }
+            }
             unlink(hl.linkPath.c_str());
             if (link(hl.targetPath.c_str(), hl.linkPath.c_str()) != 0) {
                 if (errno == EPERM || errno == EACCES) {
@@ -819,7 +849,10 @@ static jint extract_tar_zst_impl(
     }
 
     if (result == kErrOk) {
-        if (lastZstdRet != 0) {
+        if (bytesRead == 0) {
+            LOGE("extract_tar_zst: empty 0-byte archive: %s", archivePath.c_str());
+            result = kErrTruncated;
+        } else if (lastZstdRet != 0) {
             LOGE("extract_tar_zst: truncated zstd frame at EOF (ret=%zu)", lastZstdRet);
             result = kErrTruncated;
         } else {

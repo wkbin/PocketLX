@@ -73,6 +73,9 @@ class ClipboardSyncManager(
 
     private var lastHostHash: String? = null
     private var lastGuestHash: String? = null
+    private var hostGen: Long = 0L
+    private var guestGen: Long = 0L
+    private val recentHostEchoes = LinkedHashMap<String, Long>()
 
     private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
         syncHostClipboardToGuest()
@@ -142,7 +145,15 @@ class ClipboardSyncManager(
             if (hash == lastHostHash || hash == lastGuestHash) {
                 return
             }
+            hostGen++
             lastHostHash = hash
+            recentHostEchoes[hash] = hostGen
+            if (recentHostEchoes.size > 16) {
+                val oldestKey = recentHostEchoes.keys.firstOrNull()
+                if (oldestKey != null) {
+                    recentHostEchoes.remove(oldestKey)
+                }
+            }
         }
 
         try {
@@ -155,20 +166,48 @@ class ClipboardSyncManager(
     override fun onGuestClipboardChanged(text: String) {
         if (text.isEmpty()) return
         val hash = sha256(text)
+        val capturedHostGen: Long
+        val capturedGuestGen: Long
         synchronized(lock) {
             if (!enabled) return
-            if (hash == lastHostHash || hash == lastGuestHash) {
+            if (hash == lastHostHash) {
+                recentHostEchoes.clear()
                 return
             }
+            if (hash == lastGuestHash) {
+                return
+            }
+            val echoedHostGen = recentHostEchoes.remove(hash)
+            if (echoedHostGen != null && echoedHostGen < hostGen) {
+                Log.d(TAG, "Ignoring stale guest echo (echoedGen=$echoedHostGen < hostGen=$hostGen)")
+                return
+            }
+            recentHostEchoes.clear()
             lastGuestHash = hash
-            lastHostHash = hash
+            capturedHostGen = hostGen
+            capturedGuestGen = ++guestGen
         }
 
         mainPoster.invoke(Runnable {
-            val cm = synchronized(lock) {
-                clipboardManager ?: (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                    .also { clipboardManager = it }
-            } ?: return@Runnable
+            val cm: ClipboardManager?
+            synchronized(lock) {
+                if (!started || !enabled) return@Runnable
+                if (hostGen != capturedHostGen || guestGen != capturedGuestGen) {
+                    Log.d(
+                        TAG,
+                        "Dropping stale guest clipboard write (hostGen=$hostGen/$capturedHostGen, guestGen=$guestGen/$capturedGuestGen)"
+                    )
+                    return@Runnable
+                }
+                if (lastHostHash == hash) {
+                    return@Runnable
+                }
+                lastHostHash = hash
+                cm = clipboardManager
+                    ?: (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                        .also { clipboardManager = it }
+            }
+            if (cm == null) return@Runnable
             try {
                 cm.setPrimaryClip(ClipData.newPlainText(CLIP_LABEL, text))
             } catch (t: Throwable) {

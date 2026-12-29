@@ -125,4 +125,49 @@ class InputBridgeRoutingTest {
             sink.keys
         )
     }
+
+    @Test
+    fun switchingModeMidKeypressAndReleaseAllPressedKeysReleasesHeldKeys() {
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+        bridge.keyRoutingMode = KeyRoutingMode.RAW_DIRECT_MODE
+
+        // Hold Ctrl + Shift + A in RAW_DIRECT_MODE
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)))
+        sink.keys.clear()
+
+        // Switching RAW_DIRECT_MODE -> IME_MODE mid-keypress must release all held keys
+        bridge.keyRoutingMode = KeyRoutingMode.IME_MODE
+        val releases = sink.keys.filter { !it.pressed }
+        assertEquals(3, releases.size)
+        assertEquals(
+            setOf(KeycodeMap.KEY_A, KeycodeMap.KEY_LEFTSHIFT, KeycodeMap.KEY_LEFTCTRL),
+            releases.map { it.keycode }.toSet()
+        )
+        // Non-modifier KEY_A must be released before modifier keys
+        assertEquals(KeycodeMap.KEY_A, releases.first().keycode)
+        assertTrue(sink.keys.none { it.pressed })
+
+        // Hold Tab + Alt in IME_MODE, then call releaseAllPressedKeys()
+        sink.keys.clear()
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)))
+        sink.keys.clear()
+
+        bridge.releaseAllPressedKeys()
+        assertEquals(
+            listOf(
+                RecordingSink.KeyCall(KeycodeMap.KEY_TAB, false, KeycodeMap.MOD_ALT),
+                RecordingSink.KeyCall(KeycodeMap.KEY_LEFTALT, false, 0)
+            ),
+            sink.keys
+        )
+
+        // Calling releaseAllPressedKeys() again is a no-op
+        sink.keys.clear()
+        bridge.releaseAllPressedKeys()
+        assertTrue(sink.keys.isEmpty())
+    }
 }

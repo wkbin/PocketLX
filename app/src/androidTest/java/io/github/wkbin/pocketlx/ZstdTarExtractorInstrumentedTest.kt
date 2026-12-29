@@ -122,5 +122,13 @@ class ZstdTarExtractorInstrumentedTest {
             progressCallback = null
         )
         assertTrue("Missing archive must return negative error code, got $missingRc", missingRc < 0)
+
+        val emptyFile = File(workDir, "empty.tar.zst").apply { writeBytes(ByteArray(0)) }
+        val emptyRc = PocketLxZstdNative.nativeExtractTarZst(
+            archivePath = emptyFile.absolutePath,
+            destDir = destDir.absolutePath,
+            progressCallback = null
+        )
+        assertTrue("0-byte empty .tar.zst must return negative error code, got $emptyRc", emptyRc < 0)
     }
 }

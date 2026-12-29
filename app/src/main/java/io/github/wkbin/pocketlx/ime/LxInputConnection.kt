@@ -72,6 +72,7 @@ class LxInputConnection(
 
     @Volatile
     private var composingActive = false
+    private var delConsumedWhileComposing = false
 
     fun isComposing(): Boolean = composingActive
 
@@ -157,12 +158,53 @@ class LxInputConnection(
 
         when (event.keyCode) {
             KeyEvent.KEYCODE_DEL -> {
-                if (composingActive) {
-                    val ok = super.sendKeyEvent(event)
+                val content = editable
+                val compStart = if (content != null) getComposingSpanStart(content) else -1
+                val compEnd = if (content != null) getComposingSpanEnd(content) else -1
+                if (composingActive || compStart >= 0) {
                     if (pressed) {
-                        syncComposingFromEditable()
+                        delConsumedWhileComposing = true
+                        if (content != null && compStart >= 0 && compEnd > compStart) {
+                            val selStart = Selection.getSelectionStart(content)
+                            val selEnd = Selection.getSelectionEnd(content)
+                            if (selStart >= 0 && selEnd > selStart) {
+                                val delStart = selStart.coerceIn(compStart, compEnd)
+                                val delEnd = selEnd.coerceIn(delStart, compEnd)
+                                if (delEnd > delStart) {
+                                    content.delete(delStart, delEnd)
+                                }
+                            } else {
+                                val cursor = if (selStart >= 0) selStart.coerceIn(compStart, compEnd) else compEnd
+                                if (cursor > compStart) {
+                                    val cp = Character.codePointBefore(content, cursor)
+                                    val delStart = (cursor - Character.charCount(cp)).coerceAtLeast(compStart)
+                                    content.delete(delStart, cursor)
+                                }
+                            }
+                            val newStart = getComposingSpanStart(content)
+                            val newEnd = getComposingSpanEnd(content)
+                            if (newStart < 0 || newEnd <= newStart) {
+                                composingActive = false
+                                removeComposingSpans(content)
+                                sink.onPreedit("", 0, 0)
+                            } else {
+                                syncComposingFromEditable()
+                            }
+                        } else {
+                            composingActive = false
+                            if (content != null) {
+                                removeComposingSpans(content)
+                            }
+                            sink.onPreedit("", 0, 0)
+                        }
+                    } else {
+                        delConsumedWhileComposing = false
                     }
-                    return ok
+                    return true
+                }
+                if (!pressed && delConsumedWhileComposing) {
+                    delConsumedWhileComposing = false
+                    return true
                 }
                 sink.onKey(LINUX_KEY_BACKSPACE, pressed, mods)
                 return true
@@ -256,6 +298,7 @@ class LxInputConnection(
     }
 
     override fun closeConnection() {
+        delConsumedWhileComposing = false
         if (composingActive) {
             composingActive = false
             sink.onPreedit("", 0, 0)
@@ -283,11 +326,18 @@ class LxInputConnection(
         val composing = content.subSequence(start, end).toString()
         val selStart = Selection.getSelectionStart(content)
         val selEnd = Selection.getSelectionEnd(content)
-        val relBegin = if (selStart >= 0) (selStart - start).coerceIn(0, composing.length) else composing.length
-        val relEnd = if (selEnd >= 0) (selEnd - start).coerceIn(relBegin, composing.length) else relBegin
+        val charBegin = if (selStart >= 0) (selStart - start).coerceIn(0, composing.length) else composing.length
+        val charEnd = if (selEnd >= 0) (selEnd - start).coerceIn(charBegin, composing.length) else charBegin
+
+        val byteBegin = composing.substring(0, charBegin).toByteArray(Charsets.UTF_8).size
+        val byteEnd = if (charEnd == charBegin) {
+            byteBegin
+        } else {
+            composing.substring(0, charEnd).toByteArray(Charsets.UTF_8).size
+        }
 
         composingActive = composing.isNotEmpty()
-        sink.onPreedit(composing, relBegin, relEnd)
+        sink.onPreedit(composing, byteBegin, byteEnd)
     }
 
     private fun readComposingText(): String {

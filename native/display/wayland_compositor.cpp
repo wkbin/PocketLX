@@ -258,6 +258,7 @@ struct ClientState {
     std::vector<std::shared_ptr<SurfaceState>> surfaceOrder; // bottom-to-top
     uint32_t activePointerSurface = 0;
     uint32_t activeKeyboardSurface = 0;
+    uint32_t activeTextInputSurface = 0;
 };
 
 struct AhbEntry {
@@ -615,6 +616,55 @@ struct WaylandCompositor::Impl {
         cl.activeKeyboardSurface = surf->objId;
     }
 
+    void ensureTextInputFocus(ClientState& cl, const std::shared_ptr<SurfaceState>& surf) {
+        if (!surf || cl.textInputs.empty()) return;
+        if (cl.activeTextInputSurface == surf->objId) return;
+        for (uint32_t tid : cl.textInputs) {
+            if (cl.activeTextInputSurface && cl.objects.count(cl.activeTextInputSurface)) {
+                wl::MsgWriter wl(tid, 1); // zwp_text_input_v3.leave(surface)
+                wl.writeU32(cl.activeTextInputSurface);
+                sendEvent(cl, wl);
+            }
+            wl::MsgWriter we(tid, 0); // zwp_text_input_v3.enter(surface)
+            we.writeU32(surf->objId);
+            sendEvent(cl, we);
+        }
+        cl.activeTextInputSurface = surf->objId;
+    }
+
+    void clearSurfaceFocus(ClientState& cl, uint32_t surfObjId) {
+        if (cl.activePointerSurface == surfObjId) {
+            uint32_t ser = allocSerial();
+            for (uint32_t pid : cl.pointers) {
+                wl::MsgWriter wl(pid, 1); // wl_pointer.leave
+                wl.writeU32(ser);
+                wl.writeU32(surfObjId);
+                sendEvent(cl, wl);
+                wl::MsgWriter wf(pid, 5); // wl_pointer.frame
+                sendEvent(cl, wf);
+            }
+            cl.activePointerSurface = 0;
+        }
+        if (cl.activeKeyboardSurface == surfObjId) {
+            uint32_t ser = allocSerial();
+            for (uint32_t kid : cl.keyboards) {
+                wl::MsgWriter wl(kid, 2); // wl_keyboard.leave
+                wl.writeU32(ser);
+                wl.writeU32(surfObjId);
+                sendEvent(cl, wl);
+            }
+            cl.activeKeyboardSurface = 0;
+        }
+        if (cl.activeTextInputSurface == surfObjId) {
+            for (uint32_t tid : cl.textInputs) {
+                wl::MsgWriter wl(tid, 1); // zwp_text_input_v3.leave
+                wl.writeU32(surfObjId);
+                sendEvent(cl, wl);
+            }
+            cl.activeTextInputSurface = 0;
+        }
+    }
+
     void handleMessage(ClientState& cl, uint32_t objId, uint16_t opcode, const std::vector<uint8_t>& payload) {
         auto it = cl.objects.find(objId);
         if (it == cl.objects.end()) return;
@@ -784,6 +834,7 @@ struct WaylandCompositor::Impl {
                 auto surf = obj.surface;
                 if (!surf) break;
                 if (opcode == 0) { // destroy
+                    clearSurfaceFocus(cl, objId);
                     {
                         std::lock_guard<std::mutex> rlk(registryMutex);
                         surfaceRegistry.erase(surf->surfaceToken);
@@ -793,6 +844,12 @@ struct WaylandCompositor::Impl {
                         cl.surfaceOrder.end());
                     cl.objects.erase(objId);
                     compositeDirty = true;
+                    auto nextFocus = findFocusSurface(cl);
+                    if (nextFocus) {
+                        ensurePointerFocus(cl, nextFocus);
+                        ensureKeyboardFocus(cl, nextFocus);
+                        ensureTextInputFocus(cl, nextFocus);
+                    }
                 } else if (opcode == 1) { // attach(buffer, x, y)
                     uint32_t bufId = 0;
                     int32_t dx = 0, dy = 0;
@@ -815,6 +872,7 @@ struct WaylandCompositor::Impl {
                         if (surf->pendingBufferId == 0) {
                             surf->currentBuffer.reset();
                             surf->mapped = false;
+                            clearSurfaceFocus(cl, objId);
                         } else {
                             auto bIt = cl.objects.find(surf->pendingBufferId);
                             if (bIt != cl.objects.end() && bIt->second.buffer) {
@@ -836,6 +894,7 @@ struct WaylandCompositor::Impl {
                     if (surf->mapped && !surf->isCursor && !surf->isSubsurface) {
                         ensurePointerFocus(cl, surf);
                         ensureKeyboardFocus(cl, surf);
+                        ensureTextInputFocus(cl, surf);
                     }
                 } else if (opcode == 8) { // set_buffer_scale
                     int32_t sc = 1;
@@ -1208,6 +1267,13 @@ struct WaylandCompositor::Impl {
                     co.type = ObjType::TEXT_INPUT;
                     cl.objects[tid] = co;
                     cl.textInputs.push_back(tid);
+                    auto focus = findFocusSurface(cl);
+                    if (focus) {
+                        wl::MsgWriter we(tid, 0); // zwp_text_input_v3.enter(surface)
+                        we.writeU32(focus->objId);
+                        sendEvent(cl, we);
+                        cl.activeTextInputSurface = focus->objId;
+                    }
                 }
                 break;
             }
@@ -1215,8 +1281,13 @@ struct WaylandCompositor::Impl {
                 if (opcode == 0) {
                     cl.textInputs.erase(std::remove(cl.textInputs.begin(), cl.textInputs.end(), objId), cl.textInputs.end());
                     cl.objects.erase(objId);
+                    if (cl.textInputs.empty()) {
+                        cl.activeTextInputSurface = 0;
+                    }
                 } else if (opcode == 1) {
                     cl.objects[objId].textInputEnabled = true;
+                    auto focus = findFocusSurface(cl);
+                    if (focus) ensureTextInputFocus(cl, focus);
                 } else if (opcode == 2) {
                     cl.objects[objId].textInputEnabled = false;
                 }

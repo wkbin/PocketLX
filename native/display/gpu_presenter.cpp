@@ -641,8 +641,6 @@ bool GpuPresenter::Impl::initVulkan() {
         VK_KHR_MAINTENANCE2_EXTENSION_NAME,
         VK_KHR_MAINTENANCE3_EXTENSION_NAME,
         VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
-        VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
-        VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
         VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME,
         VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME,
         VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
@@ -663,6 +661,73 @@ bool GpuPresenter::Impl::initVulkan() {
     VkPhysicalDeviceFeatures availFeatures{};
     vkGetPhysicalDeviceFeatures(physDevice, &availFeatures);
 
+    auto pfnGetPhysDevFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
+    if (!pfnGetPhysDevFeats2) {
+        pfnGetPhysDevFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR"));
+    }
+
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT edsQuery{};
+    edsQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+    VkPhysicalDeviceTimelineSemaphoreFeatures tlQuery{};
+    tlQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    VkPhysicalDeviceHostQueryResetFeatures hqQuery{};
+    hqQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
+
+    const bool hasEdsExt = chosenAvailDevExts.count(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) > 0;
+    const bool hasTlExt = chosenAvailDevExts.count(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) > 0;
+    const bool hasHqExt = chosenAvailDevExts.count(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) > 0;
+
+    if (pfnGetPhysDevFeats2) {
+        VkPhysicalDeviceFeatures2 feats2{};
+        feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        void** pNextTail = &feats2.pNext;
+        if (hasEdsExt || chosenProps.apiVersion >= VK_API_VERSION_1_3) {
+            *pNextTail = &edsQuery;
+            pNextTail = &edsQuery.pNext;
+        }
+        if (hasTlExt || chosenProps.apiVersion >= VK_API_VERSION_1_2) {
+            *pNextTail = &tlQuery;
+            pNextTail = &tlQuery.pNext;
+        }
+        if (hasHqExt || chosenProps.apiVersion >= VK_API_VERSION_1_2) {
+            *pNextTail = &hqQuery;
+            pNextTail = &hqQuery.pNext;
+        }
+        pfnGetPhysDevFeats2(physDevice, &feats2);
+    }
+
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT edsEnable{};
+    edsEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+    edsEnable.extendedDynamicState = VK_TRUE;
+
+    VkPhysicalDeviceTimelineSemaphoreFeatures tlEnable{};
+    tlEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    tlEnable.timelineSemaphore = VK_TRUE;
+
+    VkPhysicalDeviceHostQueryResetFeatures hqEnable{};
+    hqEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
+    hqEnable.hostQueryReset = VK_TRUE;
+
+    void* devPNext = nullptr;
+    void** devPNextTail = &devPNext;
+    if (edsQuery.extendedDynamicState == VK_TRUE) {
+        if (hasEdsExt) reqDevExts.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+        *devPNextTail = &edsEnable;
+        devPNextTail = &edsEnable.pNext;
+    }
+    if (tlQuery.timelineSemaphore == VK_TRUE) {
+        if (hasTlExt) reqDevExts.push_back(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+        *devPNextTail = &tlEnable;
+        devPNextTail = &tlEnable.pNext;
+    }
+    if (hqQuery.hostQueryReset == VK_TRUE) {
+        if (hasHqExt) reqDevExts.push_back(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
+        *devPNextTail = &hqEnable;
+        devPNextTail = &hqEnable.pNext;
+    }
+
     float queuePrio = 1.0f;
     VkDeviceQueueCreateInfo qCi{};
     qCi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -672,6 +737,7 @@ bool GpuPresenter::Impl::initVulkan() {
 
     VkDeviceCreateInfo devCi{};
     devCi.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    devCi.pNext = devPNext;
     devCi.queueCreateInfoCount = 1;
     devCi.pQueueCreateInfos = &qCi;
     devCi.enabledExtensionCount = static_cast<uint32_t>(reqDevExts.size());
@@ -1020,6 +1086,9 @@ bool GpuPresenter::Impl::createVkDisplayResources(DisplayTarget& t) {
     }
 
     VkSwapchainKHR oldSwapchain = t.swapchain;
+    if (oldSwapchain != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(device);
+    }
     VkSwapchainCreateInfoKHR scCi{};
     scCi.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     scCi.surface = t.surface;
@@ -1495,28 +1564,49 @@ VkCachedTexture* GpuPresenter::Impl::getOrUpdateVkShmTexture(const CompositeLaye
 bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<CompositeLayer>& layers) {
     if (!t.window) return false;
     if (t.swapchain == VK_NULL_HANDLE || t.needsRecreate) {
+        std::lock_guard<std::mutex> qlk(queueMutex);
         if (!createVkDisplayResources(t)) return false;
     }
 
     uint32_t fi = t.currentFrame;
-    vkWaitForFences(device, 1, &t.inFlightFence[fi], VK_TRUE, UINT64_MAX);
+    if (vkWaitForFences(device, 1, &t.inFlightFence[fi], VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        return false;
+    }
 
     uint32_t imgIdx = 0;
     VkResult acq = pfnAcquireNextImageKHR(device, t.swapchain, UINT64_MAX, t.imageAvailableSem[fi], VK_NULL_HANDLE, &imgIdx);
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
         t.needsRecreate = true;
+        std::lock_guard<std::mutex> qlk(queueMutex);
         return createVkDisplayResources(t);
     }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         return false;
     }
 
-    vkResetFences(device, 1, &t.inFlightFence[fi]);
+    auto resetAcquiredSem = [&]() {
+        vkDeviceWaitIdle(device);
+        if (t.imageAvailableSem[fi] != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, t.imageAvailableSem[fi], nullptr);
+            VkSemaphoreCreateInfo sCi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+            vkCreateSemaphore(device, &sCi, nullptr, &t.imageAvailableSem[fi]);
+        }
+        t.needsRecreate = true;
+    };
+
     VkCommandBuffer cmd = t.cmdBufs[fi];
-    vkResetCommandBuffer(cmd, 0);
+    if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) {
+        std::lock_guard<std::mutex> qlk(queueMutex);
+        resetAcquiredSem();
+        return false;
+    }
 
     VkCommandBufferBeginInfo beg{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
-    vkBeginCommandBuffer(cmd, &beg);
+    if (vkBeginCommandBuffer(cmd, &beg) != VK_SUCCESS) {
+        std::lock_guard<std::mutex> qlk(queueMutex);
+        resetAcquiredSem();
+        return false;
+    }
 
     std::lock_guard<std::mutex> qlk(queueMutex);
     ++frameCounter;
@@ -1608,7 +1698,15 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
     }
 
     vkCmdEndRenderPass(cmd);
-    vkEndCommandBuffer(cmd);
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+        resetAcquiredSem();
+        return false;
+    }
+
+    if (vkResetFences(device, 1, &t.inFlightFence[fi]) != VK_SUCCESS) {
+        resetAcquiredSem();
+        return false;
+    }
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo sub{};
@@ -1621,7 +1719,14 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
     sub.signalSemaphoreCount = 1;
     sub.pSignalSemaphores = &t.renderFinishedSem[fi];
 
-    if (vkQueueSubmit(graphicsQueue, 1, &sub, t.inFlightFence[fi]) != VK_SUCCESS) {
+    VkResult subRes = vkQueueSubmit(graphicsQueue, 1, &sub, t.inFlightFence[fi]);
+    if (subRes != VK_SUCCESS) {
+        LOGE("compositeVulkan: vkQueueSubmit failed (%d); restoring signaled fence", subRes);
+        vkDestroyFence(device, t.inFlightFence[fi], nullptr);
+        t.inFlightFence[fi] = VK_NULL_HANDLE;
+        VkFenceCreateInfo fCi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+        vkCreateFence(device, &fCi, nullptr, &t.inFlightFence[fi]);
+        resetAcquiredSem();
         return false;
     }
 

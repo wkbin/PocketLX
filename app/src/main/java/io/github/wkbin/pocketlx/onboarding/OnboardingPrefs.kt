@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import io.github.wkbin.pocketlx.rootfs.AptMirrorPreset
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.rootfs.MirrorPreset
+import java.net.URL
 import java.util.Locale
 
 object OnboardingPrefs {
@@ -48,16 +49,32 @@ object OnboardingPrefs {
         prefs(context).getString(KEY_CUSTOM_MIRROR_URL, "")?.trim().orEmpty()
 
     fun setCustomMirrorUrl(context: Context, url: String) {
-        prefs(context).edit().putString(KEY_CUSTOM_MIRROR_URL, url.trim()).apply()
+        val trimmed = url.trim()
+        prefs(context).edit().apply {
+            if (trimmed.isEmpty()) {
+                remove(KEY_CUSTOM_MIRROR_URL)
+            } else {
+                putString(KEY_CUSTOM_MIRROR_URL, trimmed)
+            }
+        }.apply()
+    }
+
+    fun isValidMirrorUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        return try {
+            val parsed = URL(trimmed)
+            val scheme = parsed.protocol.lowercase(Locale.US)
+            (scheme == "http" || scheme == "https") && !parsed.host.isNullOrBlank()
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun resolveImageMirrorPreset(context: Context): MirrorPreset {
         val id = getSelectedImageMirrorId(context)
         if (id == "custom") {
-            val customUrl = getCustomMirrorUrl(context)
-            if (customUrl.isNotEmpty()) {
-                return MirrorConfig.customMirror(customUrl)
-            }
+            return MirrorConfig.customMirror(getCustomMirrorUrl(context))
         }
         return MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS.firstOrNull { it.id == id }
             ?: MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS.firstOrNull { it.id == defaultImageMirrorId() }

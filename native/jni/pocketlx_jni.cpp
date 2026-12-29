@@ -59,23 +59,42 @@ Java_io_github_wkbin_pocketlx_PocketLxNative_nativeSpawn(
         }
     }
 
-    std::vector<std::string> envStorage;
-    envStorage.push_back("TERM=xterm-256color");
-    envStorage.push_back("HOME=/root");
-    envStorage.push_back("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-    envStorage.push_back("LANG=C.UTF-8");
-    envStorage.push_back("USER=root");
-    envStorage.push_back("LOGNAME=root");
-    if (debugLog) {
-        envStorage.push_back("__POCKETLX_DEBUG=1");
-    }
+    std::vector<std::string> customEnv;
     if (jEnv != nullptr) {
         jsize envc = env->GetArrayLength(jEnv);
+        customEnv.reserve(static_cast<size_t>(envc));
         for (jsize i = 0; i < envc; ++i) {
             auto s = static_cast<jstring>(env->GetObjectArrayElement(jEnv, i));
-            envStorage.push_back(jstr_to_std(env, s));
+            std::string entry = jstr_to_std(env, s);
+            if (!entry.empty()) {
+                customEnv.push_back(std::move(entry));
+            }
             env->DeleteLocalRef(s);
         }
+    }
+
+    auto hasEnvOverride = [&customEnv](const char* keyEq) -> bool {
+        const size_t prefixLen = strlen(keyEq);
+        for (const auto& e : customEnv) {
+            if (e.size() >= prefixLen && e.compare(0, prefixLen, keyEq) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::vector<std::string> envStorage;
+    if (!hasEnvOverride("TERM="))    envStorage.push_back("TERM=xterm-256color");
+    if (!hasEnvOverride("HOME="))    envStorage.push_back("HOME=/root");
+    if (!hasEnvOverride("PATH="))    envStorage.push_back("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    if (!hasEnvOverride("LANG="))    envStorage.push_back("LANG=C.UTF-8");
+    if (!hasEnvOverride("USER="))    envStorage.push_back("USER=root");
+    if (!hasEnvOverride("LOGNAME=")) envStorage.push_back("LOGNAME=root");
+    if (debugLog && !hasEnvOverride("__POCKETLX_DEBUG=")) {
+        envStorage.push_back("__POCKETLX_DEBUG=1");
+    }
+    for (auto& e : customEnv) {
+        envStorage.push_back(std::move(e));
     }
 
     // Open master PTY

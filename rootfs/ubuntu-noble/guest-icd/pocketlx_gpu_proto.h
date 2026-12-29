@@ -165,6 +165,7 @@ typedef enum GpuOpcode {
     OP_CREATE_QUERY_POOL            = 96,
     OP_DESTROY_QUERY_POOL           = 97,
     OP_GET_QUERY_POOL_RESULTS       = 98,
+    OP_RESET_QUERY_POOL             = 99,
 
     /* Sync (Fences, Semaphores, Events) */
     OP_CREATE_FENCE                 = 100,

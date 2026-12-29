@@ -518,12 +518,27 @@ static VkResult plx_gpu_rpc_ex(
     uint32_t head = __atomic_load_n(&ctrl->req_head, __ATOMIC_RELAXED);
 
     /* Wait if request ring does not have space for total_msg */
+    bool has_space = false;
     for (int tries = 0; tries < 2000; ++tries) {
         uint32_t tail = __atomic_load_n(&ctrl->req_tail, __ATOMIC_ACQUIRE);
         uint32_t used = head - tail;
-        if (used + total_msg <= POCKETLX_GPU_REQ_SIZE) break;
+        if (used + total_msg <= POCKETLX_GPU_REQ_SIZE) {
+            has_space = true;
+            break;
+        }
+        struct pollfd pfd = { .fd = g_gpu.sock_fd, .events = POLLHUP | POLLERR, .revents = 0 };
+        if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLHUP | POLLERR))) {
+            plx_transport_disconnect_locked();
+            pthread_mutex_unlock(&g_gpu.lock);
+            return VK_ERROR_DEVICE_LOST;
+        }
         struct timespec ts = { 0, 100000 };
         nanosleep(&ts, NULL);
+    }
+    if (!has_space) {
+        plx_transport_disconnect_locked();
+        pthread_mutex_unlock(&g_gpu.lock);
+        return VK_ERROR_DEVICE_LOST;
     }
 
     /* Send SCM_RIGHTS FDs over SOCK_SEQPACKET only when fd_count > 0 */
@@ -652,6 +667,9 @@ struct PocketLxPhysicalDevice {
     bool cached_exts;
     uint32_t ext_count;
     VkExtensionProperties exts[PLX_MAX_CACHED_EXTS];
+    bool has_host_timeline_sem;
+    bool has_host_ext_dyn_state;
+    bool has_host_query_reset;
 };
 
 typedef struct PocketLxMemory {
@@ -832,7 +850,6 @@ static const VkExtensionProperties g_zink_baseline_exts[] = {
     { VK_KHR_MAINTENANCE2_EXTENSION_NAME, 1 },
     { VK_KHR_MAINTENANCE3_EXTENSION_NAME, 1 },
     { VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME, 1 },
-    { VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, 2 },
     { VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, 1 },
     { VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, 1 },
     { VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, 1 },
@@ -845,9 +862,7 @@ static const VkExtensionProperties g_zink_baseline_exts[] = {
     { VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME, 1 },
     { VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, 1 },
     { VK_KHR_RELAXED_BLOCK_LAYOUT_EXTENSION_NAME, 1 },
-    { VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, 1 },
     { VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, 1 },
-    { VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME, 1 },
 };
 
 /* =========================================================================
@@ -1006,6 +1021,9 @@ static void plx_add_ext_unique(PocketLxPhysicalDevice* pd, const char* name, uin
 static void plx_ensure_pd_exts(PocketLxPhysicalDevice* pd) {
     if (!pd || pd->cached_exts) return;
     pd->ext_count = 0;
+    pd->has_host_timeline_sem = false;
+    pd->has_host_ext_dyn_state = false;
+    pd->has_host_query_reset = false;
 
     uint32_t cap = (uint32_t)(sizeof(uint32_t) + PLX_MAX_CACHED_EXTS * sizeof(VkExtensionProperties));
     uint8_t* buf = (uint8_t*)malloc(cap);
@@ -1018,7 +1036,15 @@ static void plx_ensure_pd_exts(PocketLxPhysicalDevice* pd) {
             if (cnt > max_in) cnt = max_in;
             const VkExtensionProperties* host_exts = (const VkExtensionProperties*)(buf + sizeof(uint32_t));
             for (uint32_t i = 0; i < cnt; ++i) {
-                plx_add_ext_unique(pd, host_exts[i].extensionName, host_exts[i].specVersion);
+                const char* nm = host_exts[i].extensionName;
+                if (strcmp(nm, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0) {
+                    pd->has_host_timeline_sem = true;
+                } else if (strcmp(nm, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) == 0) {
+                    pd->has_host_ext_dyn_state = true;
+                } else if (strcmp(nm, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) == 0) {
+                    pd->has_host_query_reset = true;
+                }
+                plx_add_ext_unique(pd, nm, host_exts[i].specVersion);
             }
             pd->cached_exts = true;
         }
@@ -1260,15 +1286,18 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
     PocketLxPhysicalDevice* pd = (PocketLxPhysicalDevice*)physicalDevice;
     if (!pd || !pFeatures) return;
     plx_vkGetPhysicalDeviceFeatures(physicalDevice, &pFeatures->features);
+    plx_ensure_pd_exts(pd);
 
     for (VkBaseOutStructure* cur = (VkBaseOutStructure*)pFeatures->pNext; cur != NULL; cur = cur->pNext) {
         switch (cur->sType) {
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: {
-                ((VkPhysicalDeviceTimelineSemaphoreFeatures*)cur)->timelineSemaphore = VK_TRUE;
+                ((VkPhysicalDeviceTimelineSemaphoreFeatures*)cur)->timelineSemaphore =
+                    pd->has_host_timeline_sem ? VK_TRUE : VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: {
-                ((VkPhysicalDeviceExtendedDynamicStateFeaturesEXT*)cur)->extendedDynamicState = VK_TRUE;
+                ((VkPhysicalDeviceExtendedDynamicStateFeaturesEXT*)cur)->extendedDynamicState =
+                    pd->has_host_ext_dyn_state ? VK_TRUE : VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES: {
@@ -1276,7 +1305,8 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES: {
-                ((VkPhysicalDeviceHostQueryResetFeatures*)cur)->hostQueryReset = VK_TRUE;
+                ((VkPhysicalDeviceHostQueryResetFeatures*)cur)->hostQueryReset =
+                    pd->has_host_query_reset ? VK_TRUE : VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES: {
@@ -1954,9 +1984,25 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateBufferView(
     const VkAllocationCallbacks* pAllocator,
     VkBufferView* pView
 ) {
-    (void)device; (void)pCreateInfo; (void)pAllocator;
-    if (!pView) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    *pView = (VkBufferView)(uintptr_t)plx_next_nonce();
+    (void)device; (void)pAllocator;
+    if (!pCreateInfo || !pView) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    PlxByteBuf bb = { 0 };
+    uint64_t bh = (uint64_t)(uintptr_t)pCreateInfo->buffer;
+    uint32_t flags = pCreateInfo->flags;
+    uint32_t fmt = (uint32_t)pCreateInfo->format;
+    uint64_t off = pCreateInfo->offset;
+    uint64_t rng = pCreateInfo->range;
+    plx_bb_append(&bb, &bh, sizeof(bh));
+    plx_bb_append(&bb, &flags, sizeof(flags));
+    plx_bb_append(&bb, &fmt, sizeof(fmt));
+    plx_bb_append(&bb, &off, sizeof(off));
+    plx_bb_append(&bb, &rng, sizeof(rng));
+    uint64_t bvh = 0;
+    uint32_t rb = 0;
+    VkResult res = plx_gpu_rpc(OP_CREATE_BUFFER_VIEW, bb.data, (uint32_t)bb.size, &bvh, sizeof(bvh), &rb);
+    free(bb.data);
+    if (res != VK_SUCCESS) return res;
+    *pView = (VkBufferView)(uintptr_t)bvh;
     return VK_SUCCESS;
 }
 
@@ -1965,7 +2011,10 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkDestroyBufferView(
     VkBufferView bufferView,
     const VkAllocationCallbacks* pAllocator
 ) {
-    (void)device; (void)bufferView; (void)pAllocator;
+    (void)device; (void)pAllocator;
+    if (bufferView == VK_NULL_HANDLE) return;
+    uint64_t bvh = (uint64_t)(uintptr_t)bufferView;
+    plx_gpu_rpc(OP_DESTROY_BUFFER_VIEW, &bvh, sizeof(bvh), NULL, 0, NULL);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateImage(
@@ -2809,12 +2858,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateGraphicsPipelines(
         plx_bb_append(&bb, &ia->topology, sizeof(ia->topology));
         plx_bb_append(&bb, &ia->primitiveRestartEnable, sizeof(ia->primitiveRestartEnable));
 
-        uint32_t vpCnt = (ci->pViewportState && ci->pViewportState->pViewports) ? ci->pViewportState->viewportCount : 0u;
-        uint32_t scCnt = (ci->pViewportState && ci->pViewportState->pScissors) ? ci->pViewportState->scissorCount : 0u;
+        uint32_t vpCnt = ci->pViewportState ? ci->pViewportState->viewportCount : 0u;
+        uint32_t scCnt = ci->pViewportState ? ci->pViewportState->scissorCount : 0u;
+        uint32_t vpDataCnt = (ci->pViewportState && ci->pViewportState->pViewports) ? vpCnt : 0u;
+        uint32_t scDataCnt = (ci->pViewportState && ci->pViewportState->pScissors) ? scCnt : 0u;
         plx_bb_append(&bb, &vpCnt, sizeof(uint32_t));
         plx_bb_append(&bb, &scCnt, sizeof(uint32_t));
-        if (vpCnt > 0) plx_bb_append(&bb, ci->pViewportState->pViewports, vpCnt * sizeof(VkViewport));
-        if (scCnt > 0) plx_bb_append(&bb, ci->pViewportState->pScissors, scCnt * sizeof(VkRect2D));
+        plx_bb_append(&bb, &vpDataCnt, sizeof(uint32_t));
+        plx_bb_append(&bb, &scDataCnt, sizeof(uint32_t));
+        if (vpDataCnt > 0) plx_bb_append(&bb, ci->pViewportState->pViewports, vpDataCnt * sizeof(VkViewport));
+        if (scDataCnt > 0) plx_bb_append(&bb, ci->pViewportState->pScissors, scDataCnt * sizeof(VkRect2D));
 
         VkPipelineRasterizationStateCreateInfo def_rs = { .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE, .lineWidth = 1.0f };
         const VkPipelineRasterizationStateCreateInfo* rs = ci->pRasterizationState ? ci->pRasterizationState : &def_rs;
@@ -3024,9 +3077,24 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateSemaphore(
     (void)device; (void)pAllocator;
     if (!pCreateInfo || !pSemaphore) return VK_ERROR_OUT_OF_HOST_MEMORY;
     uint32_t flags = pCreateInfo->flags;
+    uint32_t semType = (uint32_t)VK_SEMAPHORE_TYPE_BINARY;
+    uint64_t initVal = 0ULL;
+    for (const VkBaseInStructure* cur = (const VkBaseInStructure*)pCreateInfo->pNext; cur != NULL; cur = cur->pNext) {
+        if (cur->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO) {
+            const VkSemaphoreTypeCreateInfo* st = (const VkSemaphoreTypeCreateInfo*)cur;
+            semType = (uint32_t)st->semaphoreType;
+            initVal = st->initialValue;
+            break;
+        }
+    }
+    PlxByteBuf bb = { 0 };
+    plx_bb_append(&bb, &flags, sizeof(flags));
+    plx_bb_append(&bb, &semType, sizeof(semType));
+    plx_bb_append(&bb, &initVal, sizeof(initVal));
     uint64_t sh = 0;
     uint32_t rb = 0;
-    VkResult res = plx_gpu_rpc(OP_CREATE_SEMAPHORE, &flags, sizeof(flags), &sh, sizeof(sh), &rb);
+    VkResult res = plx_gpu_rpc(OP_CREATE_SEMAPHORE, bb.data, (uint32_t)bb.size, &sh, sizeof(sh), &rb);
+    free(bb.data);
     if (res != VK_SUCCESS) return res;
     *pSemaphore = (VkSemaphore)(uintptr_t)sh;
     return VK_SUCCESS;
@@ -3048,9 +3116,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkGetSemaphoreCounterValue(
     VkSemaphore semaphore,
     uint64_t* pValue
 ) {
-    (void)device; (void)semaphore;
-    if (pValue) *pValue = 0;
-    return VK_SUCCESS;
+    (void)device;
+    if (!pValue) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    uint64_t sh = (uint64_t)(uintptr_t)semaphore;
+    uint64_t val = 0;
+    uint32_t rb = 0;
+    VkResult res = plx_gpu_rpc(OP_GET_SEMAPHORE_COUNTER_VALUE, &sh, sizeof(sh), &val, sizeof(val), &rb);
+    if (res == VK_SUCCESS && rb >= sizeof(val)) {
+        *pValue = val;
+    }
+    return res;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkWaitSemaphores(
@@ -3058,16 +3133,40 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkWaitSemaphores(
     const VkSemaphoreWaitInfo* pWaitInfo,
     uint64_t timeout
 ) {
-    (void)device; (void)pWaitInfo; (void)timeout;
-    return VK_SUCCESS;
+    PocketLxDevice* dev = (PocketLxDevice*)device;
+    if (!pWaitInfo) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (pWaitInfo->semaphoreCount == 0) return VK_SUCCESS;
+    PlxByteBuf bb = { 0 };
+    uint32_t flags = pWaitInfo->flags;
+    uint32_t count = pWaitInfo->semaphoreCount;
+    plx_bb_append(&bb, &flags, sizeof(flags));
+    plx_bb_append(&bb, &count, sizeof(count));
+    plx_bb_append(&bb, &timeout, sizeof(timeout));
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t sh = pWaitInfo->pSemaphores ? (uint64_t)(uintptr_t)pWaitInfo->pSemaphores[i] : 0ULL;
+        plx_bb_append(&bb, &sh, sizeof(sh));
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t v = pWaitInfo->pValues ? pWaitInfo->pValues[i] : 0ULL;
+        plx_bb_append(&bb, &v, sizeof(v));
+    }
+    VkResult res = plx_gpu_rpc(OP_WAIT_SEMAPHORES, bb.data, (uint32_t)bb.size, NULL, 0, NULL);
+    free(bb.data);
+    if (res == VK_SUCCESS) plx_invalidate_mapped_memories(dev);
+    return res;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkSignalSemaphore(
     VkDevice device,
     const VkSemaphoreSignalInfo* pSignalInfo
 ) {
-    (void)device; (void)pSignalInfo;
-    return VK_SUCCESS;
+    (void)device;
+    if (!pSignalInfo) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    uint64_t req[2] = {
+        (uint64_t)(uintptr_t)pSignalInfo->semaphore,
+        pSignalInfo->value,
+    };
+    return plx_gpu_rpc(OP_SIGNAL_SEMAPHORE, req, sizeof(req), NULL, 0, NULL);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateEvent(
@@ -3076,9 +3175,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateEvent(
     const VkAllocationCallbacks* pAllocator,
     VkEvent* pEvent
 ) {
-    (void)device; (void)pCreateInfo; (void)pAllocator;
+    (void)device; (void)pAllocator;
     if (!pEvent) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    *pEvent = (VkEvent)(uintptr_t)plx_next_nonce();
+    uint32_t flags = pCreateInfo ? pCreateInfo->flags : 0u;
+    uint64_t eh = 0;
+    uint32_t rb = 0;
+    VkResult res = plx_gpu_rpc(OP_CREATE_EVENT, &flags, sizeof(flags), &eh, sizeof(eh), &rb);
+    if (res != VK_SUCCESS) return res;
+    *pEvent = (VkEvent)(uintptr_t)eh;
     return VK_SUCCESS;
 }
 
@@ -3087,22 +3191,28 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkDestroyEvent(
     VkEvent event,
     const VkAllocationCallbacks* pAllocator
 ) {
-    (void)device; (void)event; (void)pAllocator;
+    (void)device; (void)pAllocator;
+    if (event == VK_NULL_HANDLE) return;
+    uint64_t eh = (uint64_t)(uintptr_t)event;
+    plx_gpu_rpc(OP_DESTROY_EVENT, &eh, sizeof(eh), NULL, 0, NULL);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkGetEventStatus(VkDevice device, VkEvent event) {
-    (void)device; (void)event;
-    return VK_EVENT_SET;
+    (void)device;
+    uint64_t eh = (uint64_t)(uintptr_t)event;
+    return plx_gpu_rpc(OP_GET_EVENT_STATUS, &eh, sizeof(eh), NULL, 0, NULL);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkSetEvent(VkDevice device, VkEvent event) {
-    (void)device; (void)event;
-    return VK_SUCCESS;
+    (void)device;
+    uint64_t eh = (uint64_t)(uintptr_t)event;
+    return plx_gpu_rpc(OP_SET_EVENT, &eh, sizeof(eh), NULL, 0, NULL);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkResetEvent(VkDevice device, VkEvent event) {
-    (void)device; (void)event;
-    return VK_SUCCESS;
+    (void)device;
+    uint64_t eh = (uint64_t)(uintptr_t)event;
+    return plx_gpu_rpc(OP_RESET_EVENT, &eh, sizeof(eh), NULL, 0, NULL);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateQueryPool(
@@ -3185,7 +3295,15 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkResetQueryPool(
     uint32_t firstQuery,
     uint32_t queryCount
 ) {
-    (void)device; (void)queryPool; (void)firstQuery; (void)queryCount;
+    (void)device;
+    if (queryPool == VK_NULL_HANDLE || queryCount == 0) return;
+    PlxByteBuf bb = { 0 };
+    uint64_t qph = (uint64_t)(uintptr_t)queryPool;
+    plx_bb_append(&bb, &qph, sizeof(qph));
+    plx_bb_append(&bb, &firstQuery, sizeof(firstQuery));
+    plx_bb_append(&bb, &queryCount, sizeof(queryCount));
+    plx_gpu_rpc(OP_RESET_QUERY_POOL, bb.data, (uint32_t)bb.size, NULL, 0, NULL);
+    free(bb.data);
 }
 
 /* =========================================================================
@@ -3319,8 +3437,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkBeginCommandBuffer(
     if (!cb || !pBeginInfo) return VK_ERROR_OUT_OF_HOST_MEMORY;
     cb->stream.size = 0;
     cb->recording = true;
+    PlxByteBuf bb = { 0 };
     uint32_t flags = pBeginInfo->flags;
-    plx_cmd_emit(cb, CMD_BEGIN_COMMAND_BUFFER, &flags, sizeof(flags));
+    uint32_t hasInh = (pBeginInfo->pInheritanceInfo != NULL) ? 1u : 0u;
+    uint64_t rp = hasInh ? (uint64_t)(uintptr_t)pBeginInfo->pInheritanceInfo->renderPass : 0ULL;
+    uint32_t subpass = hasInh ? pBeginInfo->pInheritanceInfo->subpass : 0u;
+    uint64_t fb = hasInh ? (uint64_t)(uintptr_t)pBeginInfo->pInheritanceInfo->framebuffer : 0ULL;
+    plx_bb_append(&bb, &flags, sizeof(flags));
+    plx_bb_append(&bb, &hasInh, sizeof(hasInh));
+    plx_bb_append(&bb, &rp, sizeof(rp));
+    plx_bb_append(&bb, &subpass, sizeof(subpass));
+    plx_bb_append(&bb, &fb, sizeof(fb));
+    plx_cmd_emit(cb, CMD_BEGIN_COMMAND_BUFFER, bb.data, bb.size);
+    free(bb.data);
     return VK_SUCCESS;
 }
 
@@ -3387,6 +3516,24 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkQueueSubmit(
         for (uint32_t j = 0; j < si->signalSemaphoreCount; ++j) {
             uint64_t sh = (uint64_t)(uintptr_t)si->pSignalSemaphores[j];
             plx_bb_append(&bb, &sh, sizeof(uint64_t));
+        }
+
+        const VkTimelineSemaphoreSubmitInfo* ts = NULL;
+        for (const VkBaseInStructure* cur = (const VkBaseInStructure*)si->pNext; cur != NULL; cur = cur->pNext) {
+            if (cur->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) {
+                ts = (const VkTimelineSemaphoreSubmitInfo*)cur;
+                break;
+            }
+        }
+        uint32_t waitValCnt = (ts && ts->pWaitSemaphoreValues) ? ts->waitSemaphoreValueCount : 0u;
+        uint32_t sigValCnt = (ts && ts->pSignalSemaphoreValues) ? ts->signalSemaphoreValueCount : 0u;
+        plx_bb_append(&bb, &waitValCnt, sizeof(uint32_t));
+        if (waitValCnt > 0) {
+            plx_bb_append(&bb, ts->pWaitSemaphoreValues, waitValCnt * sizeof(uint64_t));
+        }
+        plx_bb_append(&bb, &sigValCnt, sizeof(uint32_t));
+        if (sigValCnt > 0) {
+            plx_bb_append(&bb, ts->pSignalSemaphoreValues, sigValCnt * sizeof(uint64_t));
         }
     }
 
@@ -3596,7 +3743,13 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetViewportWithCountEXT(
     uint32_t viewportCount,
     const VkViewport* pViewports
 ) {
-    plx_vkCmdSetViewport(commandBuffer, 0, viewportCount, pViewports);
+    PlxByteBuf bb = { 0 };
+    plx_bb_append(&bb, &viewportCount, sizeof(uint32_t));
+    if (viewportCount > 0 && pViewports) {
+        plx_bb_append(&bb, pViewports, viewportCount * sizeof(VkViewport));
+    }
+    plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_SET_VIEWPORT_WITH_COUNT, bb.data, bb.size);
+    free(bb.data);
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetScissor(
@@ -3618,7 +3771,13 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetScissorWithCountEXT(
     uint32_t scissorCount,
     const VkRect2D* pScissors
 ) {
-    plx_vkCmdSetScissor(commandBuffer, 0, scissorCount, pScissors);
+    PlxByteBuf bb = { 0 };
+    plx_bb_append(&bb, &scissorCount, sizeof(uint32_t));
+    if (scissorCount > 0 && pScissors) {
+        plx_bb_append(&bb, pScissors, scissorCount * sizeof(VkRect2D));
+    }
+    plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_SET_SCISSOR_WITH_COUNT, bb.data, bb.size);
+    free(bb.data);
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetLineWidth(VkCommandBuffer commandBuffer, float lineWidth) {
@@ -3703,6 +3862,10 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetDepthWriteEnableEXT(VkCommandBuffe
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetDepthCompareOpEXT(VkCommandBuffer commandBuffer, VkCompareOp depthCompareOp) {
     uint32_t op = (uint32_t)depthCompareOp;
     plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_SET_DEPTH_COMPARE_OP, &op, sizeof(op));
+}
+
+static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetDepthBoundsTestEnableEXT(VkCommandBuffer commandBuffer, VkBool32 depthBoundsTestEnable) {
+    plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_SET_DEPTH_BOUNDS_TEST_ENABLE, &depthBoundsTestEnable, sizeof(depthBoundsTestEnable));
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetStencilTestEnableEXT(VkCommandBuffer commandBuffer, VkBool32 stencilTestEnable) {
@@ -4081,7 +4244,12 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdSetEvent(
     VkEvent event,
     VkPipelineStageFlags stageMask
 ) {
-    (void)commandBuffer; (void)event; (void)stageMask;
+    PlxByteBuf bb = { 0 };
+    uint64_t eh = (uint64_t)(uintptr_t)event;
+    plx_bb_append(&bb, &eh, sizeof(eh));
+    plx_bb_append(&bb, &stageMask, sizeof(stageMask));
+    plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_SET_EVENT, bb.data, bb.size);
+    free(bb.data);
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdResetEvent(
@@ -4089,7 +4257,12 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdResetEvent(
     VkEvent event,
     VkPipelineStageFlags stageMask
 ) {
-    (void)commandBuffer; (void)event; (void)stageMask;
+    PlxByteBuf bb = { 0 };
+    uint64_t eh = (uint64_t)(uintptr_t)event;
+    plx_bb_append(&bb, &eh, sizeof(eh));
+    plx_bb_append(&bb, &stageMask, sizeof(stageMask));
+    plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_RESET_EVENT, bb.data, bb.size);
+    free(bb.data);
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdWaitEvents(
@@ -4105,11 +4278,44 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdWaitEvents(
     uint32_t imageMemoryBarrierCount,
     const VkImageMemoryBarrier* pImageMemoryBarriers
 ) {
-    (void)eventCount; (void)pEvents;
-    plx_vkCmdPipelineBarrier(commandBuffer, srcStageMask, dstStageMask, 0,
-                             memoryBarrierCount, pMemoryBarriers,
-                             bufferMemoryBarrierCount, pBufferMemoryBarriers,
-                             imageMemoryBarrierCount, pImageMemoryBarriers);
+    PlxByteBuf bb = { 0 };
+    plx_bb_append(&bb, &eventCount, sizeof(uint32_t));
+    for (uint32_t i = 0; i < eventCount; ++i) {
+        uint64_t eh = pEvents ? (uint64_t)(uintptr_t)pEvents[i] : 0ULL;
+        plx_bb_append(&bb, &eh, sizeof(uint64_t));
+    }
+    plx_bb_append(&bb, &srcStageMask, sizeof(uint32_t));
+    plx_bb_append(&bb, &dstStageMask, sizeof(uint32_t));
+    plx_bb_append(&bb, &memoryBarrierCount, sizeof(uint32_t));
+    plx_bb_append(&bb, &bufferMemoryBarrierCount, sizeof(uint32_t));
+    plx_bb_append(&bb, &imageMemoryBarrierCount, sizeof(uint32_t));
+    for (uint32_t i = 0; i < memoryBarrierCount; ++i) {
+        plx_bb_append(&bb, &pMemoryBarriers[i].srcAccessMask, sizeof(uint32_t));
+        plx_bb_append(&bb, &pMemoryBarriers[i].dstAccessMask, sizeof(uint32_t));
+    }
+    for (uint32_t i = 0; i < bufferMemoryBarrierCount; ++i) {
+        uint64_t bh = (uint64_t)(uintptr_t)pBufferMemoryBarriers[i].buffer;
+        plx_bb_append(&bb, &pBufferMemoryBarriers[i].srcAccessMask, sizeof(uint32_t));
+        plx_bb_append(&bb, &pBufferMemoryBarriers[i].dstAccessMask, sizeof(uint32_t));
+        plx_bb_append(&bb, &pBufferMemoryBarriers[i].srcQueueFamilyIndex, sizeof(uint32_t));
+        plx_bb_append(&bb, &pBufferMemoryBarriers[i].dstQueueFamilyIndex, sizeof(uint32_t));
+        plx_bb_append(&bb, &bh, sizeof(uint64_t));
+        plx_bb_append(&bb, &pBufferMemoryBarriers[i].offset, sizeof(uint64_t));
+        plx_bb_append(&bb, &pBufferMemoryBarriers[i].size, sizeof(uint64_t));
+    }
+    for (uint32_t i = 0; i < imageMemoryBarrierCount; ++i) {
+        uint64_t ih = (uint64_t)(uintptr_t)pImageMemoryBarriers[i].image;
+        plx_bb_append(&bb, &pImageMemoryBarriers[i].srcAccessMask, sizeof(uint32_t));
+        plx_bb_append(&bb, &pImageMemoryBarriers[i].dstAccessMask, sizeof(uint32_t));
+        plx_bb_append(&bb, &pImageMemoryBarriers[i].oldLayout, sizeof(uint32_t));
+        plx_bb_append(&bb, &pImageMemoryBarriers[i].newLayout, sizeof(uint32_t));
+        plx_bb_append(&bb, &pImageMemoryBarriers[i].srcQueueFamilyIndex, sizeof(uint32_t));
+        plx_bb_append(&bb, &pImageMemoryBarriers[i].dstQueueFamilyIndex, sizeof(uint32_t));
+        plx_bb_append(&bb, &ih, sizeof(uint64_t));
+        plx_bb_append(&bb, &pImageMemoryBarriers[i].subresourceRange, sizeof(VkImageSubresourceRange));
+    }
+    plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_WAIT_EVENTS, bb.data, bb.size);
+    free(bb.data);
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdBeginQuery(
@@ -4200,12 +4406,18 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdExecuteCommands(
     uint32_t commandBufferCount,
     const VkCommandBuffer* pCommandBuffers
 ) {
+    if (!pCommandBuffers || commandBufferCount == 0) return;
     PlxByteBuf bb = { 0 };
     plx_bb_append(&bb, &commandBufferCount, sizeof(uint32_t));
     for (uint32_t i = 0; i < commandBufferCount; ++i) {
         PocketLxCommandBuffer* sub = (PocketLxCommandBuffer*)pCommandBuffers[i];
         uint64_t id = sub ? sub->handle_id : 0ULL;
+        uint32_t sbytes = (sub && sub->stream.data) ? (uint32_t)sub->stream.size : 0u;
         plx_bb_append(&bb, &id, sizeof(uint64_t));
+        plx_bb_append(&bb, &sbytes, sizeof(uint32_t));
+        if (sbytes > 0) {
+            plx_bb_append(&bb, sub->stream.data, sbytes);
+        }
     }
     plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_EXECUTE_COMMANDS, bb.data, bb.size);
     free(bb.data);
@@ -4620,7 +4832,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateSwapchainKHR(
     sc->surface = surf;
     sc->width = resp.width ? resp.width : w;
     sc->height = resp.height ? resp.height : h;
-    sc->format = resp.image_format ? (VkFormat)resp.image_format : pCreateInfo->imageFormat;
+    sc->format = (rb >= sizeof(resp) && resp.image_format != 0)
+        ? (VkFormat)resp.image_format
+        : pCreateInfo->imageFormat;
     sc->image_count = icnt;
 
     const GpuSwapchainImageInfo* infos = (const GpuSwapchainImageInfo*)(img_resp + sizeof(uint32_t));
@@ -4799,16 +5013,26 @@ static void plx_present_x11_blit(PocketLxQueue* q, PocketLxSwapchain* sc, uint32
     if (plx_vkQueueSubmit((VkQueue)q, 1, &si, fn) != VK_SUCCESS) return;
     if (plx_vkWaitForFences((VkDevice)q->device, 1, &fn, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return;
 
-    /* Host swapchain image is R8G8B8A8; X11 ZPixmap expects B8G8R8X8 little-endian */
+    /* Host swapchain image may be R8G8B8A8 or B8G8R8A8; X11 ZPixmap expects B8G8R8X8 little-endian */
+    bool is_bgra = (sc->format == VK_FORMAT_B8G8R8A8_UNORM || sc->format == VK_FORMAT_B8G8R8A8_SRGB);
     const uint8_t* src = (const uint8_t*)sc->x11_stage_ptr;
     uint8_t* dst = sc->x11_bgra_tmp ? sc->x11_bgra_tmp : (uint8_t*)sc->x11_stage_ptr;
     size_t px_count = (size_t)w * h;
     if (sc->x11_bgra_tmp) {
-        for (size_t i = 0; i < px_count; ++i) {
-            dst[i * 4 + 0] = src[i * 4 + 2];
-            dst[i * 4 + 1] = src[i * 4 + 1];
-            dst[i * 4 + 2] = src[i * 4 + 0];
-            dst[i * 4 + 3] = 0xFF;
+        if (is_bgra) {
+            for (size_t i = 0; i < px_count; ++i) {
+                dst[i * 4 + 0] = src[i * 4 + 0];
+                dst[i * 4 + 1] = src[i * 4 + 1];
+                dst[i * 4 + 2] = src[i * 4 + 2];
+                dst[i * 4 + 3] = 0xFF;
+            }
+        } else {
+            for (size_t i = 0; i < px_count; ++i) {
+                dst[i * 4 + 0] = src[i * 4 + 2];
+                dst[i * 4 + 1] = src[i * 4 + 1];
+                dst[i * 4 + 2] = src[i * 4 + 0];
+                dst[i * 4 + 3] = 0xFF;
+            }
         }
     }
 
@@ -5097,12 +5321,15 @@ static const PlxProcEntry g_device_procs[] = {
     { "vkCmdBindPipeline", (PFN_vkVoidFunction)plx_vkCmdBindPipeline },
     { "vkCmdBindDescriptorSets", (PFN_vkVoidFunction)plx_vkCmdBindDescriptorSets },
     { "vkCmdBindVertexBuffers", (PFN_vkVoidFunction)plx_vkCmdBindVertexBuffers },
+    { "vkCmdBindVertexBuffers2", (PFN_vkVoidFunction)plx_vkCmdBindVertexBuffers2EXT },
     { "vkCmdBindVertexBuffers2EXT", (PFN_vkVoidFunction)plx_vkCmdBindVertexBuffers2EXT },
     { "vkCmdBindIndexBuffer", (PFN_vkVoidFunction)plx_vkCmdBindIndexBuffer },
     { "vkCmdPushConstants", (PFN_vkVoidFunction)plx_vkCmdPushConstants },
     { "vkCmdSetViewport", (PFN_vkVoidFunction)plx_vkCmdSetViewport },
+    { "vkCmdSetViewportWithCount", (PFN_vkVoidFunction)plx_vkCmdSetViewportWithCountEXT },
     { "vkCmdSetViewportWithCountEXT", (PFN_vkVoidFunction)plx_vkCmdSetViewportWithCountEXT },
     { "vkCmdSetScissor", (PFN_vkVoidFunction)plx_vkCmdSetScissor },
+    { "vkCmdSetScissorWithCount", (PFN_vkVoidFunction)plx_vkCmdSetScissorWithCountEXT },
     { "vkCmdSetScissorWithCountEXT", (PFN_vkVoidFunction)plx_vkCmdSetScissorWithCountEXT },
     { "vkCmdSetLineWidth", (PFN_vkVoidFunction)plx_vkCmdSetLineWidth },
     { "vkCmdSetDepthBias", (PFN_vkVoidFunction)plx_vkCmdSetDepthBias },
@@ -5111,13 +5338,23 @@ static const PlxProcEntry g_device_procs[] = {
     { "vkCmdSetStencilCompareMask", (PFN_vkVoidFunction)plx_vkCmdSetStencilCompareMask },
     { "vkCmdSetStencilWriteMask", (PFN_vkVoidFunction)plx_vkCmdSetStencilWriteMask },
     { "vkCmdSetStencilReference", (PFN_vkVoidFunction)plx_vkCmdSetStencilReference },
+    { "vkCmdSetCullMode", (PFN_vkVoidFunction)plx_vkCmdSetCullModeEXT },
     { "vkCmdSetCullModeEXT", (PFN_vkVoidFunction)plx_vkCmdSetCullModeEXT },
+    { "vkCmdSetFrontFace", (PFN_vkVoidFunction)plx_vkCmdSetFrontFaceEXT },
     { "vkCmdSetFrontFaceEXT", (PFN_vkVoidFunction)plx_vkCmdSetFrontFaceEXT },
+    { "vkCmdSetPrimitiveTopology", (PFN_vkVoidFunction)plx_vkCmdSetPrimitiveTopologyEXT },
     { "vkCmdSetPrimitiveTopologyEXT", (PFN_vkVoidFunction)plx_vkCmdSetPrimitiveTopologyEXT },
+    { "vkCmdSetDepthTestEnable", (PFN_vkVoidFunction)plx_vkCmdSetDepthTestEnableEXT },
     { "vkCmdSetDepthTestEnableEXT", (PFN_vkVoidFunction)plx_vkCmdSetDepthTestEnableEXT },
+    { "vkCmdSetDepthWriteEnable", (PFN_vkVoidFunction)plx_vkCmdSetDepthWriteEnableEXT },
     { "vkCmdSetDepthWriteEnableEXT", (PFN_vkVoidFunction)plx_vkCmdSetDepthWriteEnableEXT },
+    { "vkCmdSetDepthCompareOp", (PFN_vkVoidFunction)plx_vkCmdSetDepthCompareOpEXT },
     { "vkCmdSetDepthCompareOpEXT", (PFN_vkVoidFunction)plx_vkCmdSetDepthCompareOpEXT },
+    { "vkCmdSetDepthBoundsTestEnable", (PFN_vkVoidFunction)plx_vkCmdSetDepthBoundsTestEnableEXT },
+    { "vkCmdSetDepthBoundsTestEnableEXT", (PFN_vkVoidFunction)plx_vkCmdSetDepthBoundsTestEnableEXT },
+    { "vkCmdSetStencilTestEnable", (PFN_vkVoidFunction)plx_vkCmdSetStencilTestEnableEXT },
     { "vkCmdSetStencilTestEnableEXT", (PFN_vkVoidFunction)plx_vkCmdSetStencilTestEnableEXT },
+    { "vkCmdSetStencilOp", (PFN_vkVoidFunction)plx_vkCmdSetStencilOpEXT },
     { "vkCmdSetStencilOpEXT", (PFN_vkVoidFunction)plx_vkCmdSetStencilOpEXT },
     { "vkCmdDraw", (PFN_vkVoidFunction)plx_vkCmdDraw },
     { "vkCmdDrawIndexed", (PFN_vkVoidFunction)plx_vkCmdDrawIndexed },

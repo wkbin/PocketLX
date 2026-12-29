@@ -32,6 +32,7 @@ class RootfsManager(private val context: Context) {
 
         const val UBUNTU_VERSION = "24.04"
         const val UBUNTU_MIN_FREE_BYTES = 3_500_000_000L
+        const val UBUNTU_DOWNLOAD_MIN_FREE_BYTES = 4_100_000_000L
     }
 
     data class TransferProgress(
@@ -80,6 +81,10 @@ class RootfsManager(private val context: Context) {
 
     fun hasEnoughSpaceForUbuntu(requiredBytes: Long = UBUNTU_MIN_FREE_BYTES): Boolean {
         return getAvailableStorageBytes() >= requiredBytes
+    }
+
+    fun hasEnoughSpaceForUbuntuDownload(): Boolean {
+        return hasEnoughSpaceForUbuntu(UBUNTU_DOWNLOAD_MIN_FREE_BYTES)
     }
 
     fun installAlpine(
@@ -148,17 +153,24 @@ class RootfsManager(private val context: Context) {
         isCancelled: () -> Boolean = { false },
         onProgress: (TransferProgress) -> Unit
     ) {
-        if (!hasEnoughSpaceForUbuntu()) {
-            val availMb = getAvailableStorageBytes() / (1024L * 1024L)
-            val reqMb = UBUNTU_MIN_FREE_BYTES / (1024L * 1024L)
-            throw IllegalStateException(
-                "Insufficient storage for Ubuntu 24.04: ${availMb} MB available, at least ${reqMb} MB required"
-            )
-        }
-
         val archiveUrl = MirrorConfig.buildArchiveUrl(mirror)
         if (archiveUrl.isBlank()) {
             throw IllegalArgumentException("Invalid mirror URL: ${mirror.baseUrl}")
+        }
+
+        val cacheDir = File(context.cacheDir, "ubuntu_downloads").apply { mkdirs() }
+        val archiveFile = File(cacheDir, MirrorConfig.UBUNTU_ARCHIVE_FILENAME)
+        val hasCachedCandidate = archiveFile.exists() && archiveFile.length() > 1_000_000L
+        val preflightRequiredBytes =
+            if (hasCachedCandidate) UBUNTU_MIN_FREE_BYTES else UBUNTU_DOWNLOAD_MIN_FREE_BYTES
+
+        if (!hasEnoughSpaceForUbuntu(preflightRequiredBytes)) {
+            cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+            val reqMb = preflightRequiredBytes / (1024L * 1024L)
+            throw IllegalStateException(
+                "Insufficient storage for Ubuntu 24.04: ${availMb} MB available, at least ${reqMb} MB required"
+            )
         }
 
         onProgress(TransferProgress("Fetching SHA-256 manifest...", 0))
@@ -170,9 +182,6 @@ class RootfsManager(private val context: Context) {
                 "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildSha256Url(mirror)}"
             )
         }
-
-        val cacheDir = File(context.cacheDir, "ubuntu_downloads").apply { mkdirs() }
-        val archiveFile = File(cacheDir, MirrorConfig.UBUNTU_ARCHIVE_FILENAME)
 
         val needDownload = if (archiveFile.exists() && archiveFile.length() > 1_000_000L) {
             if (!resolvedSha256.isNullOrBlank()) {
@@ -189,21 +198,36 @@ class RootfsManager(private val context: Context) {
             if (archiveFile.exists()) {
                 archiveFile.delete()
             }
-            downloadFileResumable(
-                urlStr = archiveUrl,
-                dest = archiveFile,
-                isCancelled = isCancelled
-            ) { downloaded, total, bps ->
-                val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
-                onProgress(
-                    TransferProgress(
-                        stage = "Downloading Ubuntu $UBUNTU_VERSION...",
-                        percent = pct,
-                        bytesProcessed = downloaded,
-                        totalBytes = total,
-                        bytesPerSecond = bps
-                    )
+            if (!hasEnoughSpaceForUbuntu(UBUNTU_DOWNLOAD_MIN_FREE_BYTES)) {
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+                val reqMb = UBUNTU_DOWNLOAD_MIN_FREE_BYTES / (1024L * 1024L)
+                throw IllegalStateException(
+                    "Insufficient storage for Ubuntu 24.04 download: ${availMb} MB available, at least ${reqMb} MB required"
                 )
+            }
+            try {
+                downloadFileResumable(
+                    urlStr = archiveUrl,
+                    dest = archiveFile,
+                    isCancelled = isCancelled
+                ) { downloaded, total, bps ->
+                    val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                    onProgress(
+                        TransferProgress(
+                            stage = "Downloading Ubuntu $UBUNTU_VERSION...",
+                            percent = pct,
+                            bytesProcessed = downloaded,
+                            totalBytes = total,
+                            bytesPerSecond = bps
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                if (t !is InterruptedIOException && !hasEnoughSpaceForUbuntu(UBUNTU_MIN_FREE_BYTES)) {
+                    cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                }
+                throw t
             }
         }
 
@@ -211,24 +235,23 @@ class RootfsManager(private val context: Context) {
             onProgress(TransferProgress("Verifying SHA-256 checksum...", 100))
             val actual = RootfsManifest.computeSha256(archiveFile)
             if (!actual.equals(resolvedSha256, ignoreCase = true)) {
-                archiveFile.delete()
-                File(archiveFile.parentFile, "${archiveFile.name}.meta").delete()
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
                 throw IllegalStateException(
                     "SHA-256 verification failed (expected=$resolvedSha256, actual=$actual)"
                 )
             }
         }
 
-        installUbuntuFromArchive(
+        installUbuntuFromArchiveInternal(
             archiveFile = archiveFile,
             expectedSha256 = resolvedSha256,
+            skipSha256Verify = !resolvedSha256.isNullOrBlank(),
             aptMirror = aptMirror,
             onProgress = onProgress
         )
 
         // Clean cached download after atomic install succeeds to reclaim flash space
-        archiveFile.delete()
-        File(archiveFile.parentFile, "${archiveFile.name}.meta").delete()
+        cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
     }
 
     fun importUbuntuFromUri(
@@ -238,9 +261,9 @@ class RootfsManager(private val context: Context) {
         isCancelled: () -> Boolean = { false },
         onProgress: (TransferProgress) -> Unit
     ) {
-        if (!hasEnoughSpaceForUbuntu()) {
+        if (!hasEnoughSpaceForUbuntu(UBUNTU_DOWNLOAD_MIN_FREE_BYTES)) {
             val availMb = getAvailableStorageBytes() / (1024L * 1024L)
-            val reqMb = UBUNTU_MIN_FREE_BYTES / (1024L * 1024L)
+            val reqMb = UBUNTU_DOWNLOAD_MIN_FREE_BYTES / (1024L * 1024L)
             throw IllegalStateException(
                 "Insufficient storage for Ubuntu 24.04 import: ${availMb} MB available, at least ${reqMb} MB required"
             )
@@ -314,10 +337,30 @@ class RootfsManager(private val context: Context) {
         aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
         onProgress: (TransferProgress) -> Unit
     ) {
+        installUbuntuFromArchiveInternal(
+            archiveFile = archiveFile,
+            expectedSha256 = expectedSha256,
+            skipSha256Verify = false,
+            aptMirror = aptMirror,
+            onProgress = onProgress
+        )
+    }
+
+    private fun installUbuntuFromArchiveInternal(
+        archiveFile: File,
+        expectedSha256: String?,
+        skipSha256Verify: Boolean,
+        aptMirror: AptMirrorPreset,
+        onProgress: (TransferProgress) -> Unit
+    ) {
         if (!archiveFile.exists() || !archiveFile.isFile) {
             throw IllegalArgumentException("Archive file does not exist: ${archiveFile.absolutePath}")
         }
-        if (!hasEnoughSpaceForUbuntu()) {
+        val cleanCachedOnFailure = isArchiveInCacheDir(archiveFile)
+        if (!hasEnoughSpaceForUbuntu(UBUNTU_MIN_FREE_BYTES)) {
+            if (cleanCachedOnFailure) {
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            }
             val availMb = getAvailableStorageBytes() / (1024L * 1024L)
             val reqMb = UBUNTU_MIN_FREE_BYTES / (1024L * 1024L)
             throw IllegalStateException(
@@ -325,11 +368,31 @@ class RootfsManager(private val context: Context) {
             )
         }
 
-        val verifiedSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
-            ?: run {
-                onProgress(TransferProgress("Computing archive SHA-256...", 0))
-                RootfsManifest.computeSha256(archiveFile)
+        val normalizedExpected = expectedSha256?.trim()?.lowercase()
+        val verifiedSha256 = if (!normalizedExpected.isNullOrEmpty()) {
+            if (normalizedExpected.length != 64) {
+                if (cleanCachedOnFailure) {
+                    cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                }
+                throw IllegalArgumentException("Invalid expected SHA-256 length: ${normalizedExpected.length}")
             }
+            if (!skipSha256Verify) {
+                onProgress(TransferProgress("Verifying SHA-256 checksum...", 0))
+                val actual = RootfsManifest.computeSha256(archiveFile)
+                if (!actual.equals(normalizedExpected, ignoreCase = true)) {
+                    if (cleanCachedOnFailure) {
+                        cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                    }
+                    throw IllegalStateException(
+                        "SHA-256 verification failed (expected=$normalizedExpected, actual=$actual)"
+                    )
+                }
+            }
+            normalizedExpected
+        } else {
+            onProgress(TransferProgress("Computing archive SHA-256...", 0))
+            RootfsManifest.computeSha256(archiveFile)
+        }
 
         val stagingDir = File(context.filesDir, "rootfs_ubuntu.tmp")
         if (stagingDir.exists()) {
@@ -394,7 +457,35 @@ class RootfsManager(private val context: Context) {
             Log.i(TAG, "Ubuntu $UBUNTU_VERSION installed atomically at ${ubuntuRootfsDir.absolutePath}")
         } catch (t: Throwable) {
             deleteRecursive(stagingDir)
+            if (cleanCachedOnFailure) {
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            }
             throw t
+        }
+    }
+
+    private fun isArchiveInCacheDir(file: File): Boolean {
+        return try {
+            val cacheCanonical = context.cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            file.canonicalPath.startsWith(cacheCanonical)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun cleanupCachedUbuntuDownload(archiveFile: File, removePartAndMeta: Boolean) {
+        try {
+            if (archiveFile.exists()) {
+                archiveFile.delete()
+            }
+            if (removePartAndMeta) {
+                val parent = archiveFile.parentFile
+                if (parent != null) {
+                    File(parent, "${archiveFile.name}.part").delete()
+                    File(parent, "${archiveFile.name}.meta").delete()
+                }
+            }
+        } catch (_: Throwable) {
         }
     }
 

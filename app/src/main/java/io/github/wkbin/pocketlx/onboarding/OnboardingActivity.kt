@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -15,6 +17,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -44,6 +47,7 @@ class OnboardingActivity : AppCompatActivity() {
 
         private const val TOTAL_STEPS = 5
         private const val KEY_CURRENT_STEP = "key_current_step"
+        private const val KEY_PENDING_IMPORT_URI = "key_pending_import_uri"
     }
 
     private lateinit var rootfsManager: RootfsManager
@@ -87,6 +91,7 @@ class OnboardingActivity : AppCompatActivity() {
     private lateinit var rbMirrorGithub: RadioButton
     private lateinit var rbMirrorCustom: RadioButton
     private lateinit var etCustomMirrorUrl: EditText
+    private lateinit var tvCustomMirrorError: TextView
     private lateinit var rgAptMirrors: RadioGroup
     private lateinit var rbAptTuna: RadioButton
     private lateinit var rbAptUstc: RadioButton
@@ -121,6 +126,7 @@ class OnboardingActivity : AppCompatActivity() {
     ) { uri ->
         if (uri != null) {
             pendingImportUri = uri
+            clearInstallError()
             showStep(3)
             startLocalImport(uri)
         }
@@ -134,6 +140,25 @@ class OnboardingActivity : AppCompatActivity() {
         bindViews()
         setupListeners()
 
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (currentStep > 1) {
+                    if (currentStep == 3 && installInProgress.get()) {
+                        cancelInstallFlag.set(true)
+                        btnCancelInstall.isEnabled = false
+                        tvInstallStage.text = "Cancelling…"
+                    }
+                    showStep(currentStep - 1)
+                } else {
+                    finish()
+                }
+            }
+        })
+
+        val savedUriString = savedInstanceState?.getString(KEY_PENDING_IMPORT_URI)
+        if (!savedUriString.isNullOrBlank()) {
+            pendingImportUri = Uri.parse(savedUriString)
+        }
         val initialStep = savedInstanceState?.getInt(KEY_CURRENT_STEP)
             ?: intent.getIntExtra(EXTRA_START_STEP, 1)
         showStep(initialStep.coerceIn(1, TOTAL_STEPS))
@@ -143,6 +168,7 @@ class OnboardingActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(KEY_CURRENT_STEP, currentStep)
+        outState.putString(KEY_PENDING_IMPORT_URI, pendingImportUri?.toString())
     }
 
     private fun bindViews() {
@@ -171,6 +197,18 @@ class OnboardingActivity : AppCompatActivity() {
         rbMirrorGithub = findViewById(R.id.rbMirrorGithub)
         rbMirrorCustom = findViewById(R.id.rbMirrorCustom)
         etCustomMirrorUrl = findViewById(R.id.etCustomMirrorUrl)
+        tvCustomMirrorError = TextView(this).apply {
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(this@OnboardingActivity, R.color.accent_red))
+            visibility = View.GONE
+            val dp = resources.displayMetrics.density
+            setPadding((4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), 0)
+        }
+        val customParent = etCustomMirrorUrl.parent as? LinearLayout
+        val customIdx = customParent?.indexOfChild(etCustomMirrorUrl) ?: -1
+        if (customParent != null && customIdx >= 0) {
+            customParent.addView(tvCustomMirrorError, customIdx + 1)
+        }
         rgAptMirrors = findViewById(R.id.rgAptMirrors)
         rbAptTuna = findViewById(R.id.rbAptTuna)
         rbAptUstc = findViewById(R.id.rbAptUstc)
@@ -222,7 +260,17 @@ class OnboardingActivity : AppCompatActivity() {
             }
             OnboardingPrefs.setSelectedImageMirrorId(this, id)
             etCustomMirrorUrl.visibility = if (checkedId == R.id.rbMirrorCustom) View.VISIBLE else View.GONE
+            clearCustomMirrorError()
+            clearInstallError()
         }
+        etCustomMirrorUrl.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                OnboardingPrefs.setCustomMirrorUrl(this@OnboardingActivity, s?.toString().orEmpty())
+                clearCustomMirrorError()
+            }
+        })
         rgAptMirrors.setOnCheckedChangeListener { _, checkedId ->
             val id = when (checkedId) {
                 R.id.rbAptTuna -> MirrorConfig.APT_TUNA.id
@@ -232,13 +280,15 @@ class OnboardingActivity : AppCompatActivity() {
                 else -> OnboardingPrefs.getSelectedAptMirrorId(this)
             }
             OnboardingPrefs.setSelectedAptMirrorId(this, id)
+            clearInstallError()
         }
         findViewById<Button>(R.id.btnCopyDownloadLink).setOnClickListener {
             persistCustomUrlIfNeeded()
+            if (!validateCustomMirrorSelection()) return@setOnClickListener
             val preset = currentSelectedImageMirror()
             val url = MirrorConfig.buildArchiveUrl(preset)
             if (url.isBlank()) {
-                Toast.makeText(this, "Enter a valid custom mirror URL first", Toast.LENGTH_SHORT).show()
+                showCustomMirrorError("Enter a valid custom mirror URL (http:// or https://)")
             } else {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("PocketLX Ubuntu Archive URL", url))
@@ -255,7 +305,9 @@ class OnboardingActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnStep2Next).setOnClickListener {
             persistCustomUrlIfNeeded()
+            if (!validateCustomMirrorSelection()) return@setOnClickListener
             pendingImportUri = null
+            clearInstallError()
             showStep(3)
         }
 
@@ -337,7 +389,10 @@ class OnboardingActivity : AppCompatActivity() {
         scrollOnboarding.post { scrollOnboarding.scrollTo(0, 0) }
 
         when (currentStep) {
-            2 -> if (!hasProbedMirrors) runMirrorProbe()
+            2 -> {
+                clearInstallError()
+                if (!hasProbedMirrors) runMirrorProbe()
+            }
             3 -> refreshStep3State()
             5 -> refreshStep5Summary()
         }
@@ -478,9 +533,45 @@ class OnboardingActivity : AppCompatActivity() {
 
     private fun persistCustomUrlIfNeeded() {
         val custom = etCustomMirrorUrl.text.toString().trim()
-        if (custom.isNotEmpty()) {
-            OnboardingPrefs.setCustomMirrorUrl(this, custom)
+        OnboardingPrefs.setCustomMirrorUrl(this, custom)
+    }
+
+    private fun showCustomMirrorError(message: String) {
+        etCustomMirrorUrl.error = message
+        tvCustomMirrorError.text = message
+        tvCustomMirrorError.visibility = View.VISIBLE
+        etCustomMirrorUrl.requestFocus()
+    }
+
+    private fun clearCustomMirrorError() {
+        etCustomMirrorUrl.error = null
+        tvCustomMirrorError.text = ""
+        tvCustomMirrorError.visibility = View.GONE
+    }
+
+    private fun validateCustomMirrorSelection(): Boolean {
+        if (rgImageMirrors.checkedRadioButtonId != R.id.rbMirrorCustom) {
+            clearCustomMirrorError()
+            return true
         }
+        val url = etCustomMirrorUrl.text.toString().trim()
+        return if (OnboardingPrefs.isValidMirrorUrl(url)) {
+            clearCustomMirrorError()
+            true
+        } else {
+            val msg = if (url.isEmpty()) {
+                "Enter a custom mirror URL (http:// or https://)"
+            } else {
+                "Invalid mirror URL. Use http:// or https:// with a valid host."
+            }
+            showCustomMirrorError(msg)
+            false
+        }
+    }
+
+    private fun clearInstallError() {
+        cardInstallError.visibility = View.GONE
+        tvInstallErrorDetail.text = ""
     }
 
     private fun currentSelectedImageMirror(): MirrorPreset {
@@ -544,7 +635,12 @@ class OnboardingActivity : AppCompatActivity() {
             "Source: Local archive (${uri.lastPathSegment ?: uri})\nAPT Mirror: ${apt.name}"
         } else {
             val mirror = currentSelectedImageMirror()
-            "Source: ${mirror.name}\nURL: ${MirrorConfig.buildArchiveUrl(mirror)}\nAPT Mirror: ${apt.name}"
+            val urlDisplay = if (mirror.id == "custom" && !OnboardingPrefs.isValidMirrorUrl(mirror.baseUrl)) {
+                "(invalid or empty custom URL)"
+            } else {
+                MirrorConfig.buildArchiveUrl(mirror)
+            }
+            "Source: ${mirror.name}\nURL: $urlDisplay\nAPT Mirror: ${apt.name}"
         }
         tvInstallSourceInfo.text = sourceText
 
@@ -559,6 +655,16 @@ class OnboardingActivity : AppCompatActivity() {
                 tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
                 btnStartInstall.text = getString(R.string.step3_reinstall)
             } else if (!alreadyInstalled) {
+                if (cardInstallError.visibility != View.VISIBLE) {
+                    tvInstallStage.text = getString(R.string.step3_stage_idle)
+                    progressInstall.setProgressCompat(0, false)
+                    tvInstallPercent.text = getString(R.string.step3_percent_default)
+                    tvInstallSpeed.text = getString(R.string.step3_speed_default)
+                    tvInstallEta.text = getString(R.string.step3_eta_default)
+                    tvInstallBytes.text = getString(R.string.step3_bytes_default)
+                    tvSha256Status.text = getString(R.string.step3_sha_pending)
+                    tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+                }
                 btnStartInstall.text = getString(R.string.step3_start_install)
             }
         }
@@ -568,8 +674,10 @@ class OnboardingActivity : AppCompatActivity() {
         if (installInProgress.get()) return
         val mirror = currentSelectedImageMirror()
         val aptMirror = currentSelectedAptMirror()
-        if (mirror.baseUrl.isBlank()) {
-            showInstallError("Mirror URL is empty. Switch mirror or enter a valid custom URL.")
+        if (mirror.baseUrl.isBlank() ||
+            (mirror.id == "custom" && !OnboardingPrefs.isValidMirrorUrl(mirror.baseUrl))
+        ) {
+            showInstallError("Mirror URL is empty or invalid. Switch mirror or enter a valid http(s):// URL.")
             return
         }
 
@@ -595,12 +703,17 @@ class OnboardingActivity : AppCompatActivity() {
             } catch (t: Throwable) {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        val msg = if (t is InterruptedIOException || cancelInstallFlag.get()) {
-                            "Download paused/cancelled by user. Tap Retry Download to resume from partial bytes."
+                        val wasCancelled = t is InterruptedIOException || cancelInstallFlag.get()
+                        if (wasCancelled && currentStep != 3) {
+                            resetInstallUiCancelledOffStep()
                         } else {
-                            t.message ?: t.javaClass.simpleName
+                            val msg = if (wasCancelled) {
+                                "Download paused/cancelled by user. Tap Retry Download to resume from partial bytes."
+                            } else {
+                                t.message ?: t.javaClass.simpleName
+                            }
+                            showInstallError(msg)
                         }
-                        showInstallError(msg)
                     }
                 }
             }
@@ -632,7 +745,12 @@ class OnboardingActivity : AppCompatActivity() {
             } catch (t: Throwable) {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        showInstallError(t.message ?: t.javaClass.simpleName)
+                        val wasCancelled = t is InterruptedIOException || cancelInstallFlag.get()
+                        if (wasCancelled && currentStep != 3) {
+                            resetInstallUiCancelledOffStep()
+                        } else {
+                            showInstallError(t.message ?: t.javaClass.simpleName)
+                        }
                     }
                 }
             }
@@ -717,6 +835,18 @@ class OnboardingActivity : AppCompatActivity() {
             "SHA-256: Recorded in .pocketlx_ready"
         }
         tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
+    }
+
+    private fun resetInstallUiCancelledOffStep() {
+        installInProgress.set(false)
+        btnStartInstall.isEnabled = true
+        btnCancelInstall.visibility = View.GONE
+        btnCancelInstall.isEnabled = true
+        btnSkipToAlpine.isEnabled = true
+        btnStep3Back.isEnabled = true
+        btnStep3Next.isEnabled = rootfsManager.isUbuntuInstalled()
+        clearInstallError()
+        tvInstallStage.text = getString(R.string.step3_stage_idle)
     }
 
     private fun showInstallError(message: String) {

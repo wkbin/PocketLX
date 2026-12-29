@@ -44,6 +44,8 @@ import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.OnboardingActivity
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
+import io.github.wkbin.pocketlx.rootfs.RootfsManifest
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -112,6 +114,8 @@ class MainActivity : AppCompatActivity() {
     private var autoDesktopSmoke: Boolean = false
     private var smokeLogged: Boolean = false
     private var externalTouchpadControllerActive: Boolean = false
+    private var preOnboardingUbuntuExtractedAt: Long = -1L
+    private var ubuntuSessionGeneration: Int = 0
 
     private val onboardingLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -444,6 +448,7 @@ class MainActivity : AppCompatActivity() {
         styleTabButton(btnTabTerminal, active = !isDesktop)
 
         if (!isDesktop) {
+            inputBridge.releaseAllPressedKeys()
             inputBridge.releasePointerCapture(surfaceDesktop)
         } else {
             updateDesktopBanner()
@@ -471,6 +476,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchOnboarding(startStep: Int = 0) {
+        preOnboardingUbuntuExtractedAt =
+            RootfsManifest.readFrom(rootfsManager.ubuntuRootfsDir)?.extractedAt ?: -1L
         val intent = Intent(this, OnboardingActivity::class.java).apply {
             if (startStep > 0) {
                 putExtra(OnboardingActivity.EXTRA_START_STEP, startStep)
@@ -479,12 +486,46 @@ class MainActivity : AppCompatActivity() {
         onboardingLauncher.launch(intent)
     }
 
+    private fun teardownDesktopSession() {
+        ubuntuSessionGeneration++
+        ubuntuSessionStarting = false
+        inputBridge.releaseAllPressedKeys()
+        ubuntuSession.stop()
+        clipboardSyncManager.stop()
+        externalDisplayManager.stop()
+        desktopController.destroy()
+        desktopSurfaceBound = false
+        lastGpuInfo = null
+        lastGpuError = null
+        lastGpuJson = ""
+    }
+
     private fun handleOnboardingResult(resultCode: Int, data: Intent?) {
         updateRootfsStatus()
+        val currentExtractedAt =
+            RootfsManifest.readFrom(rootfsManager.ubuntuRootfsDir)?.extractedAt ?: -1L
+        val rootfsWasSwapped =
+            currentExtractedAt != -1L && currentExtractedAt != preOnboardingUbuntuExtractedAt
+        val socketsMissing = desktopController.isSessionActive() && (
+            !File(
+                rootfsManager.ubuntuRootfsDir,
+                DesktopSurfaceController.DEFAULT_WAYLAND_SOCKET_REL
+            ).exists() ||
+                !File(
+                    rootfsManager.ubuntuRootfsDir,
+                    DesktopSurfaceController.DEFAULT_GPU_SOCKET_REL
+                ).exists()
+            )
+
         if (resultCode == RESULT_OK) {
             val mode = data?.getStringExtra(OnboardingActivity.EXTRA_LAUNCH_MODE)
                 ?: OnboardingActivity.MODE_UBUNTU
             if (mode == OnboardingActivity.MODE_ALPINE) {
+                if ((rootfsWasSwapped || socketsMissing) &&
+                    (desktopController.isSessionActive() || ubuntuSession.isRunning())
+                ) {
+                    teardownDesktopSession()
+                }
                 selectTab(Tab.TERMINAL)
                 if (!rootfsManager.isInstalled()) {
                     bootstrapAlpine(runSelfTestAfter = false, debugLoader = false)
@@ -492,16 +533,45 @@ class MainActivity : AppCompatActivity() {
                     startInteractiveShell(debugLoader = false)
                 }
             } else {
+                if (desktopController.isSessionActive() ||
+                    ubuntuSession.isRunning() ||
+                    rootfsWasSwapped ||
+                    socketsMissing
+                ) {
+                    teardownDesktopSession()
+                }
                 bannerDismissedByUser = false
                 selectTab(Tab.DESKTOP)
                 ensureDesktopSessionStarted()
             }
         } else {
+            if ((rootfsWasSwapped || socketsMissing) &&
+                (desktopController.isSessionActive() || ubuntuSession.isRunning())
+            ) {
+                teardownDesktopSession()
+                if (currentTab == Tab.DESKTOP) {
+                    ensureDesktopSessionStarted()
+                }
+            }
             updateDesktopBanner()
         }
     }
 
     private fun ensureDesktopSessionStarted() {
+        if (desktopController.isSessionActive()) {
+            val waylandOk = File(
+                rootfsManager.ubuntuRootfsDir,
+                DesktopSurfaceController.DEFAULT_WAYLAND_SOCKET_REL
+            ).exists()
+            val gpuOk = File(
+                rootfsManager.ubuntuRootfsDir,
+                DesktopSurfaceController.DEFAULT_GPU_SOCKET_REL
+            ).exists()
+            if (!waylandOk || !gpuOk) {
+                Log.w(TAG, "Desktop sockets missing in ubuntuRootfsDir; recreating desktop session")
+                teardownDesktopSession()
+            }
+        }
         val sessionReady = desktopController.startSessionForRootfs(rootfsManager.ubuntuRootfsDir)
         if (!sessionReady) {
             return
@@ -583,6 +653,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startUbuntuDesktop() {
         ubuntuSessionStarting = true
+        val sessionGen = ++ubuntuSessionGeneration
         val selectedAptId = OnboardingPrefs.getSelectedAptMirrorId(this)
         val aptMirror = MirrorConfig.DEFAULT_APT_MIRRORS.firstOrNull { it.id == selectedAptId }
             ?: MirrorConfig.DEFAULT_APT_MIRROR
@@ -595,6 +666,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             runOnUiThread {
+                if (sessionGen != ubuntuSessionGeneration) return@runOnUiThread
                 val ok = ubuntuSession.startUbuntuDesktopSession(
                     ubuntuRootfsPath = rootfsManager.ubuntuRootfsDir.absolutePath,
                     onOutput = { chunk ->
@@ -605,6 +677,7 @@ class MainActivity : AppCompatActivity() {
                     },
                     onExit = { code ->
                         runOnUiThread {
+                            if (sessionGen != ubuntuSessionGeneration) return@runOnUiThread
                             ubuntuSessionStarting = false
                             Log.w(TAG, "Ubuntu desktop session exited with code $code")
                             updateRootfsStatus()
@@ -1024,7 +1097,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            inputBridge.releaseAllPressedKeys()
+        }
         clipboardSyncManager.onHostWindowFocusChanged(hasFocus)
+    }
+
+    override fun onPause() {
+        inputBridge.releaseAllPressedKeys()
+        super.onPause()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1049,6 +1130,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        inputBridge.releaseAllPressedKeys()
         alpineSession.stop()
         ubuntuSession.stop()
         clipboardSyncManager.stop()

@@ -113,6 +113,12 @@ class InputBridge private constructor(
 
     @Volatile
     var keyRoutingMode: KeyRoutingMode = KeyRoutingMode.IME_MODE
+        set(value) {
+            if (field != value) {
+                releaseAllPressedKeys()
+                field = value
+            }
+        }
 
     /**
      * Callback returning `true` when the active `InputConnection` has a composing region
@@ -133,7 +139,9 @@ class InputBridge private constructor(
     @Volatile
     var onConsumeStickyModifiers: (() -> Unit)? = null
 
+    private val keyStateLock = Any()
     private val interceptedDownKeys = mutableSetOf<Int>()
+    private val pressedEvdevKeys = linkedMapOf<Int, Int>()
     private var lastTouchpadAbsX: Float? = null
     private var lastTouchpadAbsY: Float? = null
 
@@ -168,12 +176,48 @@ class InputBridge private constructor(
      * Detaches listeners and releases pointer capture if held by [surfaceView].
      */
     fun detachFromSurfaceView(surfaceView: SurfaceView) {
+        releaseAllPressedKeys()
         if (surfaceView.hasPointerCapture()) {
             surfaceView.releasePointerCapture()
         }
         surfaceView.setOnCapturedPointerListener(null)
         surfaceView.setOnGenericMotionListener(null)
         surfaceView.setOnHoverListener(null)
+    }
+
+    /**
+     * Releases every currently held Linux evdev key (`pressed = false`) tracked across both
+     * [KeyRoutingMode.IME_MODE] and [KeyRoutingMode.RAW_DIRECT_MODE]. Should be called on
+     * focus loss, activity pause, tab switch, or routing mode switches so keys never stick.
+     */
+    fun releaseAllPressedKeys() {
+        val keysToRelease: List<Int>
+        synchronized(keyStateLock) {
+            interceptedDownKeys.clear()
+            if (pressedEvdevKeys.isEmpty()) return
+            val nonMod = ArrayList<Int>(pressedEvdevKeys.size)
+            val mods = ArrayList<Int>(4)
+            for (linuxCode in pressedEvdevKeys.keys) {
+                if (linuxModifierBit(linuxCode) != 0 || isLinuxLockKey(linuxCode)) {
+                    mods.add(linuxCode)
+                } else {
+                    nonMod.add(linuxCode)
+                }
+            }
+            keysToRelease = nonMod + mods
+            pressedEvdevKeys.clear()
+        }
+
+        val remaining = keysToRelease.toMutableSet()
+        val sticky = stickyModifierMask
+        for (linuxCode in keysToRelease) {
+            remaining.remove(linuxCode)
+            var modMask = sticky
+            for (other in remaining) {
+                modMask = modMask or linuxModifierBit(other)
+            }
+            sink.injectKey(linuxCode, false, modMask)
+        }
     }
 
     /**
@@ -377,7 +421,7 @@ class InputBridge private constructor(
 
         if (keyRoutingMode == KeyRoutingMode.RAW_DIRECT_MODE) {
             if (linuxCode == KeycodeMap.KEY_RESERVED) return false
-            sink.injectKey(linuxCode, pressed, effectiveModifiers)
+            injectTrackedKey(linuxCode, pressed, effectiveModifiers)
             if (!pressed && !KeycodeMap.isModifierKey(keyCode)) {
                 consumeStickyIfNeeded()
             }
@@ -386,9 +430,14 @@ class InputBridge private constructor(
 
         // IME_MODE:
         // If matching DOWN was intercepted, intercept UP as well so Wayland never gets stuck keys.
-        if (!pressed && interceptedDownKeys.remove(keyCode)) {
+        val wasInterceptedDown = if (!pressed) {
+            synchronized(keyStateLock) { interceptedDownKeys.remove(keyCode) }
+        } else {
+            false
+        }
+        if (wasInterceptedDown) {
             if (linuxCode != KeycodeMap.KEY_RESERVED) {
-                sink.injectKey(linuxCode, false, effectiveModifiers)
+                injectTrackedKey(linuxCode, false, effectiveModifiers)
                 if (!KeycodeMap.isModifierKey(keyCode)) {
                     consumeStickyIfNeeded()
                 }
@@ -402,7 +451,7 @@ class InputBridge private constructor(
             val hasComboMod = (effectiveModifiers and
                 (KeycodeMap.MOD_CTRL or KeycodeMap.MOD_ALT or KeycodeMap.MOD_META)) != 0
             if (linuxCode != KeycodeMap.KEY_RESERVED) {
-                sink.injectKey(linuxCode, pressed, effectiveModifiers)
+                injectTrackedKey(linuxCode, pressed, effectiveModifiers)
             }
             return hasComboMod
         }
@@ -419,16 +468,20 @@ class InputBridge private constructor(
 
         if (hasShortcutModifier || isCtrlAltMetaKey) {
             if (linuxCode == KeycodeMap.KEY_RESERVED) return false
-            if (pressed) interceptedDownKeys.add(keyCode)
-            sink.injectKey(linuxCode, pressed, effectiveModifiers)
+            if (pressed) {
+                synchronized(keyStateLock) { interceptedDownKeys.add(keyCode) }
+            }
+            injectTrackedKey(linuxCode, pressed, effectiveModifiers)
             return true
         }
 
         // Non-printable control / navigation / function keys always go as raw evdev.
         if (KeycodeMap.isModifierOrNavigationKey(keyCode)) {
             if (linuxCode == KeycodeMap.KEY_RESERVED) return false
-            if (pressed) interceptedDownKeys.add(keyCode)
-            sink.injectKey(linuxCode, pressed, effectiveModifiers)
+            if (pressed) {
+                synchronized(keyStateLock) { interceptedDownKeys.add(keyCode) }
+            }
+            injectTrackedKey(linuxCode, pressed, effectiveModifiers)
             return true
         }
 
@@ -441,14 +494,41 @@ class InputBridge private constructor(
                 return false
             }
             if (linuxCode == KeycodeMap.KEY_RESERVED) return false
-            if (pressed) interceptedDownKeys.add(keyCode)
-            sink.injectKey(linuxCode, pressed, effectiveModifiers)
+            if (pressed) {
+                synchronized(keyStateLock) { interceptedDownKeys.add(keyCode) }
+            }
+            injectTrackedKey(linuxCode, pressed, effectiveModifiers)
             return true
         }
 
         // Printable keys in IME_MODE pass through to LxImeInputView / InputConnection.
         return false
     }
+
+    private fun injectTrackedKey(linuxCode: Int, pressed: Boolean, modifiers: Int) {
+        synchronized(keyStateLock) {
+            if (pressed) {
+                pressedEvdevKeys[linuxCode] = modifiers
+            } else {
+                pressedEvdevKeys.remove(linuxCode)
+            }
+        }
+        sink.injectKey(linuxCode, pressed, modifiers)
+    }
+
+    private fun linuxModifierBit(linuxCode: Int): Int = when (linuxCode) {
+        KeycodeMap.KEY_LEFTSHIFT, KeycodeMap.KEY_RIGHTSHIFT -> KeycodeMap.MOD_SHIFT
+        KeycodeMap.KEY_LEFTCTRL, KeycodeMap.KEY_RIGHTCTRL -> KeycodeMap.MOD_CTRL
+        KeycodeMap.KEY_LEFTALT, KeycodeMap.KEY_RIGHTALT -> KeycodeMap.MOD_ALT
+        KeycodeMap.KEY_LEFTMETA, KeycodeMap.KEY_RIGHTMETA -> KeycodeMap.MOD_META
+        KeycodeMap.KEY_CAPSLOCK -> KeycodeMap.MOD_CAPS
+        else -> 0
+    }
+
+    private fun isLinuxLockKey(linuxCode: Int): Boolean =
+        linuxCode == KeycodeMap.KEY_CAPSLOCK ||
+            linuxCode == KeycodeMap.KEY_NUMLOCK ||
+            linuxCode == KeycodeMap.KEY_SCROLLLOCK
 
     private fun consumeStickyIfNeeded() {
         if (stickyModifierMask != 0) {

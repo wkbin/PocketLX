@@ -120,6 +120,31 @@ jstring stdToJstr(JNIEnv* env, const std::string& utf8) {
     return env->NewString(u16.data(), static_cast<jsize>(u16.size()));
 }
 
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out += static_cast<char>(c);
+                }
+        }
+    }
+    return out;
+}
+
 struct PocketLxDisplayEngine {
     pocketlx::GpuPresenter presenter;
     std::unique_ptr<pocketlx::WaylandCompositor> compositor;
@@ -127,7 +152,7 @@ struct PocketLxDisplayEngine {
 
     bool gpuReady = false;
     bool serversReady = false;
-    std::string error;
+    std::string initError;
 
     std::mutex cbMutex;
     jobject clipboardListener = nullptr;
@@ -164,16 +189,16 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeCreate(
     auto engine = std::make_unique<PocketLxDisplayEngine>();
     engine->gpuReady = engine->presenter.initialize();
     if (!engine->gpuReady) {
-        engine->error = "Hardware GPU initialization failed (zero CPU fallback)";
-        LOGE("%s: %s", engine->error.c_str(), engine->presenter.getGpuInfoJson().c_str());
+        engine->initError = "Hardware GPU initialization failed (zero CPU fallback)";
+        LOGE("%s: %s", engine->initError.c_str(), engine->presenter.getGpuInfoJson().c_str());
         return static_cast<jlong>(reinterpret_cast<intptr_t>(engine.release()));
     }
 
     if (!waylandPath.empty()) {
         engine->compositor = std::make_unique<pocketlx::WaylandCompositor>(waylandPath, engine->presenter);
         if (!engine->compositor->start()) {
-            engine->error = "WaylandCompositor failed to listen on " + waylandPath;
-            LOGE("%s", engine->error.c_str());
+            engine->initError = "WaylandCompositor failed to listen on " + waylandPath;
+            LOGE("%s", engine->initError.c_str());
             return static_cast<jlong>(reinterpret_cast<intptr_t>(engine.release()));
         }
     }
@@ -182,8 +207,8 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeCreate(
         engine->gpuServer = std::make_unique<pocketlx::PocketLxGpuServer>(
             gpuPath, engine->presenter, *engine->compositor);
         if (!engine->gpuServer->start()) {
-            engine->error = "PocketLxGpuServer failed to listen on " + gpuPath;
-            LOGE("%s", engine->error.c_str());
+            engine->initError = "PocketLxGpuServer failed to listen on " + gpuPath;
+            LOGE("%s", engine->initError.c_str());
             return static_cast<jlong>(reinterpret_cast<intptr_t>(engine.release()));
         }
     }
@@ -272,6 +297,15 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeGetGpuInfoJson
         return env->NewStringUTF("{\"backend\":\"none\",\"vendor\":\"\",\"device\":\"\",\"driver\":\"\",\"active\":false,\"error\":\"invalid display handle\"}");
     }
     std::string json = eng->presenter.getGpuInfoJson();
+    if (!eng->initError.empty()) {
+        const size_t pos = json.rfind(",\"active\":");
+        if (pos != std::string::npos) {
+            json = json.substr(0, pos) + ",\"active\":false,\"error\":\"" + jsonEscape(eng->initError) + "\"}";
+        } else {
+            json = "{\"backend\":\"none\",\"vendor\":\"\",\"device\":\"\",\"driver\":\"\",\"active\":false,\"error\":\"" +
+                   jsonEscape(eng->initError) + "\"}";
+        }
+    }
     return env->NewStringUTF(json.c_str());
 }
 

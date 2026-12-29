@@ -703,18 +703,21 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
     fun clearStickyModifiers() {
         val ctrl = displayController
-        val maskBefore = currentStickyMask()
+        var runningMask = currentStickyMask()
         if (stickyCtrl) {
             stickyCtrl = false
-            ctrl?.injectKey(KeycodeMap.KEY_LEFTCTRL, false, maskBefore and KeycodeMap.MOD_CTRL.inv())
+            runningMask = runningMask and KeycodeMap.MOD_CTRL.inv()
+            ctrl?.injectKey(KeycodeMap.KEY_LEFTCTRL, false, runningMask)
         }
         if (stickyAlt) {
             stickyAlt = false
-            ctrl?.injectKey(KeycodeMap.KEY_LEFTALT, false, maskBefore and KeycodeMap.MOD_ALT.inv())
+            runningMask = runningMask and KeycodeMap.MOD_ALT.inv()
+            ctrl?.injectKey(KeycodeMap.KEY_LEFTALT, false, runningMask)
         }
         if (stickySuper) {
             stickySuper = false
-            ctrl?.injectKey(KeycodeMap.KEY_LEFTMETA, false, maskBefore and KeycodeMap.MOD_META.inv())
+            runningMask = runningMask and KeycodeMap.MOD_META.inv()
+            ctrl?.injectKey(KeycodeMap.KEY_LEFTMETA, false, runningMask)
         }
         syncStickyMaskToBridge()
         updateModifierButtonsUi()

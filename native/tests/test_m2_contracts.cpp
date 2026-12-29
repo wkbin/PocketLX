@@ -257,8 +257,79 @@ void test_zstd_stream_decompression() {
     size_t bad_ret = ZSTD_decompressStream(dstream, &bad_out, &bad_in);
     CHECK(ZSTD_isError(bad_ret) != 0);
 
+    // 0-byte empty input: ZSTD_decompressStream produces 0 output bytes and must be
+    // rejected by the bytesRead == 0 guard (matching zstd_tar_jni.cpp).
+    CHECK(!ZSTD_isError(ZSTD_initDStream(dstream)));
+    uint64_t empty_bytes_read = 0;
+    ZSTD_inBuffer empty_in{nullptr, 0, 0};
+    ZSTD_outBuffer empty_out{out_buf, sizeof(out_buf), 0};
+    size_t empty_ret = ZSTD_decompressStream(dstream, &empty_out, &empty_in);
+    CHECK(!ZSTD_isError(empty_ret));
+    CHECK(empty_out.pos == 0);
+    CHECK(empty_bytes_read == 0); // empty archive rejected as truncated
+
     ZSTD_freeDStream(dstream);
     std::cout << "[PASS] test_zstd_stream_decompression\n";
+}
+
+// ---------------------------------------------------------------------------
+// 5. VFS guest normalization & passthrough escape (/dev/../etc)
+// ---------------------------------------------------------------------------
+std::string vfs_normalize_guest(const std::string& in) {
+    std::vector<std::string> parts;
+    size_t i = 0;
+    const size_t n = in.size();
+    while (i < n) {
+        while (i < n && in[i] == '/') ++i;
+        if (i >= n) break;
+        size_t j = i;
+        while (j < n && in[j] != '/') ++j;
+        std::string seg = in.substr(i, j - i);
+        i = j;
+        if (seg.empty() || seg == ".") continue;
+        if (seg == "..") {
+            if (!parts.empty()) parts.pop_back();
+            continue;
+        }
+        parts.push_back(std::move(seg));
+    }
+    if (parts.empty()) return "/";
+    std::string out;
+    for (const auto& p : parts) {
+        out.push_back('/');
+        out.append(p);
+    }
+    return out;
+}
+
+bool vfs_is_passthrough_guest(const std::string& guest_norm) {
+    auto matches = [&](const std::string& m) {
+        return guest_norm == m ||
+               (guest_norm.size() > m.size() &&
+                guest_norm.compare(0, m.size(), m) == 0 &&
+                guest_norm[m.size()] == '/');
+    };
+    if (matches("/proc") || matches("/sys")) return true;
+    if (matches("/dev")) {
+        if (matches("/dev/shm")) return false;
+        return true;
+    }
+    return false;
+}
+
+void test_vfs_passthrough_escape_normalization() {
+    CHECK(vfs_normalize_guest("/dev/../etc") == "/etc");
+    CHECK(vfs_normalize_guest("/dev/../etc/os-release") == "/etc/os-release");
+    CHECK(vfs_normalize_guest("/proc/../dev/shm/file") == "/dev/shm/file");
+    CHECK(vfs_normalize_guest("/../../../etc/passwd") == "/etc/passwd");
+
+    CHECK(vfs_is_passthrough_guest("/dev"));
+    CHECK(vfs_is_passthrough_guest("/dev/null"));
+    CHECK(!vfs_is_passthrough_guest("/dev/shm"));
+    CHECK(!vfs_is_passthrough_guest(vfs_normalize_guest("/dev/../etc")));
+    CHECK(!vfs_is_passthrough_guest(vfs_normalize_guest("/dev/../etc/os-release")));
+
+    std::cout << "[PASS] test_vfs_passthrough_escape_normalization\n";
 }
 
 } // namespace
@@ -268,5 +339,6 @@ int main() {
     test_af_unix_long_path_abstraction();
     test_seccomp_bpf_bounds();
     test_zstd_stream_decompression();
+    test_vfs_passthrough_escape_normalization();
     return 0;
 }

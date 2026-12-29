@@ -64,4 +64,32 @@ class ClipboardLoopGuardTest {
         cm.removePrimaryClipChangedListener(countListener)
         manager.stop()
     }
+
+    @Test
+    fun rapidHostUpdateFollowedByDelayedGuestEchoDoesNotOverwriteNewHostClipboard() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val sink = FakeClipboardSink()
+        val manager = ClipboardSyncManager(ctx, sink) { it.run() }
+
+        manager.start()
+        manager.onHostWindowFocusChanged(true)
+
+        // Rapid host clipboard sequence A -> B
+        cm.setPrimaryClip(ClipData.newPlainText("host", "HostValue_A"))
+        cm.setPrimaryClip(ClipData.newPlainText("host", "HostValue_B"))
+        assertEquals(listOf("HostValue_A", "HostValue_B"), sink.pushedToGuest)
+
+        var clipWrites = 0
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { clipWrites++ }
+        cm.addPrimaryClipChangedListener(listener)
+
+        // Delayed guest echo of older HostValue_A must be dropped and never overwrite HostValue_B
+        sink.registeredListener?.onGuestClipboardChanged("HostValue_A")
+        assertEquals(0, clipWrites)
+        assertEquals("HostValue_B", cm.primaryClip?.getItemAt(0)?.text?.toString())
+
+        cm.removePrimaryClipChangedListener(listener)
+        manager.stop()
+    }
 }

@@ -26,9 +26,9 @@ namespace pocketlx {
 
 namespace {
 
-constexpr size_t kMaxPayloadBytes = 4u * 1024u * 1024u;
+constexpr size_t kMaxPayloadBytes = 8u * 1024u * 1024u;
 constexpr size_t kMaxInBufBytes = kMaxPayloadBytes + sizeof(PlxClipHdr);
-constexpr size_t kMaxClientOutBytes = 8u * 1024u * 1024u;
+constexpr size_t kMaxClientOutBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxPendingBroadcasts = 2048u;
 
 enum class ClientKind {

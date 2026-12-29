@@ -52,4 +52,24 @@ class OnboardingPrefsTest {
         assertEquals(MirrorRegion.CUSTOM, resolvedCustom.region)
         assertEquals("https://mirror.example.org/pocketlx/", resolvedCustom.baseUrl)
     }
+
+    @Test
+    fun clearingCustomMirrorUrlDoesNotSilentlyFallbackToDefaultPreset() {
+        OnboardingPrefs.setSelectedImageMirrorId(ctx, "custom")
+        OnboardingPrefs.setCustomMirrorUrl(ctx, "https://mirror.example.org/pocketlx/")
+        assertEquals("https://mirror.example.org/pocketlx/", OnboardingPrefs.getCustomMirrorUrl(ctx))
+
+        // Clearing with empty/blank string removes stored custom URL and keeps custom preset empty
+        OnboardingPrefs.setCustomMirrorUrl(ctx, "   ")
+        assertEquals("", OnboardingPrefs.getCustomMirrorUrl(ctx))
+
+        val resolved = OnboardingPrefs.resolveImageMirrorPreset(ctx)
+        assertEquals("custom", resolved.id)
+        assertEquals(MirrorRegion.CUSTOM, resolved.region)
+        assertEquals("", resolved.baseUrl)
+
+        assertFalse(OnboardingPrefs.isValidMirrorUrl(""))
+        assertFalse(OnboardingPrefs.isValidMirrorUrl("ftp://invalid.example.com/a.tar.zst"))
+        assertTrue(OnboardingPrefs.isValidMirrorUrl("https://mirror.example.org/a.tar.zst"))
+    }
 }

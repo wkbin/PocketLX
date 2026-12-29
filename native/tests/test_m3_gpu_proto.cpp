@@ -37,6 +37,7 @@ static_assert(sizeof(GpuAcquireNextImageReq) == 40, "GpuAcquireNextImageReq must
 static_assert(sizeof(GpuAcquireNextImageResp) == 8, "GpuAcquireNextImageResp must be 8 bytes");
 static_assert(sizeof(GpuQueuePresentReq) == 24, "GpuQueuePresentReq must be 24 bytes");
 static_assert(sizeof(GpuQueuePresentResp) == 16, "GpuQueuePresentResp must be 16 bytes");
+static_assert(OP_RESET_QUERY_POOL == 99, "OP_RESET_QUERY_POOL must be 99");
 
 namespace {
 
@@ -101,6 +102,7 @@ void test_ring_offsets_and_constants() {
     CHECK(sizeof(PocketLxGpuHandshake) == 16u);
     CHECK(sizeof(GpuCmdHeader) == 16u);
     CHECK(sizeof(PocketLxRingCtrl) == 192u);
+    CHECK(OP_RESET_QUERY_POOL == 99);
 
     std::cout << "[PASS] test_ring_offsets_and_constants\n";
 }
