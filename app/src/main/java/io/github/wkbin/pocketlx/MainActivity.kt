@@ -151,9 +151,10 @@ class MainActivity : AppCompatActivity() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(dm)
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else Build.BOARD
         val info = """
             Display: ${dm.widthPixels} x ${dm.heightPixels} @ ${dm.densityDpi} dpi
-            SoC: ${Build.HARDWARE} (${Build.SOC_MODEL})
+            SoC: ${Build.HARDWARE} ($socModel)
             ABI: ${Build.SUPPORTED_ABIS.joinToString(", ")}
             Socket: /tmp/wayland-0 (M2 embedded compositor)
             Render path: AHardwareBuffer -> SurfaceView (zero-copy)

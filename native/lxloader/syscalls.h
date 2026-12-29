@@ -18,6 +18,7 @@ constexpr long NR_getcwd        = 17;
 constexpr long NR_dup           = 23;
 constexpr long NR_dup3          = 24;
 constexpr long NR_fcntl         = 25;
+constexpr long NR_inotify_add_watch = 27;
 constexpr long NR_mkdirat       = 34;
 constexpr long NR_unlinkat      = 35;
 constexpr long NR_symlinkat     = 36;
@@ -25,6 +26,7 @@ constexpr long NR_linkat        = 37;
 constexpr long NR_renameat      = 38;
 constexpr long NR_statfs        = 43;
 constexpr long NR_truncate      = 45;
+constexpr long NR_ftruncate     = 46;
 constexpr long NR_faccessat     = 48;
 constexpr long NR_chdir         = 49;
 constexpr long NR_chroot        = 51;
@@ -38,6 +40,7 @@ constexpr long NR_read          = 63;
 constexpr long NR_write         = 64;
 constexpr long NR_readlinkat    = 78;
 constexpr long NR_newfstatat    = 79;
+constexpr long NR_fstat         = 80;
 constexpr long NR_utimensat     = 88;
 constexpr long NR_capget        = 90;
 constexpr long NR_capset        = 91;
@@ -66,14 +69,20 @@ constexpr long NR_getuid        = 174;
 constexpr long NR_geteuid       = 175;
 constexpr long NR_getgid        = 176;
 constexpr long NR_getegid       = 177;
+constexpr long NR_shmget        = 194;
+constexpr long NR_shmctl        = 195;
+constexpr long NR_shmat         = 196;
+constexpr long NR_shmdt         = 197;
 constexpr long NR_bind          = 200;
 constexpr long NR_connect       = 203;
 constexpr long NR_getsockname   = 204;
 constexpr long NR_getpeername   = 205;
+constexpr long NR_getsockopt    = 209;
 constexpr long NR_munmap        = 215;
 constexpr long NR_execve        = 221;
 constexpr long NR_mmap          = 222;
 constexpr long NR_mprotect      = 226;
+constexpr long NR_fanotify_mark = 263;
 constexpr long NR_renameat2     = 276;
 constexpr long NR_seccomp       = 277;
 constexpr long NR_getrandom     = 278;
@@ -149,8 +158,123 @@ constexpr uint32_t LX_AUDIT_ARCH_AARCH64 = 0xC00000B7U;
 constexpr uint32_t LX_SECCOMP_RET_TRAP   = 0x00030000U;
 constexpr uint32_t LX_SECCOMP_RET_ALLOW  = 0x7FFF0000U;
 
-// socket
-constexpr uint16_t LX_AF_UNIX = 1;
+// socket & inotify & statx & SysV IPC constants
+constexpr uint16_t LX_AF_UNIX     = 1;
+constexpr int      LX_SOL_SOCKET  = 1;
+constexpr int      LX_SO_PEERCRED = 17;
+constexpr uint32_t LX_IN_DONT_FOLLOW = 0x02000000U;
+constexpr int      LX_F_OK        = 0;
+constexpr uint32_t LX_STATX_BASIC_STATS = 0x000007ffU;
+
+constexpr int      LX_IPC_PRIVATE = 0;
+constexpr int      LX_IPC_CREAT   = 01000;
+constexpr int      LX_IPC_EXCL    = 02000;
+constexpr int      LX_IPC_RMID    = 0;
+constexpr int      LX_IPC_SET     = 1;
+constexpr int      LX_IPC_STAT    = 2;
+constexpr int      LX_IPC_64      = 0x0100;
+
+constexpr int      LX_SHM_RDONLY  = 010000;
+constexpr int      LX_SHM_RND     = 020000;
+constexpr int      LX_SHM_REMAP   = 040000;
+constexpr int      LX_SHM_EXEC    = 0100000;
+
+struct lx_ucred {
+    uint32_t pid;
+    uint32_t uid;
+    uint32_t gid;
+};
+
+struct lx_stat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint32_t st_mode;
+    uint32_t st_nlink;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint64_t st_rdev;
+    uint64_t __pad1;
+    int64_t  st_size;
+    int32_t  st_blksize;
+    int32_t  __pad2;
+    int64_t  st_blocks;
+    int64_t  st_atime;
+    uint64_t st_atime_nsec;
+    int64_t  st_mtime;
+    uint64_t st_mtime_nsec;
+    int64_t  st_ctime;
+    uint64_t st_ctime_nsec;
+    uint32_t __unused4;
+    uint32_t __unused5;
+};
+
+struct lx_statx_timestamp {
+    int64_t  tv_sec;
+    uint32_t tv_nsec;
+    int32_t  __reserved;
+};
+
+struct lx_statx {
+    uint32_t stx_mask;
+    uint32_t stx_blksize;
+    uint64_t stx_attributes;
+    uint32_t stx_nlink;
+    uint32_t stx_uid;
+    uint32_t stx_gid;
+    uint16_t stx_mode;
+    uint16_t __spare0[1];
+    uint64_t stx_ino;
+    uint64_t stx_size;
+    uint64_t stx_blocks;
+    uint64_t stx_attributes_mask;
+    lx_statx_timestamp stx_atime;
+    lx_statx_timestamp stx_btime;
+    lx_statx_timestamp stx_ctime;
+    lx_statx_timestamp stx_mtime;
+    uint32_t stx_rdev_major;
+    uint32_t stx_rdev_minor;
+    uint32_t stx_dev_major;
+    uint32_t stx_dev_minor;
+    uint64_t stx_mnt_id;
+    uint32_t stx_dio_mem_align;
+    uint32_t stx_dio_offset_align;
+    uint64_t stx_subvol;
+    uint32_t stx_atomic_write_unit_min;
+    uint32_t stx_atomic_write_unit_max;
+    uint32_t stx_atomic_write_segments_max;
+    uint32_t __spare1[1];
+    uint64_t __spare3[9];
+};
+
+struct lx_ipc64_perm {
+    int32_t  key;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t cuid;
+    uint32_t cgid;
+    uint32_t mode;
+    uint16_t seq;
+    uint16_t __pad2;
+    uint64_t __unused1;
+    uint64_t __unused2;
+};
+
+struct lx_shmid64_ds {
+    lx_ipc64_perm shm_perm;
+    uint64_t shm_segsz;
+    int64_t  shm_atime;
+    int64_t  shm_dtime;
+    int64_t  shm_ctime;
+    int32_t  shm_cpid;
+    int32_t  shm_lpid;
+    uint64_t shm_nattch;
+    uint64_t __unused4;
+    uint64_t __unused5;
+};
+
+static_assert(sizeof(lx_stat) == 128, "lx_stat size mismatch");
+static_assert(sizeof(lx_statx) == 256, "lx_statx size mismatch");
+static_assert(sizeof(lx_shmid64_ds) == 112, "lx_shmid64_ds size mismatch");
 
 // openat2 struct
 struct lx_open_how {
@@ -281,6 +405,15 @@ static inline long lx_sys_munmap(void* addr, size_t len) {
 }
 static inline long lx_sys_getrandom(void* buf, size_t len, unsigned int flags) {
     return lx_raw_syscall6(NR_getrandom, (long)buf, (long)len, flags);
+}
+static inline long lx_sys_getpid() {
+    return lx_raw_syscall6(NR_getpid);
+}
+static inline long lx_sys_fstat(int fd, lx_stat* st) {
+    return lx_raw_syscall6(NR_fstat, fd, (long)st);
+}
+static inline long lx_sys_ftruncate(int fd, long length) {
+    return lx_raw_syscall6(NR_ftruncate, fd, length);
 }
 static inline long lx_sys_rt_sigaction(int sig, const lx_sigaction* act, lx_sigaction* oldact) {
     return lx_raw_syscall6(NR_rt_sigaction, sig, (long)act, (long)oldact, 8);

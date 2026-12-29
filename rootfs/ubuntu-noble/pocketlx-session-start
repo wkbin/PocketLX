@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# PocketLX Ubuntu 24.04 XFCE4 Session Launcher
+# Runs inside the lxloader guest environment with host WaylandCompositor on /tmp/wayland-0
+# and host PocketLxGpuServer on /tmp/.pocketlx_gpu.
+
+export HOME="${HOME:-/root}"
+export USER="${USER:-root}"
+export LOGNAME="${LOGNAME:-$USER}"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+
+# Locale & CJK defaults
+export LANG="${LANG:-zh_CN.UTF-8}"
+export LC_ALL="${LC_ALL:-$LANG}"
+
+# Wayland / X11 / GPU / Zink environment
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+export DISPLAY="${DISPLAY:-:0}"
+
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json}"
+export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
+export LIBGL_KOPPER_DRI2="${LIBGL_KOPPER_DRI2:-1}"
+
+export GDK_BACKEND="${GDK_BACKEND:-x11}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
+export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
+
+# Chinese IME (XIM -> pocketlx-ime-bridge)
+export XMODIFIERS="${XMODIFIERS:-@im=pocketlx}"
+export GTK_IM_MODULE="${GTK_IM_MODULE:-xim}"
+export QT_IM_MODULE="${QT_IM_MODULE:-xim}"
+
+export XDG_CURRENT_DESKTOP="XFCE"
+export XDG_SESSION_TYPE="x11"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" /tmp/.X11-unix /run/dbus
+chmod 1777 /tmp/.X11-unix || true
+chmod 0700 "$XDG_RUNTIME_DIR" || true
+
+# Clean stale X11 lock files from crashed sessions
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+
+CHILD_PIDS=()
+cleanup() {
+    local pid
+    for pid in "${CHILD_PIDS[@]:-}"; do
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
+    rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+}
+trap cleanup EXIT INT TERM
+
+# Wait briefly for host Wayland socket if launched concurrently with display init
+for _ in $(seq 1 50); do
+    if [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
+        break
+    fi
+    sleep 0.1
+done
+
+if [ ! -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
+    echo "pocketlx-session-start: ERROR Wayland socket ${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY} not found" >&2
+    exit 1
+fi
+
+# Start session D-Bus if not already running
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    DBUS_OUT="$(dbus-daemon --session --fork --print-address=1 --print-pid=1)"
+    DBUS_ADDR="$(echo "$DBUS_OUT" | sed -n '1p')"
+    DBUS_PID="$(echo "$DBUS_OUT" | sed -n '2p')"
+    export DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR"
+    if [ -n "$DBUS_PID" ]; then
+        CHILD_PIDS+=("$DBUS_PID")
+    fi
+fi
+
+# Start rootless Xwayland attached to PocketLX WaylandCompositor
+Xwayland "$DISPLAY" -ac -noreset -nolisten tcp >/tmp/pocketlx-xwayland.log 2>&1 &
+XWAYLAND_PID=$!
+CHILD_PIDS+=("$XWAYLAND_PID")
+
+for _ in $(seq 1 50); do
+    if [ -S /tmp/.X11-unix/X0 ]; then
+        break
+    fi
+    if ! kill -0 "$XWAYLAND_PID" 2>/dev/null; then
+        echo "pocketlx-session-start: ERROR Xwayland exited prematurely" >&2
+        cat /tmp/pocketlx-xwayland.log >&2 || true
+        exit 1
+    fi
+    sleep 0.1
+done
+
+# Start optional M4 guest bridges (IME & Clipboard) when installed
+if command -v pocketlx-ime-bridge >/dev/null 2>&1; then
+    pocketlx-ime-bridge >/tmp/pocketlx-ime-bridge.log 2>&1 &
+    CHILD_PIDS+=("$!")
+fi
+
+if command -v pocketlx-clip-bridge >/dev/null 2>&1; then
+    pocketlx-clip-bridge >/tmp/pocketlx-clip-bridge.log 2>&1 &
+    CHILD_PIDS+=("$!")
+fi
+
+# Launch XFCE4 desktop session
+exec startxfce4

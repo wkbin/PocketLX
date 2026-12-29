@@ -28,21 +28,38 @@ constexpr int64_t  LX_DT_RELAENT = 9;
 constexpr uint32_t LX_R_AARCH64_RELATIVE = 1027;
 
 // Linux auxiliary vector IDs
-constexpr uint64_t LX_AT_NULL   = 0;
-constexpr uint64_t LX_AT_PHDR   = 3;
-constexpr uint64_t LX_AT_PHENT  = 4;
-constexpr uint64_t LX_AT_PHNUM  = 5;
-constexpr uint64_t LX_AT_PAGESZ = 6;
-constexpr uint64_t LX_AT_BASE   = 7;
-constexpr uint64_t LX_AT_FLAGS  = 8;
-constexpr uint64_t LX_AT_ENTRY  = 9;
-constexpr uint64_t LX_AT_UID    = 11;
-constexpr uint64_t LX_AT_EUID   = 12;
-constexpr uint64_t LX_AT_GID    = 13;
-constexpr uint64_t LX_AT_EGID   = 14;
-constexpr uint64_t LX_AT_SECURE = 23;
-constexpr uint64_t LX_AT_RANDOM = 25;
-constexpr uint64_t LX_AT_EXECFN = 31;
+constexpr uint64_t LX_AT_NULL         = 0;
+constexpr uint64_t LX_AT_PHDR         = 3;
+constexpr uint64_t LX_AT_PHENT        = 4;
+constexpr uint64_t LX_AT_PHNUM        = 5;
+constexpr uint64_t LX_AT_PAGESZ       = 6;
+constexpr uint64_t LX_AT_BASE         = 7;
+constexpr uint64_t LX_AT_FLAGS        = 8;
+constexpr uint64_t LX_AT_ENTRY        = 9;
+constexpr uint64_t LX_AT_UID          = 11;
+constexpr uint64_t LX_AT_EUID         = 12;
+constexpr uint64_t LX_AT_GID          = 13;
+constexpr uint64_t LX_AT_EGID         = 14;
+constexpr uint64_t LX_AT_PLATFORM     = 15;
+constexpr uint64_t LX_AT_HWCAP        = 16;
+constexpr uint64_t LX_AT_CLKTCK       = 17;
+constexpr uint64_t LX_AT_SECURE       = 23;
+constexpr uint64_t LX_AT_RANDOM       = 25;
+constexpr uint64_t LX_AT_HWCAP2       = 26;
+constexpr uint64_t LX_AT_EXECFN       = 31;
+constexpr uint64_t LX_AT_SYSINFO_EHDR = 33;
+
+struct HostAuxInfo {
+    uint64_t pagesz = 4096;
+    uint64_t hwcap = 0;
+    uint64_t hwcap2 = 0;
+    uint64_t clktck = 100;
+    uint64_t sysinfo_ehdr = 0;
+    bool has_hwcap = false;
+    bool has_hwcap2 = false;
+    bool has_clktck = false;
+    bool has_sysinfo_ehdr = false;
+};
 
 static const char* find_env(char** envp, const char* key) {
     size_t klen = lx_strlen(key);
@@ -83,21 +100,35 @@ static long map_trampoline() {
     return 0;
 }
 
-static uint64_t read_host_pagesz(uint64_t* auxv) {
+static HostAuxInfo read_host_auxv(uint64_t* auxv) {
+    HostAuxInfo info{};
     while (auxv[0] != LX_AT_NULL) {
         if (auxv[0] == LX_AT_PAGESZ && auxv[1] >= 4096) {
-            return auxv[1];
+            info.pagesz = auxv[1];
+        } else if (auxv[0] == LX_AT_HWCAP) {
+            info.hwcap = auxv[1];
+            info.has_hwcap = true;
+        } else if (auxv[0] == LX_AT_HWCAP2) {
+            info.hwcap2 = auxv[1];
+            info.has_hwcap2 = true;
+        } else if (auxv[0] == LX_AT_CLKTCK) {
+            info.clktck = auxv[1];
+            info.has_clktck = true;
+        } else if (auxv[0] == LX_AT_SYSINFO_EHDR && auxv[1] != 0) {
+            info.sysinfo_ehdr = auxv[1];
+            info.has_sysinfo_ehdr = true;
         }
         auxv += 2;
     }
-    return 4096;
+    return info;
 }
 
 static uint64_t build_guest_stack(int guest_argc, char** guest_argv,
                                   char** clean_envp, int clean_envc,
                                   const LoadedImage& main_img,
                                   const LoadedImage* interp_img,
-                                  const char* execfn_guest) {
+                                  const char* execfn_guest,
+                                  const HostAuxInfo& host_aux) {
     constexpr size_t kStackSize = 8 * 1024 * 1024;
     long mem = lx_sys_mmap(nullptr, kStackSize, LX_PROT_READ | LX_PROT_WRITE,
                            LX_MAP_PRIVATE | LX_MAP_ANONYMOUS, -1, 0);
@@ -122,7 +153,8 @@ static uint64_t build_guest_stack(int guest_argc, char** guest_argv,
     }
     uint64_t random_addr = push_bytes(rand16, 16);
 
-    // 2. AT_EXECFN string
+    // 2. AT_PLATFORM & AT_EXECFN strings
+    uint64_t platform_addr = push_bytes("aarch64", 8);
     uint64_t execfn_addr = push_bytes(execfn_guest, lx_strlen(execfn_guest) + 1);
 
     // 3. Copy argv strings onto guest stack
@@ -144,25 +176,36 @@ static uint64_t build_guest_stack(int guest_argc, char** guest_argv,
     // Align down to 16 bytes before pushing pointer arrays + auxv
     sp &= ~0xFULL;
 
-    // 5. Auxv entries (14 pairs + AT_NULL)
+    // 5. Auxv entries (up to 31 entries + AT_NULL)
     struct AuxPair { uint64_t k, v; };
-    AuxPair aux[16];
+    AuxPair aux[32];
     size_t na = 0;
-    aux[na++] = {LX_AT_PHDR,   main_img.phdr};
-    aux[na++] = {LX_AT_PHENT,  main_img.phent};
-    aux[na++] = {LX_AT_PHNUM,  main_img.phnum};
-    aux[na++] = {LX_AT_PAGESZ, g_host_pagesz};
-    aux[na++] = {LX_AT_BASE,   interp_img ? interp_img->base : 0};
-    aux[na++] = {LX_AT_FLAGS,  0};
-    aux[na++] = {LX_AT_ENTRY,  main_img.entry};
-    aux[na++] = {LX_AT_UID,    0};
-    aux[na++] = {LX_AT_EUID,   0};
-    aux[na++] = {LX_AT_GID,    0};
-    aux[na++] = {LX_AT_EGID,   0};
-    aux[na++] = {LX_AT_SECURE, 0};
-    aux[na++] = {LX_AT_RANDOM, random_addr};
-    aux[na++] = {LX_AT_EXECFN, execfn_addr};
-    aux[na++] = {LX_AT_NULL,   0};
+    auto push_aux = [&](uint64_t k, uint64_t v) {
+        if (na < 31) {
+            aux[na++] = {k, v};
+        }
+    };
+
+    push_aux(LX_AT_PHDR,     main_img.phdr);
+    push_aux(LX_AT_PHENT,    main_img.phent);
+    push_aux(LX_AT_PHNUM,    main_img.phnum);
+    push_aux(LX_AT_PAGESZ,   g_host_pagesz);
+    push_aux(LX_AT_BASE,     interp_img ? interp_img->base : 0);
+    push_aux(LX_AT_FLAGS,    0);
+    push_aux(LX_AT_ENTRY,    main_img.entry);
+    push_aux(LX_AT_UID,      0);
+    push_aux(LX_AT_EUID,     0);
+    push_aux(LX_AT_GID,      0);
+    push_aux(LX_AT_EGID,     0);
+    push_aux(LX_AT_PLATFORM, platform_addr);
+    if (host_aux.has_hwcap)  push_aux(LX_AT_HWCAP, host_aux.hwcap);
+    push_aux(LX_AT_CLKTCK,   host_aux.has_clktck ? host_aux.clktck : 100);
+    push_aux(LX_AT_SECURE,   0);
+    push_aux(LX_AT_RANDOM,   random_addr);
+    if (host_aux.has_hwcap2) push_aux(LX_AT_HWCAP2, host_aux.hwcap2);
+    push_aux(LX_AT_EXECFN,   execfn_addr);
+    if (host_aux.has_sysinfo_ehdr) push_aux(LX_AT_SYSINFO_EHDR, host_aux.sysinfo_ehdr);
+    aux[na++] = {LX_AT_NULL, 0};
 
     // Total qwords: 1 (argc) + (guest_argc + 1) + (clean_envc + 1) + (na * 2)
     size_t total_qwords = 1 + static_cast<size_t>(guest_argc) + 1 +
@@ -238,7 +281,8 @@ extern "C" void __attribute__((noreturn)) lx_main(uint64_t* initial_sp) {
     char** env_end = envp;
     while (*env_end != nullptr) ++env_end;
     uint64_t* auxv = reinterpret_cast<uint64_t*>(env_end + 1);
-    g_host_pagesz = read_host_pagesz(auxv);
+    HostAuxInfo host_aux = read_host_auxv(auxv);
+    g_host_pagesz = host_aux.pagesz;
 
     // Check debug flag before mapping anything
     const char* dbg = find_env(envp, "__POCKETLX_DEBUG");
@@ -249,6 +293,10 @@ extern "C" void __attribute__((noreturn)) lx_main(uint64_t* initial_sp) {
     // 1. Map fixed-VA syscall trampoline page FIRST so every subsequent syscall is allowed.
     long tr = map_trampoline();
     if (tr < 0) lx_fatal("failed to map fixed-VA trampoline at 0x6e00000000", tr);
+
+    // 1b. Allocate 64-slot SIGSYS scratch arena (2 MB) before any VFS / SIGSYS work.
+    long ar = vfs_init_scratch_arena();
+    if (ar < 0) lx_fatal("failed to allocate SIGSYS scratch arena", ar);
 
     // 2. Parse configuration from env (re-exec path) or CLI (--rootfs <dir> <guest_elf> [args...]).
     const char* env_rootfs  = find_env(envp, "__POCKETLX_ROOTFS");
@@ -369,7 +417,7 @@ extern "C" void __attribute__((noreturn)) lx_main(uint64_t* initial_sp) {
 
     // 7. Build fresh aligned guest stack
     uint64_t guest_sp = build_guest_stack(guest_argc, guest_argv, clean_envp, clean_envc,
-                                          main_img, interp_ptr, g_guest_exec);
+                                          main_img, interp_ptr, g_guest_exec, host_aux);
     uint64_t entry_pc = interp_ptr ? interp_ptr->entry : main_img.entry;
 
     // 8. Install SIGSYS handler (always per-execve because execve resets signal handlers).

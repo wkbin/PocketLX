@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-build-test:
+    name: Android Build & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components (API 36, NDK 29, CMake 3.22.1)
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests, assembleDebug, and lintDebug
+        run: ./gradlew testDebugUnitTest assembleDebug lintDebug --no-daemon --stacktrace
+
+      - name: Upload Debug APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketlx-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: warn
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-and-lint-reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.*
+            app/build/test-results/
+          if-no-files-found: ignore
+
+  native-host-checks:
+    name: Native & Script Host Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts (syntax & LF line endings)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scripts=(rootfs/ubuntu-noble/*.sh rootfs/ubuntu-noble/pocketlx-session-start)
+          for f in "${scripts[@]}"; do
+            echo "Checking $f"
+            if grep -q $'\r' "$f"; then
+              echo "ERROR: CRLF detected in $f" >&2
+              exit 1
+            fi
+            bash -n "$f"
+          done
+
+      - name: Build and run host C++ unit tests (when present)
+        run: |
+          set -euo pipefail
+          if [ -f native/tests/CMakeLists.txt ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends cmake ninja-build clang g++
+            cmake -S native/tests -B build/native-tests -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            cmake --build build/native-tests --parallel
+            ctest --test-dir build/native-tests --output-on-failure
+          else
+            echo "native/tests/CMakeLists.txt not present yet (scheduled for M5); skipping C++ host tests."
+          fi

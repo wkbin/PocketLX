@@ -154,25 +154,57 @@ long load_elf64(const char* host_path, LoadedImage* out) {
         load_bias = 0;
     }
 
-    // Load each PT_LOAD segment into RW memory, zero BSS, then flip to final W^X protections.
+    struct SegInfo {
+        uint64_t start;
+        uint64_t end;
+        uint64_t vaddr;
+        uint64_t offset;
+        uint64_t filesz;
+        uint64_t memsz;
+        uint32_t pflags;
+    };
+
+    SegInfo segs[64];
+    size_t nsegs = 0;
+
     for (uint16_t i = 0; i < ehdr.e_phnum; ++i) {
         const auto& ph = phdrs[i];
         if (ph.p_type != PT_LOAD || ph.p_memsz == 0) continue;
+        SegInfo s{};
+        s.start  = align_down(load_bias + ph.p_vaddr, pagesz);
+        s.end    = align_up(load_bias + ph.p_vaddr + ph.p_memsz, pagesz);
+        s.vaddr  = ph.p_vaddr;
+        s.offset = ph.p_offset;
+        s.filesz = ph.p_filesz;
+        s.memsz  = ph.p_memsz;
+        s.pflags = ph.p_flags;
+        segs[nsegs++] = s;
+    }
 
-        uint64_t seg_start = align_down(load_bias + ph.p_vaddr, pagesz);
-        uint64_t seg_end   = align_up(load_bias + ph.p_vaddr + ph.p_memsz, pagesz);
-        uint64_t seg_len   = seg_end - seg_start;
+    // Sort PT_LOAD segments by p_vaddr ascending so BSS zeroing never clobbers a later segment.
+    for (size_t i = 1; i < nsegs; ++i) {
+        SegInfo key = segs[i];
+        size_t j = i;
+        while (j > 0 && segs[j - 1].vaddr > key.vaddr) {
+            segs[j] = segs[j - 1];
+            --j;
+        }
+        segs[j] = key;
+    }
 
-        long mr = lx_sys_mprotect(reinterpret_cast<void*>(seg_start), seg_len,
+    // Phase 1: Load all PT_LOAD segments into PROT_READ | PROT_WRITE first.
+    for (size_t i = 0; i < nsegs; ++i) {
+        const auto& seg = segs[i];
+        long mr = lx_sys_mprotect(reinterpret_cast<void*>(seg.start), seg.end - seg.start,
                                   LX_PROT_READ | LX_PROT_WRITE);
         if (mr < 0) {
             lx_sys_close(static_cast<int>(fd));
             return mr;
         }
 
-        if (ph.p_filesz > 0) {
-            r = read_exact(static_cast<int>(fd), ph.p_offset,
-                           reinterpret_cast<void*>(load_bias + ph.p_vaddr), ph.p_filesz);
+        if (seg.filesz > 0) {
+            r = read_exact(static_cast<int>(fd), seg.offset,
+                           reinterpret_cast<void*>(load_bias + seg.vaddr), seg.filesz);
             if (r < 0) {
                 lx_sys_close(static_cast<int>(fd));
                 return r;
@@ -180,10 +212,9 @@ long load_elf64(const char* host_path, LoadedImage* out) {
         }
 
         // Anonymous memory is already zeroed, and explicit zeroing keeps edge-cases clean.
-        if (ph.p_memsz > ph.p_filesz) {
-            uint64_t bss_start = load_bias + ph.p_vaddr + ph.p_filesz;
-            size_t bss_tail = static_cast<size_t>(ph.p_memsz - ph.p_filesz);
-            // Zero up to end of last file-backed page (the rest is fresh anon zero pages)
+        if (seg.memsz > seg.filesz) {
+            uint64_t bss_start = load_bias + seg.vaddr + seg.filesz;
+            size_t bss_tail = static_cast<size_t>(seg.memsz - seg.filesz);
             uint64_t page_end = align_up(bss_start, pagesz);
             if (page_end > bss_start) {
                 size_t to_zero = static_cast<size_t>(page_end - bss_start);
@@ -191,17 +222,92 @@ long load_elf64(const char* host_path, LoadedImage* out) {
                 lx_memset(reinterpret_cast<void*>(bss_start), 0, to_zero);
             }
         }
+    }
 
-        int final_prot = prot_from_pflags(ph.p_flags);
+    // Phase 2: Accumulate bitwise-OR of PF_R|PF_W|PF_X across overlapping page boundaries,
+    // flush icache for executable runs, and apply final mprotect() per distinct page run.
+    uint64_t bounds[128];
+    size_t nbounds = 0;
+    for (size_t i = 0; i < nsegs; ++i) {
+        bounds[nbounds++] = segs[i].start;
+        bounds[nbounds++] = segs[i].end;
+    }
+
+    for (size_t i = 1; i < nbounds; ++i) {
+        uint64_t key = bounds[i];
+        size_t j = i;
+        while (j > 0 && bounds[j - 1] > key) {
+            bounds[j] = bounds[j - 1];
+            --j;
+        }
+        bounds[j] = key;
+    }
+
+    size_t nuniq = 0;
+    for (size_t i = 0; i < nbounds; ++i) {
+        if (nuniq == 0 || bounds[i] != bounds[nuniq - 1]) {
+            bounds[nuniq++] = bounds[i];
+        }
+    }
+
+    uint64_t run_start = 0;
+    uint64_t run_end = 0;
+    uint32_t run_pf = 0;
+    bool run_active = false;
+
+    auto flush_run = [&]() -> long {
+        if (!run_active) return 0;
+        int final_prot = prot_from_pflags(run_pf);
         if (final_prot & LX_PROT_EXEC) {
-            lx_clear_icache(reinterpret_cast<void*>(seg_start), reinterpret_cast<void*>(seg_end));
+            lx_clear_icache(reinterpret_cast<void*>(run_start), reinterpret_cast<void*>(run_end));
+        }
+        long mr = lx_sys_mprotect(reinterpret_cast<void*>(run_start), run_end - run_start, final_prot);
+        run_active = false;
+        return mr;
+    };
+
+    for (size_t k = 0; k + 1 < nuniq; ++k) {
+        uint64_t r_start = bounds[k];
+        uint64_t r_end = bounds[k + 1];
+        if (r_start >= r_end) continue;
+
+        uint32_t acc_pf = 0;
+        bool covered = false;
+        for (size_t i = 0; i < nsegs; ++i) {
+            if (segs[i].start <= r_start && r_end <= segs[i].end) {
+                acc_pf |= segs[i].pflags;
+                covered = true;
+            }
         }
 
-        mr = lx_sys_mprotect(reinterpret_cast<void*>(seg_start), seg_len, final_prot);
-        if (mr < 0) {
-            lx_sys_close(static_cast<int>(fd));
-            return mr;
+        if (!covered) {
+            long mr = flush_run();
+            if (mr < 0) {
+                lx_sys_close(static_cast<int>(fd));
+                return mr;
+            }
+            continue;
         }
+
+        if (run_active && acc_pf == run_pf && r_start == run_end) {
+            run_end = r_end;
+        } else {
+            long mr = flush_run();
+            if (mr < 0) {
+                lx_sys_close(static_cast<int>(fd));
+                return mr;
+            }
+            run_start = r_start;
+            run_end = r_end;
+            run_pf = acc_pf;
+            run_active = true;
+        }
+    }
+
+    long mr = flush_run();
+    if (mr < 0) {
+        lx_sys_close(static_cast<int>(fd));
+        return mr;
     }
 
     lx_sys_close(static_cast<int>(fd));

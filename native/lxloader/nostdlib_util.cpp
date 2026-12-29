@@ -136,6 +136,46 @@ size_t lx_fmt_uint(char* out, size_t cap, uint64_t v) {
     return w;
 }
 
+size_t lx_fmt_hex64(char* out, size_t cap, uint64_t v) {
+    static const char kHex[] = "0123456789abcdef";
+    if (cap == 0) return 16;
+    size_t w = (cap - 1 < 16) ? (cap - 1) : 16;
+    for (size_t i = 0; i < w; ++i) {
+        out[i] = kHex[(v >> ((15 - i) * 4)) & 0xf];
+    }
+    out[w] = '\0';
+    return w;
+}
+
+uint64_t lx_fnv1a_64(const void* data, size_t len) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+bool lx_parse_int(const char* s, long* out) {
+    if (!s || !out) return false;
+    bool neg = false;
+    if (*s == '-') {
+        neg = true;
+        ++s;
+    } else if (*s == '+') {
+        ++s;
+    }
+    if (*s < '0' || *s > '9') return false;
+    uint64_t val = 0;
+    while (*s >= '0' && *s <= '9') {
+        val = val * 10 + static_cast<uint64_t>(*s - '0');
+        ++s;
+    }
+    *out = neg ? -static_cast<long>(val) : static_cast<long>(val);
+    return true;
+}
+
 void lx_write_str(const char* s) {
     lx_sys_write(2, s, lx_strlen(s));
 }

@@ -1,0 +1,110 @@
+name: Golden Rootfs (Ubuntu 24.04 ARM64 XFCE)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish/update golden-latest GitHub Release'
+        required: false
+        default: 'true'
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - 'rootfs/ubuntu-noble/**'
+      - '.github/workflows/golden-rootfs.yml'
+    tags:
+      - 'golden-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: golden-rootfs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-golden-rootfs:
+    name: Build Ubuntu 24.04 ARM64 Golden Rootfs
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify host architecture and install build dependencies
+        run: |
+          set -euo pipefail
+          uname -m
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap \
+            debootstrap \
+            zstd \
+            tar \
+            xz-utils \
+            ca-certificates \
+            curl \
+            gnupg \
+            jq \
+            dpkg-dev \
+            gcc \
+            g++ \
+            make \
+            pkg-config \
+            libvulkan-dev \
+            libx11-dev \
+            libxfixes-dev \
+            libxtst-dev \
+            libxcb1-dev \
+            libwayland-dev
+
+      - name: Build Ubuntu 24.04 XFCE ARM64 rootfs
+        env:
+          OUT_DIR: ${{ github.workspace }}/build/golden-rootfs
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR"
+          sudo --preserve-env=OUT_DIR,GIT_SHA bash rootfs/ubuntu-noble/build_golden_rootfs.sh
+
+      - name: Verify archive, checksum, and manifest integrity
+        working-directory: ${{ github.workspace }}/build/golden-rootfs
+        run: |
+          set -euo pipefail
+          ls -lh
+          test -s ubuntu-24.04-xfce-arm64.tar.zst
+          test -s ubuntu-24.04-xfce-arm64.tar.zst.sha256
+          test -s manifest.json
+          zstd -t ubuntu-24.04-xfce-arm64.tar.zst
+          sha256sum -c ubuntu-24.04-xfce-arm64.tar.zst.sha256
+          jq . manifest.json
+
+      - name: Upload Golden Rootfs workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-24.04-xfce-arm64
+          path: |
+            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst
+            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst.sha256
+            build/golden-rootfs/manifest.json
+          retention-days: 30
+
+      - name: Publish or update golden-latest GitHub Release
+        if: |
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release != false && inputs.publish_release != 'false')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/golden-') && github.ref_name || 'golden-latest' }}
+          name: "PocketLX Golden Rootfs (${{ startsWith(github.ref, 'refs/tags/golden-') && github.ref_name || 'golden-latest' }})"
+          prerelease: false
+          make_latest: 'true'
+          generate_release_notes: true
+          files: |
+            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst
+            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst.sha256
+            build/golden-rootfs/manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

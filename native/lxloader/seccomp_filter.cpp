@@ -39,6 +39,7 @@ constexpr uint32_t kOffArg1Hi = 28;
 long install_seccomp_filter() {
     static const uint32_t kTrappedSyscalls[] = {
         NR_getcwd,
+        NR_inotify_add_watch,
         NR_mkdirat,
         NR_unlinkat,
         NR_symlinkat,
@@ -63,10 +64,15 @@ long install_seccomp_filter() {
         NR_utimensat,
         NR_execve,
         NR_execveat,
+        NR_shmget,
+        NR_shmctl,
+        NR_shmat,
+        NR_shmdt,
         NR_bind,
         NR_connect,
         NR_getsockname,
         NR_getpeername,
+        NR_getsockopt,
         NR_getuid,
         NR_geteuid,
         NR_getgid,
@@ -85,16 +91,18 @@ long install_seccomp_filter() {
         NR_setgroups,
         NR_capget,
         NR_capset,
+        NR_fanotify_mark,
         NR_close_range,
     };
 
     constexpr size_t kNumTrapped = sizeof(kTrappedSyscalls) / sizeof(kTrappedSyscalls[0]);
+    static_assert(kNumTrapped < 200, "BPF traplist exceeds uint8_t jump range");
 
-    lx_sock_filter filter[128];
+    lx_sock_filter filter[256];
     size_t n = 0;
 
     auto emit = [&](lx_sock_filter insn) {
-        if (n < 128) filter[n++] = insn;
+        if (n < 256) filter[n++] = insn;
     };
 
     // We'll place RET_ALLOW and RET_TRAP at the end, and fix up placeholder jumps.
@@ -154,10 +162,12 @@ long install_seccomp_filter() {
     size_t trap_idx = n;
     emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_TRAP));
 
-    // Patch placeholder jumps
+    // Patch placeholder jumps (verify uint8_t jump distance <= 255)
     for (size_t i = 0; i < num_trap_jumps; ++i) {
         size_t idx = trap_jumps[i];
-        filter[idx].jt = static_cast<uint8_t>(trap_idx - idx - 1);
+        size_t dist = trap_idx - idx - 1;
+        if (dist > 255) return -LX_EINVAL;
+        filter[idx].jt = static_cast<uint8_t>(dist);
     }
 
     // Ensure PR_SET_NO_NEW_PRIVS is enabled so unprivileged seccomp succeeds.

@@ -5,6 +5,10 @@ object PocketLxNative {
         System.loadLibrary("pocketlx_jni")
     }
 
+    fun ensureLoaded() {
+        // Accessing PocketLxNative triggers the init block above.
+    }
+
     external fun nativeSpawn(
         loaderPath: String,
         rootfsPath: String,
@@ -22,4 +26,26 @@ object PocketLxNative {
     external fun nativeWaitPid(pid: Int, noHang: Boolean): Int
     external fun nativeKill(pid: Int, sig: Int)
     external fun nativeClose(fd: Int)
+
+    external fun nativeExtractTarZst(
+        archivePath: String,
+        destDir: String,
+        progressCallback: PocketLxZstdNative.ProgressListener?
+    ): Int
+}
+
+object PocketLxZstdNative {
+    init {
+        PocketLxNative.ensureLoaded()
+    }
+
+    fun interface ProgressListener {
+        fun onProgress(bytesRead: Long, totalBytes: Long)
+    }
+
+    external fun nativeExtractTarZst(
+        archivePath: String,
+        destDir: String,
+        progressCallback: ProgressListener?
+    ): Int
 }

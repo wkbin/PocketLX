@@ -11,6 +11,89 @@ char g_host_exec[kPathMax] = {};
 bool g_seccomp_inherited = false;
 uint64_t g_host_pagesz = 4096;
 
+static volatile uint64_t g_arena_base_u64 = 0;
+static volatile uint64_t g_arena_bitmap = 0;
+static volatile uint32_t g_arena_owner_pid[kScratchSlots] = {};
+
+long vfs_init_scratch_arena() {
+    if (lx_atomic_load_acq64(&g_arena_base_u64) != 0) {
+        return 0;
+    }
+    constexpr size_t kArenaBytes = kScratchSlots * kScratchSlotSize; // 2 MB
+    long mem = lx_sys_mmap(nullptr, kArenaBytes, LX_PROT_READ | LX_PROT_WRITE,
+                           LX_MAP_PRIVATE | LX_MAP_ANONYMOUS, -1, 0);
+    if (mem < 0) return mem;
+    lx_atomic_store_rel64(&g_arena_bitmap, 0ULL);
+    for (size_t i = 0; i < kScratchSlots; ++i) {
+        lx_atomic_store_rel32(&g_arena_owner_pid[i], 0U);
+    }
+    lx_atomic_store_rel64(&g_arena_base_u64, static_cast<uint64_t>(mem));
+    return 0;
+}
+
+ScratchLease vfs_acquire_scratch() {
+    uint64_t arena_u64 = lx_atomic_load_acq64(&g_arena_base_u64);
+    if (arena_u64 != 0) {
+        auto* arena = reinterpret_cast<uint8_t*>(arena_u64);
+        uint32_t cur_pid = static_cast<uint32_t>(lx_sys_getpid());
+
+        // Fast path: claim any free bit (0 -> 1) in the 64-bit atomic bitmap.
+        uint64_t mask = lx_atomic_load_acq64(&g_arena_bitmap);
+        while (mask != ~0ULL) {
+            int bit = __builtin_ctzll(~mask);
+            uint64_t bit_mask = 1ULL << bit;
+            uint64_t prev = lx_atomic_fetch_or_acqrel64(&g_arena_bitmap, bit_mask);
+            if ((prev & bit_mask) == 0) {
+                lx_atomic_store_rel32(&g_arena_owner_pid[bit], cur_pid);
+                return ScratchLease{arena + static_cast<size_t>(bit) * kScratchSlotSize, bit};
+            }
+            mask = prev;
+        }
+
+        // All 64 slots appear busy: lazily reclaim any slot leaked by a parent across fork().
+        for (int i = 0; i < static_cast<int>(kScratchSlots); ++i) {
+            uint32_t opid = lx_atomic_load_acq32(&g_arena_owner_pid[i]);
+            if (opid != 0 && opid != cur_pid) {
+                if (lx_atomic_cas_acqrel32(&g_arena_owner_pid[i], &opid, cur_pid)) {
+                    return ScratchLease{arena + static_cast<size_t>(i) * kScratchSlotSize, i};
+                }
+            }
+        }
+
+        // Retry free-bit check once in case a concurrent thread just released a slot.
+        mask = lx_atomic_load_acq64(&g_arena_bitmap);
+        while (mask != ~0ULL) {
+            int bit = __builtin_ctzll(~mask);
+            uint64_t bit_mask = 1ULL << bit;
+            uint64_t prev = lx_atomic_fetch_or_acqrel64(&g_arena_bitmap, bit_mask);
+            if ((prev & bit_mask) == 0) {
+                lx_atomic_store_rel32(&g_arena_owner_pid[bit], cur_pid);
+                return ScratchLease{arena + static_cast<size_t>(bit) * kScratchSlotSize, bit};
+            }
+            mask = prev;
+        }
+    }
+
+    // Fallback: >64 threads in the same process trapped simultaneously (or pre-arena init).
+    long mem = lx_sys_mmap(nullptr, kScratchSlotSize, LX_PROT_READ | LX_PROT_WRITE,
+                           LX_MAP_PRIVATE | LX_MAP_ANONYMOUS, -1, 0);
+    if (mem < 0) return ScratchLease{nullptr, -1};
+    return ScratchLease{reinterpret_cast<uint8_t*>(mem), -1};
+}
+
+void vfs_release_scratch(ScratchLease& lease) {
+    if (!lease.ptr) return;
+    if (lease.slot_idx >= 0 && lease.slot_idx < static_cast<int>(kScratchSlots)) {
+        int bit = lease.slot_idx;
+        lx_atomic_store_rel32(&g_arena_owner_pid[bit], 0U);
+        lx_atomic_fetch_and_rel64(&g_arena_bitmap, ~(1ULL << bit));
+    } else {
+        lx_sys_munmap(lease.ptr, kScratchSlotSize);
+    }
+    lease.ptr = nullptr;
+    lease.slot_idx = -1;
+}
+
 static bool matches_mount(const char* path, const char* mount) {
     size_t mlen = lx_strlen(mount);
     if (lx_strncmp(path, mount, mlen) != 0) return false;
@@ -97,53 +180,73 @@ void vfs_guest_to_host(const char* guest_norm, char* out_host, size_t out_cap) {
     lx_strlcat(out_host, guest_norm, out_cap);
 }
 
-static long get_base_guest_dir(int dirfd, char* out_guest, size_t out_cap) {
-    char host_buf[kPathMax];
+static long get_base_guest_dir(int dirfd, char* out_guest, size_t out_cap,
+                               char* scratch_host_buf) {
     if (dirfd == LX_AT_FDCWD) {
-        long r = lx_sys_getcwd(host_buf, sizeof(host_buf));
+        long r = lx_sys_getcwd(scratch_host_buf, kPathMax);
         if (r < 0) return r;
-        host_buf[sizeof(host_buf) - 1] = '\0';
+        scratch_host_buf[kPathMax - 1] = '\0';
     } else {
         char proc_fd[64];
         lx_strlcpy(proc_fd, "/proc/self/fd/", sizeof(proc_fd));
         char num[24];
-        lx_fmt_uint(num, sizeof(num), static_cast<uint64_t>(dirfd));
+        lx_fmt_uint(num, sizeof(num), static_cast<uint64_t>(static_cast<unsigned int>(dirfd)));
         lx_strlcat(proc_fd, num, sizeof(proc_fd));
-        long r = lx_sys_readlinkat(LX_AT_FDCWD, proc_fd, host_buf, sizeof(host_buf) - 1);
+        long r = lx_sys_readlinkat(LX_AT_FDCWD, proc_fd, scratch_host_buf, kPathMax - 1);
         if (r < 0) return r;
-        host_buf[r] = '\0';
+        scratch_host_buf[r] = '\0';
     }
-    vfs_host_to_guest(host_buf, out_guest, out_cap);
+    vfs_host_to_guest(scratch_host_buf, out_guest, out_cap);
     return 0;
 }
 
 long vfs_resolve_path(int dirfd, const char* guest_path,
                       char* out_host, size_t out_host_cap,
                       bool follow_last,
-                      char* out_guest, size_t out_guest_cap) {
+                      char* out_guest, size_t out_guest_cap,
+                      void* scratch_20k) {
     if (!guest_path) return -LX_EFAULT;
     if (guest_path[0] == '\0') return -LX_ENOENT;
 
-    // Build initial pending path (remaining components to walk).
-    char pending[kPathMax];
-    char resolved[kPathMax];
+    ScratchLease local_lease{};
+    char* s_base = static_cast<char*>(scratch_20k);
+    if (!s_base) {
+        local_lease = vfs_acquire_scratch();
+        if (!local_lease.valid()) return -LX_ENOMEM;
+        s_base = static_cast<char*>(local_lease.vfs_scratch());
+    }
+    auto release_local = [&]() {
+        if (local_lease.valid()) vfs_release_scratch(local_lease);
+    };
+
+    // 5 disjoint 4096-byte scratch slices (zero 4KB arrays on stack)
+    char* pending  = s_base;
+    char* resolved = s_base + kPathMax;
+    char* temp_a   = s_base + 2 * kPathMax;
+    char* temp_b   = s_base + 3 * kPathMax;
+    char* temp_c   = s_base + 4 * kPathMax;
+
     size_t res_len = 1;
     resolved[0] = '/';
     resolved[1] = '\0';
 
     if (guest_path[0] == '/') {
-        if (lx_strlcpy(pending, guest_path, sizeof(pending)) >= sizeof(pending)) {
+        if (lx_strlcpy(pending, guest_path, kPathMax) >= kPathMax) {
+            release_local();
             return -LX_ENAMETOOLONG;
         }
     } else {
-        long br = get_base_guest_dir(dirfd, resolved, sizeof(resolved));
-        if (br < 0) return br;
+        long br = get_base_guest_dir(dirfd, resolved, kPathMax, temp_a);
+        if (br < 0) {
+            release_local();
+            return br;
+        }
         // Normalize base dir just in case
-        char base_norm[kPathMax];
-        vfs_normalize_guest(resolved, base_norm, sizeof(base_norm));
-        lx_strlcpy(resolved, base_norm, sizeof(resolved));
+        vfs_normalize_guest(resolved, temp_b, kPathMax);
+        lx_strlcpy(resolved, temp_b, kPathMax);
         res_len = lx_strlen(resolved);
-        if (lx_strlcpy(pending, guest_path, sizeof(pending)) >= sizeof(pending)) {
+        if (lx_strlcpy(pending, guest_path, kPathMax) >= kPathMax) {
+            release_local();
             return -LX_ENAMETOOLONG;
         }
     }
@@ -160,13 +263,15 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
         // let the host kernel handle the remaining path directly.
         if (vfs_is_passthrough_guest(resolved)) {
             size_t need = (res_len > 1 ? 1 : 0) + lx_strlen(p);
-            if (res_len + need >= sizeof(resolved)) return -LX_ENAMETOOLONG;
+            if (res_len + need >= kPathMax) {
+                release_local();
+                return -LX_ENAMETOOLONG;
+            }
             if (res_len > 1) resolved[res_len++] = '/';
-            lx_strlcpy(resolved + res_len, p, sizeof(resolved) - res_len);
+            lx_strlcpy(resolved + res_len, p, kPathMax - res_len);
             // Strip trailing slashes only if not root
-            char norm[kPathMax];
-            vfs_normalize_guest(resolved, norm, sizeof(norm));
-            lx_strlcpy(resolved, norm, sizeof(resolved));
+            vfs_normalize_guest(resolved, temp_a, kPathMax);
+            lx_strlcpy(resolved, temp_a, kPathMax);
             break;
         }
 
@@ -194,7 +299,8 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
 
         size_t prev_len = res_len;
         size_t need_slash = (res_len > 1) ? 1 : 0;
-        if (res_len + need_slash + comp_len >= sizeof(resolved)) {
+        if (res_len + need_slash + comp_len >= kPathMax) {
+            release_local();
             return -LX_ENAMETOOLONG;
         }
         if (need_slash) resolved[res_len++] = '/';
@@ -205,32 +311,34 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
         // Should we check if this component is a symlink?
         bool should_follow = !is_last || follow_last || had_trailing_slash;
         if (should_follow && !vfs_is_passthrough_guest(resolved)) {
-            char cur_host[kPathMax];
-            vfs_guest_to_host(resolved, cur_host, sizeof(cur_host));
+            vfs_guest_to_host(resolved, temp_a, kPathMax);
 
-            char linkbuf[kPathMax];
-            long lr = lx_sys_readlinkat(LX_AT_FDCWD, cur_host, linkbuf, sizeof(linkbuf) - 1);
+            long lr = lx_sys_readlinkat(LX_AT_FDCWD, temp_a, temp_b, kPathMax - 1);
             if (lr >= 0) {
-                if (++symlink_depth > kMaxSymlinks) return -LX_ELOOP;
-                linkbuf[lr] = '\0';
+                if (++symlink_depth > kMaxSymlinks) {
+                    release_local();
+                    return -LX_ELOOP;
+                }
+                temp_b[lr] = '\0';
 
-                char next_pending[kPathMax];
-                if (lx_strlcpy(next_pending, linkbuf, sizeof(next_pending)) >= sizeof(next_pending)) {
+                if (lx_strlcpy(temp_c, temp_b, kPathMax) >= kPathMax) {
+                    release_local();
                     return -LX_ENAMETOOLONG;
                 }
                 if (!is_last) {
-                    lx_strlcat(next_pending, "/", sizeof(next_pending));
-                    lx_strlcat(next_pending, after, sizeof(next_pending));
+                    lx_strlcat(temp_c, "/", kPathMax);
+                    lx_strlcat(temp_c, after, kPathMax);
                 } else if (had_trailing_slash) {
-                    lx_strlcat(next_pending, "/", sizeof(next_pending));
+                    lx_strlcat(temp_c, "/", kPathMax);
                 }
 
-                if (lx_strlcpy(pending, next_pending, sizeof(pending)) >= sizeof(pending)) {
+                if (lx_strlcpy(pending, temp_c, kPathMax) >= kPathMax) {
+                    release_local();
                     return -LX_ENAMETOOLONG;
                 }
                 p = pending;
 
-                if (linkbuf[0] == '/') {
+                if (temp_b[0] == '/') {
                     res_len = 1;
                     resolved[0] = '/';
                     resolved[1] = '\0';
@@ -248,6 +356,7 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
     if (out_guest && out_guest_cap > 0) {
         lx_strlcpy(out_guest, resolved, out_guest_cap);
     }
+    release_local();
     return 0;
 }
 

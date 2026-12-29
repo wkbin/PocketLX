@@ -1,15 +1,25 @@
 package io.github.wkbin.pocketlx
 
 import android.content.Context
+import android.net.Uri
+import android.os.StatFs
 import android.system.Os
 import android.util.Log
+import io.github.wkbin.pocketlx.rootfs.AptMirrorPreset
+import io.github.wkbin.pocketlx.rootfs.Distro
+import io.github.wkbin.pocketlx.rootfs.MirrorConfig
+import io.github.wkbin.pocketlx.rootfs.MirrorPreset
+import io.github.wkbin.pocketlx.rootfs.RootfsManifest
+import io.github.wkbin.pocketlx.rootfs.RootfsReadySentinel
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 import java.util.zip.GZIPInputStream
 
 class RootfsManager(private val context: Context) {
@@ -19,18 +29,57 @@ class RootfsManager(private val context: Context) {
         const val ALPINE_VERSION = "3.21.3"
         const val ALPINE_URL =
             "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-$ALPINE_VERSION-aarch64.tar.gz"
+
+        const val UBUNTU_VERSION = "24.04"
+        const val UBUNTU_MIN_FREE_BYTES = 3_500_000_000L
     }
+
+    data class TransferProgress(
+        val stage: String,
+        val percent: Int,
+        val bytesProcessed: Long = 0L,
+        val totalBytes: Long = 0L,
+        val bytesPerSecond: Long = 0L
+    )
 
     val rootfsDir: File
         get() = File(context.filesDir, "rootfs")
 
+    val ubuntuRootfsDir: File
+        get() = File(context.filesDir, "rootfs_ubuntu")
+
     val loaderFile: File
         get() = File(context.applicationInfo.nativeLibraryDir, "liblxloader.so")
+
+    fun rootfsDirFor(distro: Distro): File = when (distro) {
+        Distro.ALPINE -> rootfsDir
+        Distro.UBUNTU_NOBLE -> ubuntuRootfsDir
+    }
 
     fun isInstalled(): Boolean {
         val ldMusl = File(rootfsDir, "lib/ld-musl-aarch64.so.1")
         val busybox = File(rootfsDir, "bin/busybox")
         return ldMusl.exists() && busybox.exists()
+    }
+
+    fun isUbuntuInstalled(): Boolean {
+        val ldLinux = File(ubuntuRootfsDir, "lib/ld-linux-aarch64.so.1")
+        val ready = RootfsManifest.readFrom(ubuntuRootfsDir)
+        return ldLinux.exists() && ready != null &&
+            ready.distro.equals(Distro.UBUNTU_NOBLE.id, ignoreCase = true)
+    }
+
+    fun getAvailableStorageBytes(): Long {
+        return try {
+            StatFs(context.filesDir.path).availableBytes
+        } catch (t: Throwable) {
+            Log.w(TAG, "StatFs failed: ${t.message}")
+            0L
+        }
+    }
+
+    fun hasEnoughSpaceForUbuntu(requiredBytes: Long = UBUNTU_MIN_FREE_BYTES): Boolean {
+        return getAvailableStorageBytes() >= requiredBytes
     }
 
     fun installAlpine(
@@ -63,6 +112,503 @@ class RootfsManager(private val context: Context) {
         ensureStandardDirsAndConfig()
         onProgress("Alpine $ALPINE_VERSION ready", 100)
         Log.i(TAG, "Alpine $ALPINE_VERSION installed at ${rootfsDir.absolutePath}")
+    }
+
+    fun fetchUbuntuSha256(mirror: MirrorPreset): String? {
+        val shaUrl = MirrorConfig.buildSha256Url(mirror)
+        if (shaUrl.isBlank()) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(shaUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "PocketLX/0.2")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.w(TAG, "Failed to fetch SHA-256 manifest ($code) from $shaUrl")
+                return null
+            }
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            RootfsManifest.parseSha256Manifest(text, MirrorConfig.UBUNTU_ARCHIVE_FILENAME)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error fetching SHA-256 from $shaUrl: ${t.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun installUbuntuFromMirror(
+        mirror: MirrorPreset,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        expectedSha256: String? = null,
+        requireManifestSha256: Boolean = true,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ) {
+        if (!hasEnoughSpaceForUbuntu()) {
+            val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+            val reqMb = UBUNTU_MIN_FREE_BYTES / (1024L * 1024L)
+            throw IllegalStateException(
+                "Insufficient storage for Ubuntu 24.04: ${availMb} MB available, at least ${reqMb} MB required"
+            )
+        }
+
+        val archiveUrl = MirrorConfig.buildArchiveUrl(mirror)
+        if (archiveUrl.isBlank()) {
+            throw IllegalArgumentException("Invalid mirror URL: ${mirror.baseUrl}")
+        }
+
+        onProgress(TransferProgress("Fetching SHA-256 manifest...", 0))
+        val resolvedSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+            ?: fetchUbuntuSha256(mirror)
+
+        if (requireManifestSha256 && resolvedSha256.isNullOrBlank()) {
+            throw IllegalStateException(
+                "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildSha256Url(mirror)}"
+            )
+        }
+
+        val cacheDir = File(context.cacheDir, "ubuntu_downloads").apply { mkdirs() }
+        val archiveFile = File(cacheDir, MirrorConfig.UBUNTU_ARCHIVE_FILENAME)
+
+        val needDownload = if (archiveFile.exists() && archiveFile.length() > 1_000_000L) {
+            if (!resolvedSha256.isNullOrBlank()) {
+                onProgress(TransferProgress("Verifying cached archive SHA-256...", 5))
+                !RootfsManifest.verifySha256(archiveFile, resolvedSha256)
+            } else {
+                false
+            }
+        } else {
+            true
+        }
+
+        if (needDownload) {
+            if (archiveFile.exists()) {
+                archiveFile.delete()
+            }
+            downloadFileResumable(
+                urlStr = archiveUrl,
+                dest = archiveFile,
+                isCancelled = isCancelled
+            ) { downloaded, total, bps ->
+                val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                onProgress(
+                    TransferProgress(
+                        stage = "Downloading Ubuntu $UBUNTU_VERSION...",
+                        percent = pct,
+                        bytesProcessed = downloaded,
+                        totalBytes = total,
+                        bytesPerSecond = bps
+                    )
+                )
+            }
+        }
+
+        if (!resolvedSha256.isNullOrBlank()) {
+            onProgress(TransferProgress("Verifying SHA-256 checksum...", 100))
+            val actual = RootfsManifest.computeSha256(archiveFile)
+            if (!actual.equals(resolvedSha256, ignoreCase = true)) {
+                archiveFile.delete()
+                File(archiveFile.parentFile, "${archiveFile.name}.meta").delete()
+                throw IllegalStateException(
+                    "SHA-256 verification failed (expected=$resolvedSha256, actual=$actual)"
+                )
+            }
+        }
+
+        installUbuntuFromArchive(
+            archiveFile = archiveFile,
+            expectedSha256 = resolvedSha256,
+            aptMirror = aptMirror,
+            onProgress = onProgress
+        )
+
+        // Clean cached download after atomic install succeeds to reclaim flash space
+        archiveFile.delete()
+        File(archiveFile.parentFile, "${archiveFile.name}.meta").delete()
+    }
+
+    fun importUbuntuFromUri(
+        uri: Uri,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        expectedSha256: String? = null,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ) {
+        if (!hasEnoughSpaceForUbuntu()) {
+            val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+            val reqMb = UBUNTU_MIN_FREE_BYTES / (1024L * 1024L)
+            throw IllegalStateException(
+                "Insufficient storage for Ubuntu 24.04 import: ${availMb} MB available, at least ${reqMb} MB required"
+            )
+        }
+
+        val cacheDir = File(context.cacheDir, "ubuntu_downloads").apply { mkdirs() }
+        val stagedArchive = File(cacheDir, "ubuntu-import.tar.zst")
+        val partFile = File(cacheDir, "ubuntu-import.tar.zst.part")
+        if (partFile.exists()) partFile.delete()
+        if (stagedArchive.exists()) stagedArchive.delete()
+
+        onProgress(TransferProgress("Copying local .tar.zst archive...", 0))
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Cannot open selected URI: $uri")
+
+        try {
+            inputStream.use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var copied = 0L
+                    val t0 = System.nanoTime()
+                    while (true) {
+                        if (isCancelled()) throw InterruptedIOException("Import cancelled")
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        copied += n
+                        val elapsedNs = (System.nanoTime() - t0).coerceAtLeast(1L)
+                        val bps = (copied * 1_000_000_000L) / elapsedNs
+                        onProgress(
+                            TransferProgress(
+                                stage = "Copying local .tar.zst archive...",
+                                percent = 0,
+                                bytesProcessed = copied,
+                                totalBytes = 0L,
+                                bytesPerSecond = bps
+                            )
+                        )
+                    }
+                }
+            }
+            if (!partFile.renameTo(stagedArchive)) {
+                throw IllegalStateException("Failed to stage imported archive")
+            }
+
+            if (!expectedSha256.isNullOrBlank()) {
+                onProgress(TransferProgress("Verifying SHA-256 checksum...", 100))
+                val actual = RootfsManifest.computeSha256(stagedArchive)
+                if (!actual.equals(expectedSha256.trim(), ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "Imported archive SHA-256 mismatch (expected=${expectedSha256.trim()}, actual=$actual)"
+                    )
+                }
+            }
+
+            installUbuntuFromArchive(
+                archiveFile = stagedArchive,
+                expectedSha256 = expectedSha256,
+                aptMirror = aptMirror,
+                onProgress = onProgress
+            )
+        } finally {
+            partFile.delete()
+            stagedArchive.delete()
+        }
+    }
+
+    fun installUbuntuFromArchive(
+        archiveFile: File,
+        expectedSha256: String? = null,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        onProgress: (TransferProgress) -> Unit
+    ) {
+        if (!archiveFile.exists() || !archiveFile.isFile) {
+            throw IllegalArgumentException("Archive file does not exist: ${archiveFile.absolutePath}")
+        }
+        if (!hasEnoughSpaceForUbuntu()) {
+            val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+            val reqMb = UBUNTU_MIN_FREE_BYTES / (1024L * 1024L)
+            throw IllegalStateException(
+                "Insufficient storage for Ubuntu 24.04 extraction: ${availMb} MB available, at least ${reqMb} MB required"
+            )
+        }
+
+        val verifiedSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+            ?: run {
+                onProgress(TransferProgress("Computing archive SHA-256...", 0))
+                RootfsManifest.computeSha256(archiveFile)
+            }
+
+        val stagingDir = File(context.filesDir, "rootfs_ubuntu.tmp")
+        if (stagingDir.exists()) {
+            onProgress(TransferProgress("Cleaning previous staging directory...", 0))
+            deleteRecursive(stagingDir)
+        }
+        if (!stagingDir.mkdirs()) {
+            throw IllegalStateException("Failed to create staging dir: ${stagingDir.absolutePath}")
+        }
+
+        try {
+            onProgress(TransferProgress("Extracting Ubuntu $UBUNTU_VERSION (.tar.zst)...", 0))
+            val t0 = System.nanoTime()
+            val rc = PocketLxZstdNative.nativeExtractTarZst(
+                archivePath = archiveFile.absolutePath,
+                destDir = stagingDir.absolutePath,
+                progressCallback = PocketLxZstdNative.ProgressListener { bytesRead, totalBytes ->
+                    val pct = if (totalBytes > 0L) {
+                        ((bytesRead * 95L) / totalBytes).toInt().coerceIn(0, 95)
+                    } else {
+                        0
+                    }
+                    val elapsedNs = (System.nanoTime() - t0).coerceAtLeast(1L)
+                    val bps = (bytesRead * 1_000_000_000L) / elapsedNs
+                    onProgress(
+                        TransferProgress(
+                            stage = "Extracting Ubuntu $UBUNTU_VERSION... $pct%",
+                            percent = pct,
+                            bytesProcessed = bytesRead,
+                            totalBytes = totalBytes,
+                            bytesPerSecond = bps
+                        )
+                    )
+                }
+            )
+            if (rc != 0) {
+                throw IllegalStateException("nativeExtractTarZst failed with code $rc")
+            }
+
+            val ldLinux = File(stagingDir, "lib/ld-linux-aarch64.so.1")
+            if (!ldLinux.exists()) {
+                throw IllegalStateException("Extracted rootfs missing lib/ld-linux-aarch64.so.1")
+            }
+
+            onProgress(TransferProgress("Configuring Ubuntu $UBUNTU_VERSION...", 97))
+            ensureUbuntuConfigInternal(stagingDir, aptMirror)
+
+            RootfsManifest.writeReadySentinel(
+                stagingDir,
+                RootfsReadySentinel(
+                    distro = Distro.UBUNTU_NOBLE.id,
+                    version = UBUNTU_VERSION,
+                    sha256 = verifiedSha256,
+                    extractedAt = System.currentTimeMillis()
+                )
+            )
+
+            onProgress(TransferProgress("Finalizing rootfs...", 99))
+            atomicSwapRootfs(stagingDir, ubuntuRootfsDir)
+
+            onProgress(TransferProgress("Ubuntu $UBUNTU_VERSION ready", 100))
+            Log.i(TAG, "Ubuntu $UBUNTU_VERSION installed atomically at ${ubuntuRootfsDir.absolutePath}")
+        } catch (t: Throwable) {
+            deleteRecursive(stagingDir)
+            throw t
+        }
+    }
+
+    fun ensureUbuntuConfig(aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR) {
+        if (!ubuntuRootfsDir.exists()) return
+        ensureUbuntuConfigInternal(ubuntuRootfsDir, aptMirror)
+    }
+
+    private fun ensureUbuntuConfigInternal(targetDir: File, aptMirror: AptMirrorPreset) {
+        val dirs = listOf(
+            "tmp",
+            "root",
+            "dev",
+            "dev/shm",
+            "proc",
+            "sys",
+            "etc",
+            "var/tmp",
+            "run",
+            "run/user/0"
+        )
+        for (d in dirs) {
+            val f = File(targetDir, d)
+            if (!f.exists()) f.mkdirs()
+        }
+        tryChmod(File(targetDir, "tmp").path, 0b111_111_111)
+        tryChmod(File(targetDir, "dev/shm").path, 0b111_111_111)
+        tryChmod(File(targetDir, "var/tmp").path, 0b111_111_111)
+        tryChmod(File(targetDir, "run/user/0").path, 0b111_000_000)
+
+        File(targetDir, "etc/resolv.conf").writeText(
+            "nameserver 223.5.5.5\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n",
+            Charsets.UTF_8
+        )
+        File(targetDir, "etc/hostname").writeText("pocketlx\n", Charsets.UTF_8)
+        val hostsFile = File(targetDir, "etc/hosts")
+        if (!hostsFile.exists()) {
+            hostsFile.writeText(
+                "127.0.0.1 localhost pocketlx\n::1 localhost ip6-localhost ip6-loopback\n",
+                Charsets.UTF_8
+            )
+        }
+        val machineIdFile = File(targetDir, "etc/machine-id")
+        if (!machineIdFile.exists() || machineIdFile.readText(Charsets.UTF_8).trim().isEmpty()) {
+            val id = UUID.randomUUID().toString().replace("-", "")
+            machineIdFile.writeText("$id\n", Charsets.UTF_8)
+        }
+
+        RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror)
+    }
+
+    private fun atomicSwapRootfs(stagingDir: File, targetDir: File) {
+        val backupDir = File(context.filesDir, "${targetDir.name}.old")
+        if (backupDir.exists()) {
+            deleteRecursive(backupDir)
+        }
+        if (targetDir.exists()) {
+            if (!targetDir.renameTo(backupDir)) {
+                throw IllegalStateException("Failed to move existing rootfs to backup: ${targetDir.absolutePath}")
+            }
+            if (!stagingDir.renameTo(targetDir)) {
+                backupDir.renameTo(targetDir)
+                throw IllegalStateException("Failed to rename staging dir to ${targetDir.absolutePath}")
+            }
+            deleteRecursive(backupDir)
+        } else {
+            if (!stagingDir.renameTo(targetDir)) {
+                throw IllegalStateException("Failed to rename staging dir to ${targetDir.absolutePath}")
+            }
+        }
+    }
+
+    private fun downloadFileResumable(
+        urlStr: String,
+        dest: File,
+        isCancelled: () -> Boolean,
+        onBytes: (downloaded: Long, total: Long, bytesPerSecond: Long) -> Unit
+    ) {
+        val partFile = File(dest.parentFile, "${dest.name}.part")
+        val metaFile = File(dest.parentFile, "${dest.name}.meta")
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            var existingLen = if (partFile.exists()) partFile.length() else 0L
+            val savedMeta = readDownloadMeta(metaFile)
+
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "PocketLX/0.2")
+                    if (existingLen > 0L) {
+                        setRequestProperty("Range", "bytes=$existingLen-")
+                    }
+                }
+                val code = conn.responseCode
+                val serverEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
+                val savedEtag = savedMeta["etag"].orEmpty()
+
+                if (code == 416) {
+                    val contentRange = conn.getHeaderField("Content-Range").orEmpty()
+                    val totalFromRange = parseTotalFromContentRange(contentRange)
+                    if (totalFromRange != null && existingLen == totalFromRange && existingLen > 0L) {
+                        if (dest.exists()) dest.delete()
+                        if (!partFile.renameTo(dest)) {
+                            throw IllegalStateException("Failed to finalize ${dest.name}")
+                        }
+                        metaFile.delete()
+                        return
+                    }
+                    // Stale/oversized .part: wipe and retry once from byte 0
+                    partFile.delete()
+                    metaFile.delete()
+                    continue
+                }
+
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code downloading $urlStr")
+                }
+
+                val isPartial = (code == HttpURLConnection.HTTP_PARTIAL)
+                val etagChanged = isPartial && savedEtag.isNotEmpty() && serverEtag.isNotEmpty() && savedEtag != serverEtag
+                if (etagChanged) {
+                    partFile.delete()
+                    metaFile.delete()
+                    continue
+                }
+
+                val appendMode = isPartial && existingLen > 0L
+                if (!appendMode) {
+                    existingLen = 0L
+                }
+
+                val totalBytes = if (isPartial) {
+                    parseTotalFromContentRange(conn.getHeaderField("Content-Range").orEmpty())
+                        ?: (existingLen + conn.contentLengthLong.coerceAtLeast(0L))
+                } else {
+                    conn.contentLengthLong.coerceAtLeast(0L)
+                }
+
+                writeDownloadMeta(metaFile, serverEtag, totalBytes)
+
+                var downloaded = existingLen
+                val t0 = System.nanoTime()
+                var sessionBytes = 0L
+                var lastReportNs = t0
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile, appendMode).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (isCancelled()) {
+                                throw InterruptedIOException("Download paused/cancelled")
+                            }
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            sessionBytes += n
+
+                            val now = System.nanoTime()
+                            if (now - lastReportNs >= 150_000_000L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                lastReportNs = now
+                                val elapsedNs = (now - t0).coerceAtLeast(1L)
+                                val bps = (sessionBytes * 1_000_000_000L) / elapsedNs
+                                onBytes(downloaded, totalBytes, bps)
+                            }
+                        }
+                    }
+                }
+
+                if (totalBytes > 0L && downloaded < totalBytes) {
+                    throw IllegalStateException("Incomplete download: $downloaded / $totalBytes bytes")
+                }
+
+                if (dest.exists()) dest.delete()
+                if (!partFile.renameTo(dest)) {
+                    throw IllegalStateException("Failed to rename ${partFile.path} to ${dest.path}")
+                }
+                metaFile.delete()
+                return
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        throw IllegalStateException("Failed to download $urlStr after retry")
+    }
+
+    private fun parseTotalFromContentRange(header: String): Long? {
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= header.length) return null
+        return header.substring(slash + 1).trim().toLongOrNull()
+    }
+
+    private fun readDownloadMeta(metaFile: File): Map<String, String> {
+        if (!metaFile.exists()) return emptyMap()
+        return try {
+            metaFile.readLines(Charsets.UTF_8)
+                .mapNotNull { line ->
+                    val eq = line.indexOf('=')
+                    if (eq > 0) line.substring(0, eq) to line.substring(eq + 1) else null
+                }.toMap()
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    private fun writeDownloadMeta(metaFile: File, etag: String, totalBytes: Long) {
+        try {
+            metaFile.writeText("etag=$etag\ntotal=$totalBytes\n", Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun downloadFile(urlStr: String, dest: File, onPercent: (Int) -> Unit) {
