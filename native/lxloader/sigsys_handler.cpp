@@ -1,6 +1,7 @@
 #include "sigsys_handler.h"
 #include "syscalls.h"
 #include "vfs.h"
+#include "page_emu.h"
 #include "nostdlib_util.h"
 
 namespace lx {
@@ -1343,12 +1344,163 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
 
         case NR_fstat: {
             auto* st = reinterpret_cast<lx_stat*>(a1);
+#if defined(__x86_64__)
+            long res = lx_raw_syscall6(NR_newfstatat, static_cast<long>(a0),
+                                       reinterpret_cast<long>(""),
+                                       reinterpret_cast<long>(st), LX_AT_EMPTY_PATH);
+#else
             long res = lx_raw_syscall6(NR_fstat, static_cast<long>(a0), reinterpret_cast<long>(st));
+#endif
             if (res == 0) {
                 sanitize_stat_ids(st);
             }
             return res;
         }
+
+#if defined(__x86_64__)
+        // ---- Android Zygote-blocked legacy x86_64 non-path syscalls ----
+        case NR_pipe:
+            return lx_raw_syscall6(NR_pipe2, static_cast<long>(a0), 0);
+
+        case NR_dup2: {
+            int oldfd = static_cast<int>(a0);
+            int newfd = static_cast<int>(a1);
+            if (oldfd == newfd) {
+                long f = lx_raw_syscall6(NR_fcntl, oldfd, kFGetFd, 0);
+                return (f < 0) ? -LX_EBADF : static_cast<long>(newfd);
+            }
+            return lx_raw_syscall6(NR_dup3, oldfd, newfd, 0);
+        }
+
+        case NR_poll: {
+            int timeout_ms = static_cast<int>(a2);
+            if (timeout_ms >= 0) {
+                lx_timespec ts{timeout_ms / 1000L, (timeout_ms % 1000L) * 1000000L};
+                return lx_raw_syscall6(NR_ppoll, static_cast<long>(a0), static_cast<long>(a1),
+                                       reinterpret_cast<long>(&ts), 0, 8);
+            }
+            return lx_raw_syscall6(NR_ppoll, static_cast<long>(a0), static_cast<long>(a1),
+                                   0, 0, 8);
+        }
+
+        case NR_select: {
+            auto* tv = reinterpret_cast<lx_timeval*>(a4);
+            if (!tv) {
+                return lx_raw_syscall6(NR_pselect6, static_cast<long>(a0), static_cast<long>(a1),
+                                       static_cast<long>(a2), static_cast<long>(a3), 0, 0);
+            }
+            if (tv->tv_sec < 0 || tv->tv_usec < 0) return -LX_EINVAL;
+            lx_timespec ts{
+                tv->tv_sec + (tv->tv_usec / 1000000L),
+                (tv->tv_usec % 1000000L) * 1000L
+            };
+            long r = lx_raw_syscall6(NR_pselect6, static_cast<long>(a0), static_cast<long>(a1),
+                                     static_cast<long>(a2), static_cast<long>(a3),
+                                     reinterpret_cast<long>(&ts), 0);
+            tv->tv_sec = ts.tv_sec;
+            tv->tv_usec = ts.tv_nsec / 1000L;
+            return r;
+        }
+
+        case NR_inotify_init:
+            return lx_raw_syscall6(NR_inotify_init1, 0);
+
+        case NR_epoll_create:
+            if (static_cast<int>(a0) <= 0) return -LX_EINVAL;
+            return lx_raw_syscall6(NR_epoll_create1, 0);
+
+        case NR_epoll_wait:
+            return lx_raw_syscall6(NR_epoll_pwait, static_cast<long>(a0), static_cast<long>(a1),
+                                   static_cast<long>(a2), static_cast<long>(a3), 0, 8);
+
+        case NR_eventfd:
+            return lx_raw_syscall6(NR_eventfd2, static_cast<long>(a0), 0);
+
+        case NR_signalfd:
+            return lx_raw_syscall6(NR_signalfd4, static_cast<long>(a0), static_cast<long>(a1),
+                                   static_cast<long>(a2), 0);
+
+        case NR_fork:
+        case NR_vfork:
+            return lx_raw_syscall6(NR_clone, 17 /* SIGCHLD */, 0, 0, 0, 0);
+
+        case NR_pause:
+            return lx_raw_syscall6(NR_ppoll, 0, 0, 0, 0, 8);
+
+        case NR_alarm: {
+            lx_itimerval new_it{};
+            lx_itimerval old_it{};
+            new_it.it_value.tv_sec = static_cast<long>(static_cast<unsigned int>(a0));
+            long r = lx_raw_syscall6(NR_setitimer, 0 /* ITIMER_REAL */,
+                                     reinterpret_cast<long>(&new_it),
+                                     reinterpret_cast<long>(&old_it));
+            if (r < 0) return r;
+            long rem = old_it.it_value.tv_sec;
+            if (old_it.it_value.tv_usec > 0) rem += 1;
+            return rem;
+        }
+
+        case NR_getpgrp:
+            return lx_raw_syscall6(NR_getpgid, 0);
+
+        case NR_time: {
+            lx_timeval tv{};
+            long r = lx_raw_syscall6(NR_gettimeofday, reinterpret_cast<long>(&tv), 0);
+            if (r < 0) return r;
+            if (a0) {
+                *reinterpret_cast<long*>(a0) = tv.tv_sec;
+            }
+            return tv.tv_sec;
+        }
+
+        case NR_getdents: {
+            long n = lx_raw_syscall6(NR_getdents64, static_cast<long>(a0),
+                                     static_cast<long>(a1), static_cast<long>(a2));
+            if (n <= 0) return n;
+            auto* buf = reinterpret_cast<uint8_t*>(a1);
+            long off = 0;
+            while (off + 20 <= n) {
+                uint8_t* ent = buf + off;
+                uint16_t reclen = *reinterpret_cast<const uint16_t*>(ent + 16);
+                if (reclen < 20 || off + reclen > n) break;
+                uint8_t d_type = ent[18];
+                size_t max_name = reclen - 19;
+                size_t namelen = lx_strnlen(reinterpret_cast<const char*>(ent + 19), max_name);
+                if (namelen >= max_name) namelen = max_name - 1;
+                lx_memmove(ent + 18, ent + 19, namelen + 1);
+                size_t pad_start = 18 + namelen + 1;
+                if (pad_start < static_cast<size_t>(reclen - 1)) {
+                    lx_memset(ent + pad_start, 0, static_cast<size_t>(reclen - 1) - pad_start);
+                }
+                ent[reclen - 1] = d_type;
+                off += reclen;
+            }
+            return n;
+        }
+#endif
+
+        case NR_mmap:
+            if (g_host_pagesz > g_guest_pagesz) {
+                return page_emu_mmap(a0, static_cast<size_t>(a1), static_cast<int>(a2),
+                                     static_cast<int>(a3), static_cast<int>(a4),
+                                     static_cast<long>(a5));
+            }
+            return lx_raw_syscall6(NR_mmap, static_cast<long>(a0), static_cast<long>(a1),
+                                   static_cast<long>(a2), static_cast<long>(a3),
+                                   static_cast<long>(a4), static_cast<long>(a5));
+
+        case NR_mprotect:
+            if (g_host_pagesz > g_guest_pagesz) {
+                return page_emu_mprotect(a0, static_cast<size_t>(a1), static_cast<int>(a2));
+            }
+            return lx_raw_syscall6(NR_mprotect, static_cast<long>(a0), static_cast<long>(a1),
+                                   static_cast<long>(a2));
+
+        case NR_munmap:
+            if (g_host_pagesz > g_guest_pagesz) {
+                return page_emu_munmap(a0, static_cast<size_t>(a1));
+            }
+            return lx_raw_syscall6(NR_munmap, static_cast<long>(a0), static_cast<long>(a1));
 
         default:
             break;
@@ -1789,6 +1941,29 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             ts[0] = {tv[0].tv_sec, tv[0].tv_usec * 1000L};
             ts[1] = {tv[1].tv_sec, tv[1].tv_usec * 1000L};
             return lx_raw_syscall6(NR_utimensat, LX_AT_FDCWD, (long)p1, (long)ts, 0);
+        }
+
+        case NR_futimesat: {
+            int dirfd = static_cast<int>(a0);
+            const char* path = reinterpret_cast<const char*>(a1);
+            const auto* tv = reinterpret_cast<const lx_timeval*>(a2);
+            lx_timespec ts[2];
+            const lx_timespec* ts_ptr = nullptr;
+            if (tv) {
+                if (tv[0].tv_usec < 0 || tv[0].tv_usec >= 1000000L ||
+                    tv[1].tv_usec < 0 || tv[1].tv_usec >= 1000000L) {
+                    return -LX_EINVAL;
+                }
+                ts[0] = {tv[0].tv_sec, tv[0].tv_usec * 1000L};
+                ts[1] = {tv[1].tv_sec, tv[1].tv_usec * 1000L};
+                ts_ptr = ts;
+            }
+            if (!path) {
+                return lx_raw_syscall6(NR_utimensat, dirfd, 0, reinterpret_cast<long>(ts_ptr), 0);
+            }
+            long r = vfs_resolve_path(dirfd, path, p1, kPathMax, true, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_utimensat, LX_AT_FDCWD, (long)p1, reinterpret_cast<long>(ts_ptr), 0);
         }
 
         case NR_utime: {

@@ -13,6 +13,7 @@ extern char g_guest_exec[kPathMax];
 extern char g_host_exec[kPathMax];
 extern bool g_seccomp_inherited;
 extern uint64_t g_host_pagesz;
+extern uint64_t g_guest_pagesz;
 
 // Check if guest path is one of the passthrough mounts (/proc, /sys, /dev excluding /dev/shm).
 bool vfs_is_passthrough_guest(const char* guest_norm);

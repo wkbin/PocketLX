@@ -17,6 +17,10 @@ class PocketLxSession(
     private val rootfsPath: String
 ) {
     companion object {
+        const val MAX_RUN_COMMAND_CHARS = 2 * 1024 * 1024
+        private const val WAIT_PID_TIMEOUT_MS = 10_000L
+        private const val WAIT_PID_POLL_MS = 20L
+        private const val TRUNCATION_MARKER = "\n...[PocketLX output truncated at 2 MB]"
         private val FORBIDDEN_SOFTWARE_ENV_KEYS = setOf("LIBGL_ALWAYS_SOFTWARE")
     }
 
@@ -184,14 +188,70 @@ class PocketLxSession(
         val pid = pair[1]
         val sb = StringBuilder()
         val buf = ByteArray(8192)
-        while (true) {
-            val n = PocketLxNative.nativeRead(fd, buf)
-            if (n <= 0) break
-            sb.append(String(buf, 0, n, Charsets.UTF_8))
+        var truncated = false
+        val exitCode = try {
+            while (true) {
+                val n = PocketLxNative.nativeRead(fd, buf)
+                if (n <= 0) break
+                if (!truncated) {
+                    val remaining = MAX_RUN_COMMAND_CHARS - sb.length
+                    if (remaining > 0) {
+                        val chunk = String(buf, 0, n, Charsets.UTF_8)
+                        if (chunk.length <= remaining) {
+                            sb.append(chunk)
+                        } else {
+                            sb.append(chunk, 0, remaining)
+                            truncated = true
+                        }
+                    } else {
+                        truncated = true
+                    }
+                }
+            }
+            waitForPidWithTimeout(pid)
+        } finally {
+            PocketLxNative.nativeClose(fd)
         }
-        val exitCode = PocketLxNative.nativeWaitPid(pid, false)
-        PocketLxNative.nativeClose(fd)
-        return Pair(exitCode, sb.toString().replace("\r\n", "\n"))
+        val normalized = sb.toString().replace("\r\n", "\n")
+        val output = if (truncated) normalized + TRUNCATION_MARKER else normalized
+        return Pair(exitCode, output)
+    }
+
+    private fun waitForPidWithTimeout(
+        pid: Int,
+        timeoutMs: Long = WAIT_PID_TIMEOUT_MS
+    ): Int {
+        if (pid <= 0) return -1
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val code = PocketLxNative.nativeWaitPid(pid, true)
+            if (code != -2) {
+                return code
+            }
+            if (System.currentTimeMillis() >= deadlineMs) {
+                PocketLxNative.nativeKill(pid, 15) // SIGTERM
+                val killDeadlineMs = System.currentTimeMillis() + 500L
+                while (System.currentTimeMillis() < killDeadlineMs) {
+                    val afterTerm = PocketLxNative.nativeWaitPid(pid, true)
+                    if (afterTerm != -2) return afterTerm
+                    try {
+                        Thread.sleep(WAIT_PID_POLL_MS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+                PocketLxNative.nativeKill(pid, 9) // SIGKILL
+                return PocketLxNative.nativeWaitPid(pid, false)
+            }
+            try {
+                Thread.sleep(WAIT_PID_POLL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                PocketLxNative.nativeKill(pid, 15)
+                return PocketLxNative.nativeWaitPid(pid, false)
+            }
+        }
     }
 
     fun sendLine(line: String) {

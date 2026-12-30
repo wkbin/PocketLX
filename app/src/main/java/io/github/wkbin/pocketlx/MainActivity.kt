@@ -25,6 +25,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import io.github.wkbin.pocketlx.clipboard.ClipboardSyncManager
@@ -72,6 +75,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var clipboardSyncManager: ClipboardSyncManager
     private lateinit var externalDisplayManager: ExternalDisplayManager
 
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var toolbarHeader: LinearLayout
     private lateinit var tvStatus: TextView
     private lateinit var tvGpuBadge: TextView
     private lateinit var tvExtDisplayPill: TextView
@@ -139,6 +144,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         bindViews()
+        applyEdgeToEdgeInsets()
         initSubsystems()
         setupListeners()
 
@@ -210,6 +216,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindViews() {
+        rootContainer = findViewById(R.id.rootContainer)
+        toolbarHeader = findViewById(R.id.toolbarHeader)
         tvStatus = findViewById(R.id.tvStatus)
         tvGpuBadge = findViewById(R.id.tvGpuBadge)
         tvExtDisplayPill = findViewById(R.id.tvExtDisplayPill)
@@ -240,6 +248,48 @@ class MainActivity : AppCompatActivity() {
         btnRetryGpu = findViewById(R.id.btnRetryGpu)
         btnBannerDiagnostics = findViewById(R.id.btnBannerDiagnostics)
         btnDismissBanner = findViewById(R.id.btnDismissBanner)
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        WindowInsetsControllerCompat(window, rootContainer).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        val baseRootLeft = rootContainer.paddingLeft
+        val baseRootRight = rootContainer.paddingRight
+        val baseRootBottom = rootContainer.paddingBottom
+        val baseToolbarTop = toolbarHeader.paddingTop
+        val baseTerminalBottom = panelTerminal.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+
+            v.setPadding(
+                baseRootLeft + bars.left,
+                0,
+                baseRootRight + bars.right,
+                baseRootBottom + bars.bottom
+            )
+            toolbarHeader.setPadding(
+                toolbarHeader.paddingLeft,
+                baseToolbarTop + bars.top,
+                toolbarHeader.paddingRight,
+                toolbarHeader.paddingBottom
+            )
+            val extraImeBottom = (ime.bottom - bars.bottom).coerceAtLeast(0)
+            panelTerminal.setPadding(
+                panelTerminal.paddingLeft,
+                panelTerminal.paddingTop,
+                panelTerminal.paddingRight,
+                baseTerminalBottom + extraImeBottom
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
     }
 
     @SuppressLint("ClickableViewAccessibility")

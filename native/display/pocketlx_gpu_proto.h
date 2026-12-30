@@ -254,7 +254,9 @@ typedef enum GpuCmdStreamOpcode {
     CMD_SET_DEPTH_BOUNDS_TEST_ENABLE= 55,
     CMD_SET_STENCIL_TEST_ENABLE     = 56,
     CMD_SET_STENCIL_OP              = 57,
-    CMD_DISPATCH_BASE               = 58
+    CMD_DISPATCH_BASE               = 58,
+    CMD_BEGIN_RENDERING             = 59,
+    CMD_END_RENDERING               = 60
 } GpuCmdStreamOpcode;
 
 /* ----------------------------------------------------------------------------

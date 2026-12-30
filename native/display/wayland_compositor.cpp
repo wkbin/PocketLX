@@ -72,6 +72,9 @@ xkb_keycodes "evdev+aliases(qwerty)" {
     <RCTL> = 105; <RALT> = 108; <HOME> = 110; <UP> = 111; <PGUP> = 112;
     <LEFT> = 113; <RGHT> = 114; <END> = 115; <DOWN> = 116; <PGDN> = 117;
     <INS> = 118; <DELE> = 119; <LWIN> = 133; <RWIN> = 134;
+    indicator 1 = "Caps Lock";
+    indicator 2 = "Num Lock";
+    indicator 3 = "Scroll Lock";
 };
 xkb_types "complete" {
     virtual_modifiers NumLock;
@@ -80,6 +83,7 @@ xkb_types "complete" {
     type "ALPHABETIC" { modifiers=Shift+Lock; map[Shift]=Level2; map[Lock]=Level2; level_name[Level1]="Base"; level_name[Level2]="Caps"; };
 };
 xkb_compatibility "complete" {
+    virtual_modifiers NumLock;
     interpret.useModMapMods=AnyLevel;
     interpret Shift_L+AnyOf(all) { action=SetMods(modifiers=Shift); };
     interpret Shift_R+AnyOf(all) { action=SetMods(modifiers=Shift); };
@@ -90,6 +94,20 @@ xkb_compatibility "complete" {
     interpret Super_L+AnyOf(all) { action=SetMods(modifiers=Mod4); };
     interpret Super_R+AnyOf(all) { action=SetMods(modifiers=Mod4); };
     interpret Caps_Lock+AnyOf(all) { action=LockMods(modifiers=Lock); };
+    indicator "Caps Lock" {
+        !allowExplicit;
+        whichModState= Locked;
+        modifiers= Lock;
+    };
+    indicator "Num Lock" {
+        !allowExplicit;
+        whichModState= Locked;
+        modifiers= NumLock;
+    };
+    indicator "Scroll Lock" {
+        whichModState= Effective;
+        modifiers= None;
+    };
 };
 xkb_symbols "pc+us" {
     name[group1]="English (US)";

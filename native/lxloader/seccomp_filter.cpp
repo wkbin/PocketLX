@@ -1,5 +1,6 @@
 #include "seccomp_filter.h"
 #include "syscalls.h"
+#include "vfs.h"
 #include "nostdlib_util.h"
 
 namespace lx {
@@ -33,6 +34,7 @@ constexpr uint32_t kOffArch = 4;
 constexpr uint32_t kOffIpLo = 8;
 constexpr uint32_t kOffIpHi = 12;
 constexpr uint32_t kOffArg0Lo = 16;
+constexpr uint32_t kOffArg0Hi = 20;
 constexpr uint32_t kOffArg1Lo = 24;
 constexpr uint32_t kOffArg1Hi = 28;
 
@@ -118,6 +120,7 @@ long install_seccomp_filter() {
         NR_symlink,
         NR_link,
         NR_utimes,
+        NR_futimesat,
         NR_utime,
 #endif
     };
@@ -180,6 +183,22 @@ long install_seccomp_filter() {
     for (size_t i = 0; i < kNumTrapped; ++i) {
         record_trap_jt();
         emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, kTrappedSyscalls[i], 0, 0));
+    }
+
+    // 6b. On ps16k with 4KB-aligned guest ELFs, trap mmap / mprotect / munmap,
+    //     EXCEPT allow bootstrap map_trampoline() at arg0 == kTrampolineBase so
+    //     re-execve'd children can remap 0x6e00000000 before SIGSYS is reinstalled.
+    if (g_host_pagesz > g_guest_pagesz) {
+        record_trap_jt();
+        emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, NR_munmap, 0, 0));
+
+        emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, NR_mmap, 1, 0));
+        emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, NR_mprotect, 0, 5));
+        emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArg0Hi));
+        emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, tramp_hi, 0, 2));
+        emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArg0Lo));
+        emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, tramp_lo, 1, 0));
+        emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_TRAP));
     }
 
     // 7. Default return: ALLOW (hot-path zero overhead!)

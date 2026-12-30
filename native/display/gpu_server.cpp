@@ -221,6 +221,8 @@ struct DeviceProcs {
     PFN_vkGetSemaphoreCounterValueKHR getSemaphoreCounterValue = nullptr;
     PFN_vkWaitSemaphoresKHR waitSemaphores = nullptr;
     PFN_vkSignalSemaphoreKHR signalSemaphore = nullptr;
+    PFN_vkCmdBeginRendering cmdBeginRendering = nullptr;
+    PFN_vkCmdEndRendering cmdEndRendering = nullptr;
 };
 
 struct PocketLxGpuServer::Impl {
@@ -282,6 +284,10 @@ struct PocketLxGpuServer::Impl {
                 getProc("vkWaitSemaphoresKHR", "vkWaitSemaphores"));
             dp.signalSemaphore = reinterpret_cast<PFN_vkSignalSemaphoreKHR>(
                 getProc("vkSignalSemaphoreKHR", "vkSignalSemaphore"));
+            dp.cmdBeginRendering = reinterpret_cast<PFN_vkCmdBeginRendering>(
+                getProc("vkCmdBeginRenderingKHR", "vkCmdBeginRendering"));
+            dp.cmdEndRendering = reinterpret_cast<PFN_vkCmdEndRendering>(
+                getProc("vkCmdEndRenderingKHR", "vkCmdEndRendering"));
         }
         return dp;
     }
@@ -305,6 +311,8 @@ struct PocketLxGpuServer::Impl {
             "VK_KHR_external_memory_fd",
             "VK_KHR_create_renderpass2",
             "VK_KHR_depth_stencil_resolve",
+            "VK_KHR_imageless_framebuffer",
+            "VK_KHR_dynamic_rendering",
             "VK_KHR_shader_draw_parameters",
             "VK_KHR_storage_buffer_storage_class",
             "VK_KHR_8bit_storage",
@@ -1079,14 +1087,34 @@ struct PocketLxGpuServer::Impl {
                         pr.readPod(clearCnt) && pr.readPod(contents) && clearCnt <= 16) {
                         std::vector<VkClearValue> clears(clearCnt);
                         if (clearCnt > 0) pr.readBytes(clears.data(), clearCnt * sizeof(VkClearValue));
+                        uint32_t attBeginCnt = 0;
+                        std::vector<VkImageView> attViews;
+                        if (pr.remaining() >= sizeof(uint32_t) && pr.readPod(attBeginCnt) && attBeginCnt > 0 && attBeginCnt <= 32) {
+                            attViews.resize(attBeginCnt, VK_NULL_HANDLE);
+                            for (uint32_t i = 0; i < attBeginCnt; ++i) {
+                                uint64_t ivh = 0;
+                                if (pr.readPod(ivh)) {
+                                    auto ivIt = s.imageViews.find(ivh);
+                                    if (ivIt != s.imageViews.end()) attViews[i] = ivIt->second;
+                                }
+                            }
+                        }
                         auto rpit = s.renderPasses.find(rpH);
                         auto fbit = s.framebuffers.find(fbH);
                         if (rpit != s.renderPasses.end() && fbit != s.framebuffers.end()) {
                             activeRp = rpit->second;
                             activeSubpass = 0;
                             activeFb = fbit->second;
-                            VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr,
-                                                     rpit->second, fbit->second, area, clearCnt, clears.data()};
+                            VkRenderPassAttachmentBeginInfo attBi{
+                                VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO, nullptr,
+                                static_cast<uint32_t>(attViews.size()),
+                                attViews.empty() ? nullptr : attViews.data()
+                            };
+                            VkRenderPassBeginInfo bi{
+                                VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                                attViews.empty() ? nullptr : &attBi,
+                                rpit->second, fbit->second, area, clearCnt, clears.data()
+                            };
                             vkCmdBeginRenderPass(cmd, &bi, static_cast<VkSubpassContents>(contents));
                         }
                     }
@@ -1474,6 +1502,65 @@ struct PocketLxGpuServer::Impl {
                     }
                     break;
                 }
+                case CMD_BEGIN_RENDERING: {
+                    uint32_t flags = 0, layerCount = 1, viewMask = 0, colorCnt = 0;
+                    VkRect2D renderArea{};
+                    if (pr.readPod(flags) && pr.readPod(renderArea) && pr.readPod(layerCount) &&
+                        pr.readPod(viewMask) && pr.readPod(colorCnt) && colorCnt <= 16) {
+                        auto readAtt = [&](VkRenderingAttachmentInfo& out) -> bool {
+                            uint64_t ivH = 0, rivH = 0;
+                            uint32_t layout = 0, resolveMode = 0, resolveLayout = 0, loadOp = 0, storeOp = 0;
+                            VkClearValue cv{};
+                            if (!pr.readPod(ivH) || !pr.readPod(layout) || !pr.readPod(resolveMode) ||
+                                !pr.readPod(rivH) || !pr.readPod(resolveLayout) || !pr.readPod(loadOp) ||
+                                !pr.readPod(storeOp) || !pr.readPod(cv)) {
+                                return false;
+                            }
+                            out = {};
+                            out.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                            auto it = s.imageViews.find(ivH);
+                            out.imageView = (it != s.imageViews.end()) ? it->second : VK_NULL_HANDLE;
+                            out.imageLayout = static_cast<VkImageLayout>(layout);
+                            out.resolveMode = static_cast<VkResolveModeFlagBits>(resolveMode);
+                            auto rit = s.imageViews.find(rivH);
+                            out.resolveImageView = (rit != s.imageViews.end()) ? rit->second : VK_NULL_HANDLE;
+                            out.resolveImageLayout = static_cast<VkImageLayout>(resolveLayout);
+                            out.loadOp = static_cast<VkAttachmentLoadOp>(loadOp);
+                            out.storeOp = static_cast<VkAttachmentStoreOp>(storeOp);
+                            out.clearValue = cv;
+                            return true;
+                        };
+                        std::vector<VkRenderingAttachmentInfo> colorAtts(colorCnt);
+                        bool ok = true;
+                        for (uint32_t i = 0; i < colorCnt; ++i) {
+                            if (!readAtt(colorAtts[i])) { ok = false; break; }
+                        }
+                        uint32_t hasDepth = 0, hasStencil = 0;
+                        VkRenderingAttachmentInfo depthAtt{}, stencilAtt{};
+                        if (ok && pr.readPod(hasDepth) && hasDepth) ok = readAtt(depthAtt);
+                        if (ok && pr.readPod(hasStencil) && hasStencil) ok = readAtt(stencilAtt);
+                        if (ok && procs.cmdBeginRendering) {
+                            VkRenderingInfo ri{};
+                            ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                            ri.flags = flags;
+                            ri.renderArea = renderArea;
+                            ri.layerCount = layerCount;
+                            ri.viewMask = viewMask;
+                            ri.colorAttachmentCount = colorCnt;
+                            ri.pColorAttachments = colorAtts.empty() ? nullptr : colorAtts.data();
+                            ri.pDepthAttachment = hasDepth ? &depthAtt : nullptr;
+                            ri.pStencilAttachment = hasStencil ? &stencilAtt : nullptr;
+                            procs.cmdBeginRendering(cmd, &ri);
+                        }
+                    }
+                    break;
+                }
+                case CMD_END_RENDERING: {
+                    if (procs.cmdEndRendering) {
+                        procs.cmdEndRendering(cmd);
+                    }
+                    break;
+                }
                 default:
                     break;
             }
@@ -1604,6 +1691,22 @@ struct PocketLxGpuServer::Impl {
                                  sizeof(rob2Ext.extensionName) - 1);
                     rob2Ext.specVersion = 1;
                     exts.push_back(rob2Ext);
+                }
+                if (!alreadyAdded(VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) &&
+                    presenter.hasImagelessFramebuffer()) {
+                    VkExtensionProperties ilfExt{};
+                    std::strncpy(ilfExt.extensionName, VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME,
+                                 sizeof(ilfExt.extensionName) - 1);
+                    ilfExt.specVersion = 1;
+                    exts.push_back(ilfExt);
+                }
+                if (!alreadyAdded(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) &&
+                    presenter.hasDynamicRendering()) {
+                    VkExtensionProperties drExt{};
+                    std::strncpy(drExt.extensionName, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
+                                 sizeof(drExt.extensionName) - 1);
+                    drExt.specVersion = 1;
+                    exts.push_back(drExt);
                 }
                 const uint32_t maxOut = (respCap > sizeof(uint32_t))
                     ? static_cast<uint32_t>((respCap - sizeof(uint32_t)) / sizeof(VkExtensionProperties))
@@ -2331,16 +2434,55 @@ struct PocketLxGpuServer::Impl {
                 }
                 auto rpit = s.renderPasses.find(rpH);
                 if (rpit == s.renderPasses.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
-                std::vector<VkImageView> views(attCnt);
-                for (uint32_t i = 0; i < attCnt; ++i) {
-                    uint64_t ivh = 0;
-                    if (!r.readPod(ivh)) return VK_ERROR_VALIDATION_FAILED_EXT;
-                    auto it = s.imageViews.find(ivh);
-                    if (it == s.imageViews.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
-                    views[i] = it->second;
+                std::vector<VkImageView> views;
+                std::vector<VkFramebufferAttachmentImageInfo> attInfos;
+                std::vector<std::vector<VkFormat>> viewFmtLists;
+                VkFramebufferAttachmentsCreateInfo attCi{};
+                void* pNext = nullptr;
+                if (flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) {
+                    uint32_t imgInfoCnt = 0;
+                    if (!r.readPod(imgInfoCnt) || imgInfoCnt > 32) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    attInfos.resize(imgInfoCnt);
+                    viewFmtLists.resize(imgInfoCnt);
+                    for (uint32_t i = 0; i < imgInfoCnt; ++i) {
+                        uint32_t infoFlags = 0, usage = 0, iw = 0, ih = 0, lc = 1, fmtCnt = 0;
+                        if (!r.readPod(infoFlags) || !r.readPod(usage) || !r.readPod(iw) ||
+                            !r.readPod(ih) || !r.readPod(lc) || !r.readPod(fmtCnt) || fmtCnt > 64) {
+                            return VK_ERROR_VALIDATION_FAILED_EXT;
+                        }
+                        viewFmtLists[i].resize(fmtCnt);
+                        if (fmtCnt > 0 && !r.readBytes(viewFmtLists[i].data(), fmtCnt * sizeof(VkFormat))) {
+                            return VK_ERROR_VALIDATION_FAILED_EXT;
+                        }
+                        attInfos[i] = {
+                            VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO, nullptr,
+                            infoFlags, usage, iw, ih, lc, fmtCnt,
+                            viewFmtLists[i].empty() ? nullptr : viewFmtLists[i].data()
+                        };
+                    }
+                    attCi = {
+                        VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO, nullptr,
+                        imgInfoCnt, attInfos.empty() ? nullptr : attInfos.data()
+                    };
+                    pNext = &attCi;
+                } else {
+                    views.resize(attCnt);
+                    for (uint32_t i = 0; i < attCnt; ++i) {
+                        uint64_t ivh = 0;
+                        if (!r.readPod(ivh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        auto it = s.imageViews.find(ivh);
+                        if (it == s.imageViews.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        views[i] = it->second;
+                    }
                 }
-                VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr,
-                                           flags, rpit->second, attCnt, views.data(), width, height, layers};
+                VkFramebufferCreateInfo ci{
+                    VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, pNext,
+                    flags, rpit->second, attCnt,
+                    views.empty() ? nullptr : views.data(),
+                    width, height, layers
+                };
                 VkFramebuffer fb = VK_NULL_HANDLE;
                 VkResult res = vkCreateFramebuffer(dev, &ci, nullptr, &fb);
                 if (res != VK_SUCCESS) return res;
@@ -2523,11 +2665,43 @@ struct PocketLxGpuServer::Impl {
 
                     if (!r.readPod(layoutH) || !r.readPod(rpH) || !r.readPod(subpass)) { cleanupCreated(); return VK_ERROR_VALIDATION_FAILED_EXT; }
                     auto lit = s.pipelineLayouts.find(layoutH);
-                    auto rpit = s.renderPasses.find(rpH);
-                    if (lit == s.pipelineLayouts.end() || rpit == s.renderPasses.end()) { cleanupCreated(); return VK_ERROR_VALIDATION_FAILED_EXT; }
+                    if (lit == s.pipelineLayouts.end()) { cleanupCreated(); return VK_ERROR_VALIDATION_FAILED_EXT; }
+                    VkRenderPass rpObj = VK_NULL_HANDLE;
+                    if (rpH != 0) {
+                        auto rpit = s.renderPasses.find(rpH);
+                        if (rpit == s.renderPasses.end()) { cleanupCreated(); return VK_ERROR_VALIDATION_FAILED_EXT; }
+                        rpObj = rpit->second;
+                    }
+                    uint32_t hasDynRen = 0;
+                    std::vector<VkFormat> dynColorFmts;
+                    VkPipelineRenderingCreateInfo dynRenCi{};
+                    if (r.remaining() >= sizeof(uint32_t)) {
+                        if (!r.readPod(hasDynRen)) { cleanupCreated(); return VK_ERROR_VALIDATION_FAILED_EXT; }
+                        if (hasDynRen) {
+                            uint32_t viewMask = 0, colorAttCnt = 0, depthFmt = 0, stencilFmt = 0;
+                            if (!r.readPod(viewMask) || !r.readPod(colorAttCnt) ||
+                                !r.readPod(depthFmt) || !r.readPod(stencilFmt) || colorAttCnt > 16) {
+                                cleanupCreated();
+                                return VK_ERROR_VALIDATION_FAILED_EXT;
+                            }
+                            dynColorFmts.resize(colorAttCnt);
+                            if (colorAttCnt > 0 && !r.readBytes(dynColorFmts.data(), colorAttCnt * sizeof(VkFormat))) {
+                                cleanupCreated();
+                                return VK_ERROR_VALIDATION_FAILED_EXT;
+                            }
+                            dynRenCi = {
+                                VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr,
+                                viewMask, colorAttCnt,
+                                dynColorFmts.empty() ? nullptr : dynColorFmts.data(),
+                                static_cast<VkFormat>(depthFmt),
+                                static_cast<VkFormat>(stencilFmt)
+                            };
+                        }
+                    }
 
                     VkGraphicsPipelineCreateInfo gpCi{};
                     gpCi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                    gpCi.pNext = hasDynRen ? &dynRenCi : nullptr;
                     gpCi.flags = flags;
                     gpCi.stageCount = stageCnt;
                     gpCi.pStages = stages.data();
@@ -2540,7 +2714,7 @@ struct PocketLxGpuServer::Impl {
                     gpCi.pColorBlendState = &cb;
                     gpCi.pDynamicState = dynCnt ? &dyn : nullptr;
                     gpCi.layout = lit->second;
-                    gpCi.renderPass = rpit->second;
+                    gpCi.renderPass = rpObj;
                     gpCi.subpass = subpass;
 
                     VkPipeline pipe = VK_NULL_HANDLE;
@@ -3322,7 +3496,7 @@ struct PocketLxGpuServer::Impl {
                 uint32_t db = __atomic_load_n(&ctrl->req_doorbell, __ATOMIC_RELAXED);
                 head = __atomic_load_n(&ctrl->req_head, __ATOMIC_ACQUIRE);
                 if (head == tail) {
-                    futexWait(&ctrl->req_doorbell, db, 50);
+                    futexWait(&ctrl->req_doorbell, db, 15);
                 }
                 continue;
             }
@@ -3360,6 +3534,9 @@ struct PocketLxGpuServer::Impl {
             for (int f : reqFds) {
                 if (f >= 0) ::close(f);
             }
+            if (status != VK_SUCCESS && status != VK_NOT_READY && status != VK_TIMEOUT && status != VK_INCOMPLETE) {
+                LOGW("GPU RPC opcode=%u seq=%u failed status=%d", hdr.opcode, hdr.seq, status);
+            }
 
             ctrl->resp_status = status;
             ctrl->resp_bytes = respBytes;
@@ -3369,17 +3546,19 @@ struct PocketLxGpuServer::Impl {
             futexWake(&ctrl->resp_doorbell, 1);
         }
 
+        int closedFd = s->sockFd;
+        if (s->sockFd >= 0) {
+            ::close(s->sockFd);
+            s->sockFd = -1;
+        }
         cleanupClientResources(*s);
         if (s->ringBase != MAP_FAILED) {
             ::munmap(s->ringBase, POCKETLX_GPU_RING_BYTES);
             s->ringBase = MAP_FAILED;
             s->ctrl = nullptr;
         }
-        if (s->sockFd >= 0) {
-            ::close(s->sockFd);
-            s->sockFd = -1;
-        }
         s->finished.store(true, std::memory_order_release);
+        LOGI("GPU client disconnected fd=%d", closedFd);
     }
 
     void reapFinishedSessions() {
@@ -3395,14 +3574,25 @@ struct PocketLxGpuServer::Impl {
     }
 
     void acceptLoop() {
+        constexpr size_t kMaxLiveSessions = 128;
         while (running.load(std::memory_order_acquire)) {
             struct pollfd pfd{listenFd, POLLIN, 0};
-            int pr = ::poll(&pfd, 1, 200);
+            int pr = ::poll(&pfd, 1, 100);
             reapFinishedSessions();
             if (pr <= 0) continue;
 
             int cfd = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
             if (cfd < 0) continue;
+
+            reapFinishedSessions();
+            {
+                std::lock_guard<std::mutex> lk(sessionsMutex);
+                if (sessions.size() >= kMaxLiveSessions) {
+                    LOGW("GPU server reached max live sessions (%zu); rejecting fd=%d", kMaxLiveSessions, cfd);
+                    ::close(cfd);
+                    continue;
+                }
+            }
 
             int ringFd = createMemfd("pocketlx_gpu_ring");
             if (ringFd < 0 || ::ftruncate(ringFd, POCKETLX_GPU_RING_BYTES) != 0) {

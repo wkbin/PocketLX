@@ -23,6 +23,7 @@ add_executable(lxloader
     ${LXLOADER_START_ASM}
     lxloader/nostdlib_util.cpp
     lxloader/vfs.cpp
+    lxloader/page_emu.cpp
     lxloader/seccomp_filter.cpp
     lxloader/sigsys_handler.cpp
     lxloader/elf_loader.cpp

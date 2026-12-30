@@ -76,6 +76,8 @@ public:
     uint32_t vkGraphicsQueueFamily() const;
     std::mutex& vkQueueMutex();
     const std::vector<std::string>& enabledDeviceExtensions() const;
+    bool hasImagelessFramebuffer() const;
+    bool hasDynamicRendering() const;
 
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID vkGetAhbPropsFn() const;
     PFN_vkGetMemoryAndroidHardwareBufferANDROID vkGetMemAhbFn() const;

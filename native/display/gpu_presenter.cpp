@@ -406,6 +406,9 @@ struct GpuPresenter::Impl {
     uint32_t graphicsQueueFamily = 0;
     std::mutex queueMutex;
     std::vector<std::string> enabledDeviceExts;
+    bool imagelessFramebufferEnabled = false;
+    bool dynamicRenderingEnabled = false;
+    bool synchronization2Enabled = false;
 
     PFN_vkCreateAndroidSurfaceKHR pfnCreateAndroidSurfaceKHR = nullptr;
     PFN_vkDestroySurfaceKHR pfnDestroySurfaceKHR = nullptr;
@@ -651,6 +654,7 @@ bool GpuPresenter::Impl::initVulkan() {
         VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
         VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
         VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+        VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
     };
     for (const char* ext : extraDevExts) {
         if (chosenAvailDevExts.count(ext)) {
@@ -676,11 +680,20 @@ bool GpuPresenter::Impl::initVulkan() {
     hqQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
     VkPhysicalDeviceRobustness2FeaturesEXT rob2Query{};
     rob2Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+    VkPhysicalDeviceImagelessFramebufferFeatures ilfQuery{};
+    ilfQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES;
+    VkPhysicalDeviceDynamicRenderingFeatures dynRenQuery{};
+    dynRenQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+    VkPhysicalDeviceSynchronization2Features sync2Query{};
+    sync2Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
 
     const bool hasEdsExt = chosenAvailDevExts.count(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) > 0;
     const bool hasTlExt = chosenAvailDevExts.count(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) > 0;
     const bool hasHqExt = chosenAvailDevExts.count(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) > 0;
     const bool hasRob2Ext = chosenAvailDevExts.count(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) > 0;
+    const bool hasIlfExt = chosenAvailDevExts.count(VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) > 0;
+    const bool hasDynRenExt = chosenAvailDevExts.count(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) > 0;
+    const bool hasSync2Ext = chosenAvailDevExts.count(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) > 0;
 
     if (pfnGetPhysDevFeats2) {
         VkPhysicalDeviceFeatures2 feats2{};
@@ -701,6 +714,18 @@ bool GpuPresenter::Impl::initVulkan() {
         if (hasRob2Ext) {
             *pNextTail = &rob2Query;
             pNextTail = &rob2Query.pNext;
+        }
+        if (hasIlfExt || chosenProps.apiVersion >= VK_API_VERSION_1_2) {
+            *pNextTail = &ilfQuery;
+            pNextTail = &ilfQuery.pNext;
+        }
+        if (hasDynRenExt || chosenProps.apiVersion >= VK_API_VERSION_1_3) {
+            *pNextTail = &dynRenQuery;
+            pNextTail = &dynRenQuery.pNext;
+        }
+        if (hasSync2Ext || chosenProps.apiVersion >= VK_API_VERSION_1_3) {
+            *pNextTail = &sync2Query;
+            pNextTail = &sync2Query.pNext;
         }
         pfnGetPhysDevFeats2(physDevice, &feats2);
     }
@@ -723,6 +748,22 @@ bool GpuPresenter::Impl::initVulkan() {
     rob2Enable.robustImageAccess2 = rob2Query.robustImageAccess2;
     rob2Enable.nullDescriptor = rob2Query.nullDescriptor;
 
+    VkPhysicalDeviceImagelessFramebufferFeatures ilfEnable{};
+    ilfEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES;
+    ilfEnable.imagelessFramebuffer = VK_TRUE;
+
+    VkPhysicalDeviceDynamicRenderingFeatures dynRenEnable{};
+    dynRenEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+    dynRenEnable.dynamicRendering = VK_TRUE;
+
+    VkPhysicalDeviceSynchronization2Features sync2Enable{};
+    sync2Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    sync2Enable.synchronization2 = VK_TRUE;
+
+    imagelessFramebufferEnabled = false;
+    dynamicRenderingEnabled = false;
+    synchronization2Enabled = false;
+
     void* devPNext = nullptr;
     void** devPNextTail = &devPNext;
     if (edsQuery.extendedDynamicState == VK_TRUE) {
@@ -744,6 +785,21 @@ bool GpuPresenter::Impl::initVulkan() {
         reqDevExts.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
         *devPNextTail = &rob2Enable;
         devPNextTail = &rob2Enable.pNext;
+    }
+    if (ilfQuery.imagelessFramebuffer == VK_TRUE) {
+        *devPNextTail = &ilfEnable;
+        devPNextTail = &ilfEnable.pNext;
+        imagelessFramebufferEnabled = true;
+    }
+    if (dynRenQuery.dynamicRendering == VK_TRUE) {
+        *devPNextTail = &dynRenEnable;
+        devPNextTail = &dynRenEnable.pNext;
+        dynamicRenderingEnabled = true;
+    }
+    if (sync2Query.synchronization2 == VK_TRUE) {
+        *devPNextTail = &sync2Enable;
+        devPNextTail = &sync2Enable.pNext;
+        synchronization2Enabled = true;
     }
 
     float queuePrio = 1.0f;
@@ -1796,6 +1852,9 @@ void GpuPresenter::Impl::shutdownVulkan() {
     physDevice = VK_NULL_HANDLE;
     graphicsQueue = VK_NULL_HANDLE;
     enabledDeviceExts.clear();
+    imagelessFramebufferEnabled = false;
+    dynamicRenderingEnabled = false;
+    synchronization2Enabled = false;
     if (instance != VK_NULL_HANDLE) {
         vkDestroyInstance(instance, nullptr);
         instance = VK_NULL_HANDLE;
@@ -2390,6 +2449,8 @@ VkQueue GpuPresenter::vkGraphicsQueue() const { return impl_->graphicsQueue; }
 uint32_t GpuPresenter::vkGraphicsQueueFamily() const { return impl_->graphicsQueueFamily; }
 std::mutex& GpuPresenter::vkQueueMutex() { return impl_->queueMutex; }
 const std::vector<std::string>& GpuPresenter::enabledDeviceExtensions() const { return impl_->enabledDeviceExts; }
+bool GpuPresenter::hasImagelessFramebuffer() const { return impl_->imagelessFramebufferEnabled; }
+bool GpuPresenter::hasDynamicRendering() const { return impl_->dynamicRenderingEnabled; }
 PFN_vkGetAndroidHardwareBufferPropertiesANDROID GpuPresenter::vkGetAhbPropsFn() const { return impl_->pfnGetAhbProps; }
 PFN_vkGetMemoryAndroidHardwareBufferANDROID GpuPresenter::vkGetMemAhbFn() const { return impl_->pfnGetMemAhb; }
 

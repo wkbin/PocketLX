@@ -113,6 +113,7 @@ constexpr long NR_close         = 3;
 constexpr long NR_stat          = 4;
 constexpr long NR_fstat         = 5;
 constexpr long NR_lstat         = 6;
+constexpr long NR_poll          = 7;
 constexpr long NR_lseek         = 8;
 constexpr long NR_mmap          = 9;
 constexpr long NR_mprotect      = 10;
@@ -123,11 +124,16 @@ constexpr long NR_rt_sigreturn  = 15;
 constexpr long NR_pread64       = 17;
 constexpr long NR_pwrite64      = 18;
 constexpr long NR_access        = 21;
+constexpr long NR_pipe          = 22;
+constexpr long NR_select        = 23;
 constexpr long NR_shmget        = 29;
 constexpr long NR_shmat         = 30;
 constexpr long NR_shmctl        = 31;
 constexpr long NR_dup           = 32;
 constexpr long NR_dup2          = 33;
+constexpr long NR_pause         = 34;
+constexpr long NR_alarm         = 37;
+constexpr long NR_setitimer     = 38;
 constexpr long NR_getpid        = 39;
 constexpr long NR_connect       = 42;
 constexpr long NR_accept        = 43;
@@ -137,6 +143,7 @@ constexpr long NR_bind          = 49;
 constexpr long NR_getsockname   = 51;
 constexpr long NR_getpeername   = 52;
 constexpr long NR_getsockopt    = 55;
+constexpr long NR_clone         = 56;
 constexpr long NR_fork          = 57;
 constexpr long NR_vfork         = 58;
 constexpr long NR_execve        = 59;
@@ -147,6 +154,7 @@ constexpr long NR_fcntl         = 72;
 constexpr long NR_flock         = 73;
 constexpr long NR_truncate      = 76;
 constexpr long NR_ftruncate     = 77;
+constexpr long NR_getdents      = 78;
 constexpr long NR_getcwd        = 79;
 constexpr long NR_chdir         = 80;
 constexpr long NR_rename        = 82;
@@ -162,12 +170,14 @@ constexpr long NR_chown         = 92;
 constexpr long NR_fchown        = 93;
 constexpr long NR_lchown        = 94;
 constexpr long NR_umask         = 95;
+constexpr long NR_gettimeofday  = 96;
 constexpr long NR_getuid        = 102;
 constexpr long NR_getgid        = 104;
 constexpr long NR_setuid        = 105;
 constexpr long NR_setgid        = 106;
 constexpr long NR_geteuid       = 107;
 constexpr long NR_getegid       = 108;
+constexpr long NR_getpgrp       = 111;
 constexpr long NR_setreuid      = 113;
 constexpr long NR_setregid      = 114;
 constexpr long NR_getgroups     = 115;
@@ -176,6 +186,7 @@ constexpr long NR_setresuid     = 117;
 constexpr long NR_getresuid     = 118;
 constexpr long NR_setresgid     = 119;
 constexpr long NR_getresgid     = 120;
+constexpr long NR_getpgid       = 121;
 constexpr long NR_setfsuid      = 122;
 constexpr long NR_setfsgid      = 123;
 constexpr long NR_capget        = 125;
@@ -189,12 +200,18 @@ constexpr long NR_getxattr      = 191;
 constexpr long NR_lgetxattr     = 192;
 constexpr long NR_listxattr     = 194;
 constexpr long NR_llistxattr    = 195;
+constexpr long NR_time          = 201;
+constexpr long NR_epoll_create  = 213;
+constexpr long NR_getdents64    = 217;
 constexpr long NR_exit_group    = 231;
+constexpr long NR_epoll_wait    = 232;
 constexpr long NR_utimes        = 235;
+constexpr long NR_inotify_init  = 253;
 constexpr long NR_inotify_add_watch = 254;
 constexpr long NR_openat        = 257;
 constexpr long NR_mkdirat       = 258;
 constexpr long NR_fchownat      = 260;
+constexpr long NR_futimesat     = 261;
 constexpr long NR_newfstatat    = 262;
 constexpr long NR_unlinkat      = 263;
 constexpr long NR_renameat      = 264;
@@ -203,9 +220,19 @@ constexpr long NR_symlinkat     = 266;
 constexpr long NR_readlinkat    = 267;
 constexpr long NR_fchmodat      = 268;
 constexpr long NR_faccessat     = 269;
+constexpr long NR_pselect6      = 270;
+constexpr long NR_ppoll         = 271;
 constexpr long NR_utimensat     = 280;
+constexpr long NR_epoll_pwait   = 281;
+constexpr long NR_signalfd      = 282;
+constexpr long NR_eventfd       = 284;
 constexpr long NR_accept4       = 288;
+constexpr long NR_signalfd4     = 289;
+constexpr long NR_eventfd2      = 290;
+constexpr long NR_epoll_create1 = 291;
 constexpr long NR_dup3          = 292;
+constexpr long NR_pipe2         = 293;
+constexpr long NR_inotify_init1 = 294;
 constexpr long NR_fanotify_mark = 301;
 constexpr long NR_renameat2     = 316;
 constexpr long NR_seccomp       = 317;
@@ -408,6 +435,11 @@ struct lx_timeval {
 struct lx_timespec {
     long tv_sec;
     long tv_nsec;
+};
+
+struct lx_itimerval {
+    lx_timeval it_interval;
+    lx_timeval it_value;
 };
 
 struct lx_statx_timestamp {
@@ -670,7 +702,12 @@ static inline long lx_sys_getpid() {
     return lx_raw_syscall6(NR_getpid);
 }
 static inline long lx_sys_fstat(int fd, lx_stat* st) {
+#if defined(__x86_64__)
+    return lx_raw_syscall6(NR_newfstatat, fd, reinterpret_cast<long>(""),
+                           reinterpret_cast<long>(st), LX_AT_EMPTY_PATH);
+#else
     return lx_raw_syscall6(NR_fstat, fd, (long)st);
+#endif
 }
 static inline long lx_sys_ftruncate(int fd, long length) {
     return lx_raw_syscall6(NR_ftruncate, fd, length);

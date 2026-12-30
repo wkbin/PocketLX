@@ -120,6 +120,9 @@ long load_elf64(const char* host_path, LoadedImage* out) {
     for (uint16_t i = 0; i < ehdr.e_phnum; ++i) {
         const auto& ph = phdrs[i];
         if (ph.p_type == PT_LOAD) {
+            if (ph.p_align > 0 && ph.p_align <= 4096) {
+                out->has_4k_palign = true;
+            }
             uint64_t lo = align_down(ph.p_vaddr, pagesz);
             uint64_t hi = align_up(ph.p_vaddr + ph.p_memsz, pagesz);
             if (lo < min_vaddr) min_vaddr = lo;
@@ -344,6 +347,14 @@ long load_elf64(const char* host_path, LoadedImage* out) {
     out->phdr = phdr_addr;
     out->phent = ehdr.e_phentsize;
     out->phnum = ehdr.e_phnum;
+    out->map_start = load_bias + min_vaddr;
+    out->map_end = load_bias + max_vaddr;
+    out->nsegs = nsegs;
+    for (size_t i = 0; i < nsegs; ++i) {
+        out->segs[i].start_4k = align_down(load_bias + segs[i].vaddr, 4096ULL);
+        out->segs[i].end_4k   = align_up(load_bias + segs[i].vaddr + segs[i].memsz, 4096ULL);
+        out->segs[i].prot     = static_cast<uint8_t>(prot_from_pflags(segs[i].pflags));
+    }
     return 0;
 }
 

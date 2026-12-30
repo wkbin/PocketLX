@@ -374,6 +374,17 @@ static PocketLxTransport g_gpu = {
     .next_seq = 1,
 };
 
+static uint32_t g_active_instances = 0;
+
+static bool plx_trace_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char* v = getenv("POCKETLX_ICD_TRACE");
+        cached = (v && v[0] == '1') ? 1 : 0;
+    }
+    return cached == 1;
+}
+
 static void plx_transport_disconnect_locked(void) {
     if (g_gpu.ring_base && g_gpu.ring_base != MAP_FAILED) {
         PocketLxRingCtrl* ctrl = (PocketLxRingCtrl*)(g_gpu.ring_base + POCKETLX_GPU_CTRL_OFFSET);
@@ -467,6 +478,13 @@ static bool plx_transport_connect_locked(void) {
     g_gpu.max_payload = hs.max_payload ? hs.max_payload : POCKETLX_GPU_MAX_PAYLOAD;
     g_gpu.connected = true;
     return true;
+}
+
+__attribute__((destructor)) static void plx_library_fini(void) {
+    pthread_mutex_lock(&g_gpu.lock);
+    plx_transport_disconnect_locked();
+    g_active_instances = 0;
+    pthread_mutex_unlock(&g_gpu.lock);
 }
 
 static void plx_ring_copy_in(uint8_t* ring, uint32_t ring_size, uint32_t head, const void* src, uint32_t len) {
@@ -603,6 +621,10 @@ static VkResult plx_gpu_rpc_ex(
     }
 
     pthread_mutex_unlock(&g_gpu.lock);
+    if (plx_trace_enabled()) {
+        fprintf(stderr, "[pocketlx_icd] rpc op=%u seq=%u req=%u -> status=%d resp=%u\n",
+                opcode, seq, req_bytes, (int)status, rbytes);
+    }
     return status;
 }
 
@@ -1029,6 +1051,8 @@ static bool plx_is_allowed_device_ext(const char* name) {
         VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
         VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
         VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
+        VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME,
+        VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
         VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME,
         VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
         VK_KHR_8BIT_STORAGE_EXTENSION_NAME,
@@ -1166,6 +1190,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateInstance(
         free(inst);
         return res;
     }
+    pthread_mutex_lock(&g_gpu.lock);
+    g_active_instances++;
+    pthread_mutex_unlock(&g_gpu.lock);
     inst->handle_id = h;
     *pInstance = (VkInstance)inst;
     return VK_SUCCESS;
@@ -1179,6 +1206,12 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkDestroyInstance(
     PocketLxInstance* inst = (PocketLxInstance*)instance;
     if (!inst) return;
     plx_gpu_rpc(OP_DESTROY_INSTANCE, NULL, 0, NULL, 0, NULL);
+    pthread_mutex_lock(&g_gpu.lock);
+    if (g_active_instances > 0) g_active_instances--;
+    if (g_active_instances == 0) {
+        plx_transport_disconnect_locked();
+    }
+    pthread_mutex_unlock(&g_gpu.lock);
     free(inst->phys_dev);
     free(inst);
 }
@@ -1425,7 +1458,7 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
                 VkPhysicalDeviceVulkan12Features* v12 = (VkPhysicalDeviceVulkan12Features*)cur;
                 v12->scalarBlockLayout = VK_TRUE;
-                v12->imagelessFramebuffer = VK_FALSE;
+                v12->imagelessFramebuffer = plx_has_ext(pd, VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 v12->uniformBufferStandardLayout = plx_has_ext(pd, VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 v12->separateDepthStencilLayouts = plx_has_ext(pd, VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 v12->hostQueryReset = pd->has_host_query_reset ? VK_TRUE : VK_FALSE;
@@ -1437,10 +1470,17 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
                 VkPhysicalDeviceVulkan13Features* v13 = (VkPhysicalDeviceVulkan13Features*)cur;
                 v13->robustImageAccess = VK_FALSE;
                 v13->synchronization2 = VK_FALSE;
+                v13->dynamicRendering = plx_has_ext(pd, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES: {
-                ((VkPhysicalDeviceImagelessFramebufferFeatures*)cur)->imagelessFramebuffer = VK_FALSE;
+                ((VkPhysicalDeviceImagelessFramebufferFeatures*)cur)->imagelessFramebuffer =
+                    plx_has_ext(pd, VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: {
+                ((VkPhysicalDeviceDynamicRenderingFeatures*)cur)->dynamicRendering =
+                    plx_has_ext(pd, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES: {
@@ -2590,6 +2630,15 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetRenderAreaGranularity(
     if (pGranularity) *pGranularity = (VkExtent2D){ 1, 1 };
 }
 
+static VKAPI_ATTR void VKAPI_CALL plx_vkGetRenderingAreaGranularity(
+    VkDevice device,
+    const VkRenderingAreaInfoKHR* pRenderingAreaInfo,
+    VkExtent2D* pGranularity
+) {
+    (void)device; (void)pRenderingAreaInfo;
+    if (pGranularity) *pGranularity = (VkExtent2D){ 1, 1 };
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateFramebuffer(
     VkDevice device,
     const VkFramebufferCreateInfo* pCreateInfo,
@@ -2606,9 +2655,34 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateFramebuffer(
     plx_bb_append(&bb, &pCreateInfo->width, sizeof(uint32_t));
     plx_bb_append(&bb, &pCreateInfo->height, sizeof(uint32_t));
     plx_bb_append(&bb, &pCreateInfo->layers, sizeof(uint32_t));
-    for (uint32_t i = 0; i < pCreateInfo->attachmentCount; ++i) {
-        uint64_t ivh = (uint64_t)(uintptr_t)pCreateInfo->pAttachments[i];
-        plx_bb_append(&bb, &ivh, sizeof(uint64_t));
+    if (pCreateInfo->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) {
+        const VkFramebufferAttachmentsCreateInfo* att_ci = NULL;
+        for (const VkBaseInStructure* cur = (const VkBaseInStructure*)pCreateInfo->pNext; cur != NULL; cur = cur->pNext) {
+            if (cur->sType == VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO) {
+                att_ci = (const VkFramebufferAttachmentsCreateInfo*)cur;
+                break;
+            }
+        }
+        uint32_t img_info_cnt = (att_ci && att_ci->pAttachmentImageInfos) ? att_ci->attachmentImageInfoCount : 0u;
+        plx_bb_append(&bb, &img_info_cnt, sizeof(uint32_t));
+        for (uint32_t i = 0; i < img_info_cnt; ++i) {
+            const VkFramebufferAttachmentImageInfo* ii = &att_ci->pAttachmentImageInfos[i];
+            uint32_t fmt_cnt = ii->pViewFormats ? ii->viewFormatCount : 0u;
+            plx_bb_append(&bb, &ii->flags, sizeof(uint32_t));
+            plx_bb_append(&bb, &ii->usage, sizeof(uint32_t));
+            plx_bb_append(&bb, &ii->width, sizeof(uint32_t));
+            plx_bb_append(&bb, &ii->height, sizeof(uint32_t));
+            plx_bb_append(&bb, &ii->layerCount, sizeof(uint32_t));
+            plx_bb_append(&bb, &fmt_cnt, sizeof(uint32_t));
+            if (fmt_cnt > 0) {
+                plx_bb_append(&bb, ii->pViewFormats, fmt_cnt * sizeof(VkFormat));
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < pCreateInfo->attachmentCount; ++i) {
+            uint64_t ivh = pCreateInfo->pAttachments ? (uint64_t)(uintptr_t)pCreateInfo->pAttachments[i] : 0ULL;
+            plx_bb_append(&bb, &ivh, sizeof(uint64_t));
+        }
     }
     uint64_t fbh = 0;
     uint32_t rb = 0;
@@ -3070,6 +3144,26 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateGraphicsPipelines(
         plx_bb_append(&bb, &layoutH, sizeof(uint64_t));
         plx_bb_append(&bb, &rpH, sizeof(uint64_t));
         plx_bb_append(&bb, &ci->subpass, sizeof(uint32_t));
+
+        const VkPipelineRenderingCreateInfo* dyn_ren = NULL;
+        for (const VkBaseInStructure* cur = (const VkBaseInStructure*)ci->pNext; cur != NULL; cur = cur->pNext) {
+            if (cur->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) {
+                dyn_ren = (const VkPipelineRenderingCreateInfo*)cur;
+                break;
+            }
+        }
+        uint32_t has_dyn_ren = dyn_ren ? 1u : 0u;
+        plx_bb_append(&bb, &has_dyn_ren, sizeof(uint32_t));
+        if (dyn_ren) {
+            uint32_t col_cnt = dyn_ren->pColorAttachmentFormats ? dyn_ren->colorAttachmentCount : 0u;
+            plx_bb_append(&bb, &dyn_ren->viewMask, sizeof(uint32_t));
+            plx_bb_append(&bb, &col_cnt, sizeof(uint32_t));
+            plx_bb_append(&bb, &dyn_ren->depthAttachmentFormat, sizeof(uint32_t));
+            plx_bb_append(&bb, &dyn_ren->stencilAttachmentFormat, sizeof(uint32_t));
+            if (col_cnt > 0) {
+                plx_bb_append(&bb, dyn_ren->pColorAttachmentFormats, col_cnt * sizeof(VkFormat));
+            }
+        }
     }
 
     uint64_t* out_pipes = (uint64_t*)calloc(createInfoCount, sizeof(uint64_t));
@@ -3718,6 +3812,19 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdBeginRenderPass(
     if (pRenderPassBegin->clearValueCount > 0 && pRenderPassBegin->pClearValues) {
         plx_bb_append(&bb, pRenderPassBegin->pClearValues, pRenderPassBegin->clearValueCount * sizeof(VkClearValue));
     }
+    const VkRenderPassAttachmentBeginInfo* att_bi = NULL;
+    for (const VkBaseInStructure* cur = (const VkBaseInStructure*)pRenderPassBegin->pNext; cur != NULL; cur = cur->pNext) {
+        if (cur->sType == VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO) {
+            att_bi = (const VkRenderPassAttachmentBeginInfo*)cur;
+            break;
+        }
+    }
+    uint32_t att_begin_cnt = (att_bi && att_bi->pAttachments) ? att_bi->attachmentCount : 0u;
+    plx_bb_append(&bb, &att_begin_cnt, sizeof(uint32_t));
+    for (uint32_t i = 0; i < att_begin_cnt; ++i) {
+        uint64_t ivh = (uint64_t)(uintptr_t)att_bi->pAttachments[i];
+        plx_bb_append(&bb, &ivh, sizeof(uint64_t));
+    }
     plx_cmd_emit(cb, CMD_BEGIN_RENDER_PASS, bb.data, bb.size);
     free(bb.data);
 }
@@ -3755,6 +3862,59 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkCmdEndRenderPass2(
 ) {
     (void)pSubpassEndInfo;
     plx_vkCmdEndRenderPass(commandBuffer);
+}
+
+static void plx_bb_append_rendering_att(PlxByteBuf* bb, const VkRenderingAttachmentInfo* att) {
+    uint64_t ivh = (uint64_t)(uintptr_t)att->imageView;
+    uint32_t layout = (uint32_t)att->imageLayout;
+    uint32_t rmode = (uint32_t)att->resolveMode;
+    uint64_t rivh = (uint64_t)(uintptr_t)att->resolveImageView;
+    uint32_t rlayout = (uint32_t)att->resolveImageLayout;
+    uint32_t lop = (uint32_t)att->loadOp;
+    uint32_t sop = (uint32_t)att->storeOp;
+    plx_bb_append(bb, &ivh, sizeof(uint64_t));
+    plx_bb_append(bb, &layout, sizeof(uint32_t));
+    plx_bb_append(bb, &rmode, sizeof(uint32_t));
+    plx_bb_append(bb, &rivh, sizeof(uint64_t));
+    plx_bb_append(bb, &rlayout, sizeof(uint32_t));
+    plx_bb_append(bb, &lop, sizeof(uint32_t));
+    plx_bb_append(bb, &sop, sizeof(uint32_t));
+    plx_bb_append(bb, &att->clearValue, sizeof(VkClearValue));
+}
+
+static VKAPI_ATTR void VKAPI_CALL plx_vkCmdBeginRendering(
+    VkCommandBuffer commandBuffer,
+    const VkRenderingInfo* pRenderingInfo
+) {
+    PocketLxCommandBuffer* cb = (PocketLxCommandBuffer*)commandBuffer;
+    if (!cb || !pRenderingInfo) return;
+    PlxByteBuf bb = { 0 };
+    uint32_t flags = pRenderingInfo->flags;
+    uint32_t col_cnt = pRenderingInfo->pColorAttachments ? pRenderingInfo->colorAttachmentCount : 0u;
+    plx_bb_append(&bb, &flags, sizeof(uint32_t));
+    plx_bb_append(&bb, &pRenderingInfo->renderArea, sizeof(VkRect2D));
+    plx_bb_append(&bb, &pRenderingInfo->layerCount, sizeof(uint32_t));
+    plx_bb_append(&bb, &pRenderingInfo->viewMask, sizeof(uint32_t));
+    plx_bb_append(&bb, &col_cnt, sizeof(uint32_t));
+    for (uint32_t i = 0; i < col_cnt; ++i) {
+        plx_bb_append_rendering_att(&bb, &pRenderingInfo->pColorAttachments[i]);
+    }
+    uint32_t has_depth = pRenderingInfo->pDepthAttachment ? 1u : 0u;
+    plx_bb_append(&bb, &has_depth, sizeof(uint32_t));
+    if (has_depth) {
+        plx_bb_append_rendering_att(&bb, pRenderingInfo->pDepthAttachment);
+    }
+    uint32_t has_stencil = pRenderingInfo->pStencilAttachment ? 1u : 0u;
+    plx_bb_append(&bb, &has_stencil, sizeof(uint32_t));
+    if (has_stencil) {
+        plx_bb_append_rendering_att(&bb, pRenderingInfo->pStencilAttachment);
+    }
+    plx_cmd_emit(cb, CMD_BEGIN_RENDERING, bb.data, bb.size);
+    free(bb.data);
+}
+
+static VKAPI_ATTR void VKAPI_CALL plx_vkCmdEndRendering(VkCommandBuffer commandBuffer) {
+    plx_cmd_emit((PocketLxCommandBuffer*)commandBuffer, CMD_END_RENDERING, NULL, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkCmdBindPipeline(
@@ -5405,6 +5565,8 @@ static const PlxProcEntry g_device_procs[] = {
     { "vkCreateRenderPass2KHR", (PFN_vkVoidFunction)plx_vkCreateRenderPass2 },
     { "vkDestroyRenderPass", (PFN_vkVoidFunction)plx_vkDestroyRenderPass },
     { "vkGetRenderAreaGranularity", (PFN_vkVoidFunction)plx_vkGetRenderAreaGranularity },
+    { "vkGetRenderingAreaGranularity", (PFN_vkVoidFunction)plx_vkGetRenderingAreaGranularity },
+    { "vkGetRenderingAreaGranularityKHR", (PFN_vkVoidFunction)plx_vkGetRenderingAreaGranularity },
     { "vkCreateFramebuffer", (PFN_vkVoidFunction)plx_vkCreateFramebuffer },
     { "vkDestroyFramebuffer", (PFN_vkVoidFunction)plx_vkDestroyFramebuffer },
     { "vkCreateDescriptorSetLayout", (PFN_vkVoidFunction)plx_vkCreateDescriptorSetLayout },
@@ -5465,6 +5627,10 @@ static const PlxProcEntry g_device_procs[] = {
     { "vkCmdEndRenderPass", (PFN_vkVoidFunction)plx_vkCmdEndRenderPass },
     { "vkCmdEndRenderPass2", (PFN_vkVoidFunction)plx_vkCmdEndRenderPass2 },
     { "vkCmdEndRenderPass2KHR", (PFN_vkVoidFunction)plx_vkCmdEndRenderPass2 },
+    { "vkCmdBeginRendering", (PFN_vkVoidFunction)plx_vkCmdBeginRendering },
+    { "vkCmdBeginRenderingKHR", (PFN_vkVoidFunction)plx_vkCmdBeginRendering },
+    { "vkCmdEndRendering", (PFN_vkVoidFunction)plx_vkCmdEndRendering },
+    { "vkCmdEndRenderingKHR", (PFN_vkVoidFunction)plx_vkCmdEndRendering },
     { "vkCmdBindPipeline", (PFN_vkVoidFunction)plx_vkCmdBindPipeline },
     { "vkCmdBindDescriptorSets", (PFN_vkVoidFunction)plx_vkCmdBindDescriptorSets },
     { "vkCmdBindVertexBuffers", (PFN_vkVoidFunction)plx_vkCmdBindVertexBuffers },
@@ -5625,7 +5791,11 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL plx_vkGetInstanceProcAddr(VkInst
     if (fn) return fn;
     fn = plx_lookup_proc(g_physdev_procs, sizeof(g_physdev_procs) / sizeof(g_physdev_procs[0]), pName);
     if (fn) return fn;
-    return plx_lookup_proc(g_device_procs, sizeof(g_device_procs) / sizeof(g_device_procs[0]), pName);
+    fn = plx_lookup_proc(g_device_procs, sizeof(g_device_procs) / sizeof(g_device_procs[0]), pName);
+    if (!fn && plx_trace_enabled()) {
+        fprintf(stderr, "[pocketlx_icd] missing proc: %s (instance=%p)\n", pName, (void*)instance);
+    }
+    return fn;
 }
 
 PLX_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t* pSupportedVersion) {

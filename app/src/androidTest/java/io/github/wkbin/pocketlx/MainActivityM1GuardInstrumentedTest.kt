@@ -2,18 +2,17 @@ package io.github.wkbin.pocketlx
 
 import android.content.Context
 import android.content.Intent
+import android.view.View
+import android.widget.EditText
+import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.action.ViewActions.click
-import androidx.test.espresso.assertion.ViewAssertions.matches
-import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
-import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,6 +38,16 @@ class MainActivityM1GuardInstrumentedTest {
         device.waitForIdle(2_000L)
     }
 
+    private fun assertViewShown(scenario: ActivityScenario<MainActivity>, viewId: Int, label: String) {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        var shown = false
+        scenario.onActivity { activity ->
+            val view = activity.findViewById<View>(viewId)
+            shown = view != null && view.visibility == View.VISIBLE && view.isShown
+        }
+        assertTrue("Expected $label to be visible/shown", shown)
+    }
+
     @Test
     fun skipOnboardingExtraKeepsMainActivityActiveWithoutRedirect() {
         bringAppToForeground()
@@ -46,12 +55,25 @@ class MainActivityM1GuardInstrumentedTest {
             putExtra("skip_onboarding", true)
         }
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            onView(withId(R.id.btnSelfTest)).check(matches(isDisplayed()))
-            onView(withId(R.id.btnTabTerminal)).check(matches(isDisplayed()))
-            onView(withId(R.id.btnTabDesktop)).check(matches(isDisplayed()))
-            onView(withId(R.id.btnTabTerminal)).perform(click())
-            onView(withId(R.id.etCommand)).check(matches(isDisplayed()))
+            assertViewShown(scenario, R.id.btnSelfTest, "btnSelfTest")
+            assertViewShown(scenario, R.id.btnTabTerminal, "btnTabTerminal")
+            assertViewShown(scenario, R.id.btnTabDesktop, "btnTabDesktop")
+
+            scenario.onActivity { activity ->
+                val tabTerminal = activity.findViewById<View>(R.id.btnTabTerminal)
+                assertTrue("btnTabTerminal must be clickable", tabTerminal.isEnabled)
+                tabTerminal.performClick()
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+            var etCommandOk = false
+            scenario.onActivity { activity ->
+                val et = activity.findViewById<EditText>(R.id.etCommand)
+                etCommandOk = et != null && et.visibility == View.VISIBLE && et.isShown
+            }
+            assertTrue("Expected etCommand to be visible after clicking Terminal tab", etCommandOk)
         }
     }
 
@@ -63,9 +85,16 @@ class MainActivityM1GuardInstrumentedTest {
             putExtra("run_selftest", true)
         }
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            onView(withId(R.id.btnSelfTest)).check(matches(isDisplayed()))
-            onView(withId(R.id.tvOutput)).check(matches(isDisplayed()))
+            assertViewShown(scenario, R.id.btnSelfTest, "btnSelfTest")
+            assertViewShown(scenario, R.id.tvOutput, "tvOutput")
+
+            var outputText = ""
+            scenario.onActivity { activity ->
+                outputText = activity.findViewById<TextView>(R.id.tvOutput).text?.toString().orEmpty()
+            }
+            assertTrue("Expected tvOutput to be populated", outputText.isNotBlank())
         }
     }
 }

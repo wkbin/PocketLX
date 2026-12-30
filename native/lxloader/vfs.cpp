@@ -10,6 +10,7 @@ char g_guest_exec[kPathMax] = {};
 char g_host_exec[kPathMax] = {};
 bool g_seccomp_inherited = false;
 uint64_t g_host_pagesz = 4096;
+uint64_t g_guest_pagesz = 4096;
 
 static volatile uint64_t g_arena_base_u64 = 0;
 static volatile uint64_t g_arena_bitmap = 0;

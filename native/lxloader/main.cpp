@@ -4,6 +4,7 @@
 #include "seccomp_filter.h"
 #include "sigsys_handler.h"
 #include "elf_loader.h"
+#include "page_emu.h"
 
 namespace lx {
 
@@ -140,7 +141,9 @@ static uint64_t build_guest_stack(int guest_argc, char** guest_argv,
                                   const LoadedImage& main_img,
                                   const LoadedImage* interp_img,
                                   const char* execfn_guest,
-                                  const HostAuxInfo& host_aux) {
+                                  const HostAuxInfo& host_aux,
+                                  uint64_t* out_stack_base,
+                                  size_t* out_stack_size) {
     constexpr size_t kStackSize = 8 * 1024 * 1024;
     long mem = lx_sys_mmap(nullptr, kStackSize, LX_PROT_READ | LX_PROT_WRITE,
                            LX_MAP_PRIVATE | LX_MAP_ANONYMOUS, -1, 0);
@@ -148,6 +151,8 @@ static uint64_t build_guest_stack(int guest_argc, char** guest_argv,
 
     // Guard page at bottom of stack
     lx_sys_mprotect(reinterpret_cast<void*>(mem), g_host_pagesz, LX_PROT_NONE);
+    if (out_stack_base) *out_stack_base = static_cast<uint64_t>(mem);
+    if (out_stack_size) *out_stack_size = kStackSize;
 
     uint64_t sp = static_cast<uint64_t>(mem) + kStackSize;
 
@@ -205,7 +210,7 @@ static uint64_t build_guest_stack(int guest_argc, char** guest_argv,
     push_aux(LX_AT_PHDR,     main_img.phdr);
     push_aux(LX_AT_PHENT,    main_img.phent);
     push_aux(LX_AT_PHNUM,    main_img.phnum);
-    push_aux(LX_AT_PAGESZ,   g_host_pagesz);
+    push_aux(LX_AT_PAGESZ,   g_guest_pagesz);
     push_aux(LX_AT_BASE,     interp_img ? interp_img->base : 0);
     push_aux(LX_AT_FLAGS,    0);
     push_aux(LX_AT_ENTRY,    main_img.entry);
@@ -422,7 +427,19 @@ extern "C" void __attribute__((noreturn)) lx_main(uint64_t* initial_sp) {
         lx_dbg_kv("interp_host", interp_host);
     }
 
-    // 6. Strip internal __POCKETLX_* vars from guest-visible envp
+    // 6. Determine guest page size (4KB on x86_64 or 4KB-aligned ELFs even on ps16k hosts)
+    g_guest_pagesz = g_host_pagesz;
+    if (g_host_pagesz > 4096) {
+#if defined(__x86_64__)
+        g_guest_pagesz = 4096;
+#else
+        if (main_img.has_4k_palign || (interp_ptr && interp_ptr->has_4k_palign)) {
+            g_guest_pagesz = 4096;
+        }
+#endif
+    }
+
+    // 7. Strip internal __POCKETLX_* vars from guest-visible envp
     char* clean_envp[512];
     int clean_envc = 0;
     for (int i = 0; envp[i] != nullptr && clean_envc < 511; ++i) {
@@ -431,16 +448,29 @@ extern "C" void __attribute__((noreturn)) lx_main(uint64_t* initial_sp) {
     }
     clean_envp[clean_envc] = nullptr;
 
-    // 7. Build fresh aligned guest stack
+    // 8. Build fresh aligned guest stack
+    uint64_t stack_base = 0;
+    size_t stack_size = 0;
     uint64_t guest_sp = build_guest_stack(guest_argc, guest_argv, clean_envp, clean_envc,
-                                          main_img, interp_ptr, g_guest_exec, host_aux);
+                                          main_img, interp_ptr, g_guest_exec, host_aux,
+                                          &stack_base, &stack_size);
     uint64_t entry_pc = interp_ptr ? interp_ptr->entry : main_img.entry;
 
-    // 8. Install SIGSYS handler (always per-execve because execve resets signal handlers).
+    // 8b. Initialize 4KB-on-16KB page tracker when guest page size < host page size
+    if (g_host_pagesz > g_guest_pagesz) {
+        if (page_emu_init() < 0) lx_fatal("failed to init 4K-on-16K page tracker");
+        page_emu_register_image(main_img);
+        if (interp_ptr) page_emu_register_image(*interp_ptr);
+        page_emu_register_range(stack_base, stack_base + g_host_pagesz, LX_PROT_NONE);
+        page_emu_register_range(stack_base + g_host_pagesz, stack_base + stack_size,
+                                LX_PROT_READ | LX_PROT_WRITE);
+    }
+
+    // 9. Install SIGSYS handler (always per-execve because execve resets signal handlers).
     long sr = install_sigsys_handler();
     if (sr < 0) lx_fatal("failed to install SIGSYS handler", sr);
 
-    // 9. Install seccomp-bpf traplist once per process tree.
+    // 10. Install seccomp-bpf traplist once per process tree.
     if (!g_seccomp_inherited) {
         long br = install_seccomp_filter();
         if (br < 0) lx_fatal("failed to install seccomp filter", br);
