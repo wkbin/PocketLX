@@ -74,6 +74,7 @@ long install_seccomp_filter() {
         NR_shmat,
         NR_shmdt,
         NR_bind,
+        NR_accept,
         NR_connect,
         NR_getsockname,
         NR_getpeername,

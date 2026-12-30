@@ -1313,9 +1313,16 @@ struct PocketLxGpuServer::Impl {
                         !hasEnabledDeviceExt(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME)) {
                         continue;
                     }
+                    if (std::strcmp(ext.extensionName, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0 &&
+                        !hasEnabledDeviceExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) {
+                        continue;
+                    }
                     exts.push_back(ext);
                 }
-                uint32_t outCnt = static_cast<uint32_t>(exts.size());
+                const uint32_t maxOut = (respCap > sizeof(uint32_t))
+                    ? static_cast<uint32_t>((respCap - sizeof(uint32_t)) / sizeof(VkExtensionProperties))
+                    : 0u;
+                uint32_t outCnt = std::min(static_cast<uint32_t>(exts.size()), maxOut);
                 w.writePod(outCnt);
                 if (outCnt > 0) w.writeBytes(exts.data(), outCnt * sizeof(VkExtensionProperties));
                 outRespBytes = w.bytesWritten();

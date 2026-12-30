@@ -674,10 +674,13 @@ bool GpuPresenter::Impl::initVulkan() {
     tlQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
     VkPhysicalDeviceHostQueryResetFeatures hqQuery{};
     hqQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
+    VkPhysicalDeviceRobustness2FeaturesEXT rob2Query{};
+    rob2Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
 
     const bool hasEdsExt = chosenAvailDevExts.count(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) > 0;
     const bool hasTlExt = chosenAvailDevExts.count(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) > 0;
     const bool hasHqExt = chosenAvailDevExts.count(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) > 0;
+    const bool hasRob2Ext = chosenAvailDevExts.count(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) > 0;
 
     if (pfnGetPhysDevFeats2) {
         VkPhysicalDeviceFeatures2 feats2{};
@@ -695,6 +698,10 @@ bool GpuPresenter::Impl::initVulkan() {
             *pNextTail = &hqQuery;
             pNextTail = &hqQuery.pNext;
         }
+        if (hasRob2Ext) {
+            *pNextTail = &rob2Query;
+            pNextTail = &rob2Query.pNext;
+        }
         pfnGetPhysDevFeats2(physDevice, &feats2);
     }
 
@@ -709,6 +716,12 @@ bool GpuPresenter::Impl::initVulkan() {
     VkPhysicalDeviceHostQueryResetFeatures hqEnable{};
     hqEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
     hqEnable.hostQueryReset = VK_TRUE;
+
+    VkPhysicalDeviceRobustness2FeaturesEXT rob2Enable{};
+    rob2Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+    rob2Enable.robustBufferAccess2 = rob2Query.robustBufferAccess2;
+    rob2Enable.robustImageAccess2 = rob2Query.robustImageAccess2;
+    rob2Enable.nullDescriptor = rob2Query.nullDescriptor;
 
     void* devPNext = nullptr;
     void** devPNextTail = &devPNext;
@@ -726,6 +739,11 @@ bool GpuPresenter::Impl::initVulkan() {
         if (hasHqExt) reqDevExts.push_back(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
         *devPNextTail = &hqEnable;
         devPNextTail = &hqEnable.pNext;
+    }
+    if (hasRob2Ext && rob2Query.nullDescriptor == VK_TRUE) {
+        reqDevExts.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+        *devPNextTail = &rob2Enable;
+        devPNextTail = &rob2Enable.pNext;
     }
 
     float queuePrio = 1.0f;

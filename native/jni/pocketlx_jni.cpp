@@ -163,6 +163,11 @@ Java_io_github_wkbin_pocketlx_PocketLxNative_nativeSpawn(
             close(slaveFd);
         }
 
+        // Close inherited host FDs (Binder, ashmem, sockets, etc.) before execve.
+        for (int fd = 3; fd < 4096; ++fd) {
+            close(fd);
+        }
+
         // Start inside rootfs
         if (chdir(rootfsPath.c_str()) != 0) {
             const char msg[] = "[PocketLX] chdir(rootfs) failed\n";

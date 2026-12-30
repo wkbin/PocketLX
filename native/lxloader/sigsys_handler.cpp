@@ -1036,6 +1036,10 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                                           reinterpret_cast<lx_sockaddr_un*>(a1),
                                           reinterpret_cast<uint32_t*>(a2));
 
+        case NR_accept:
+            return lx_raw_syscall6(NR_accept4, static_cast<long>(a0),
+                                   static_cast<long>(a1), static_cast<long>(a2), 0);
+
         case NR_rt_sigaction: {
             if (static_cast<int>(a0) == LX_SIGSYS) {
                 return 0; // protect lxkernel SIGSYS handler

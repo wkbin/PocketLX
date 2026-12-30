@@ -116,7 +116,7 @@ typedef struct VkXlibSurfaceCreateInfoKHR {
 #define PLX_EXPORT __attribute__((visibility("default")))
 #define PLX_GPU_SOCKET_DEFAULT "/tmp/.pocketlx_gpu"
 #define PLX_MAX_SWAPCHAIN_IMAGES 8u
-#define PLX_MAX_CACHED_EXTS 256u
+#define PLX_MAX_CACHED_EXTS 512u
 
 #ifndef SYS_memfd_create
 #if defined(__aarch64__)
@@ -670,6 +670,7 @@ struct PocketLxPhysicalDevice {
     bool has_host_timeline_sem;
     bool has_host_ext_dyn_state;
     bool has_host_query_reset;
+    bool has_host_robustness2;
 };
 
 typedef struct PocketLxMemory {
@@ -1024,6 +1025,7 @@ static void plx_ensure_pd_exts(PocketLxPhysicalDevice* pd) {
     pd->has_host_timeline_sem = false;
     pd->has_host_ext_dyn_state = false;
     pd->has_host_query_reset = false;
+    pd->has_host_robustness2 = false;
 
     uint32_t cap = (uint32_t)(sizeof(uint32_t) + PLX_MAX_CACHED_EXTS * sizeof(VkExtensionProperties));
     uint8_t* buf = (uint8_t*)malloc(cap);
@@ -1043,6 +1045,9 @@ static void plx_ensure_pd_exts(PocketLxPhysicalDevice* pd) {
                     pd->has_host_ext_dyn_state = true;
                 } else if (strcmp(nm, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) == 0) {
                     pd->has_host_query_reset = true;
+                } else if (strcmp(nm, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0 ||
+                           strcmp(nm, "VK_KHR_robustness2") == 0) {
+                    pd->has_host_robustness2 = true;
                 }
                 plx_add_ext_unique(pd, nm, host_exts[i].specVersion);
             }
@@ -1055,6 +1060,15 @@ static void plx_ensure_pd_exts(PocketLxPhysicalDevice* pd) {
     for (size_t i = 0; i < n_base; ++i) {
         plx_add_ext_unique(pd, g_zink_baseline_exts[i].extensionName, g_zink_baseline_exts[i].specVersion);
     }
+}
+
+static bool plx_has_ext(PocketLxPhysicalDevice* pd, const char* name) {
+    if (!pd || !name) return false;
+    plx_ensure_pd_exts(pd);
+    for (uint32_t i = 0; i < pd->ext_count; ++i) {
+        if (strcmp(pd->exts[i].extensionName, name) == 0) return true;
+    }
+    return false;
 }
 
 /* =========================================================================
@@ -1263,6 +1277,25 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceProperties2(
                 v11->maxMemoryAllocationSize = 1024ULL * 1024ULL * 1024ULL;
                 break;
             }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES: {
+                VkPhysicalDeviceVulkan12Properties* v12p = (VkPhysicalDeviceVulkan12Properties*)cur;
+                v12p->driverID = (pd->props.vendorID == 0x5143u) ? VK_DRIVER_ID_QUALCOMM_PROPRIETARY : VK_DRIVER_ID_ARM_PROPRIETARY;
+                snprintf(v12p->driverName, sizeof(v12p->driverName), "PocketLX GPU Bridge");
+                snprintf(v12p->driverInfo, sizeof(v12p->driverInfo), "%s", pd->props.deviceName);
+                v12p->conformanceVersion = (VkConformanceVersion){ 1, 3, 0, 0 };
+                v12p->supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+                v12p->supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+                v12p->independentResolveNone = VK_TRUE;
+                v12p->independentResolve = VK_TRUE;
+                v12p->maxTimelineSemaphoreValueDifference = 0x7FFFFFFFULL;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT: {
+                VkPhysicalDeviceRobustness2PropertiesEXT* r2p = (VkPhysicalDeviceRobustness2PropertiesEXT*)cur;
+                r2p->robustStorageBufferAccessSizeAlignment = 4;
+                r2p->robustUniformBufferAccessSizeAlignment = 256;
+                break;
+            }
             default:
                 break;
         }
@@ -1315,6 +1348,48 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES: {
                 ((VkPhysicalDeviceVulkan11Features*)cur)->shaderDrawParameters = VK_TRUE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
+                VkPhysicalDeviceVulkan12Features* v12 = (VkPhysicalDeviceVulkan12Features*)cur;
+                v12->scalarBlockLayout = VK_TRUE;
+                v12->imagelessFramebuffer = plx_has_ext(pd, VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                v12->uniformBufferStandardLayout = plx_has_ext(pd, VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                v12->separateDepthStencilLayouts = plx_has_ext(pd, VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                v12->hostQueryReset = pd->has_host_query_reset ? VK_TRUE : VK_FALSE;
+                v12->timelineSemaphore = pd->has_host_timeline_sem ? VK_TRUE : VK_FALSE;
+                v12->bufferDeviceAddress = plx_has_ext(pd, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES: {
+                VkPhysicalDeviceVulkan13Features* v13 = (VkPhysicalDeviceVulkan13Features*)cur;
+                v13->robustImageAccess = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
+                v13->synchronization2 = plx_has_ext(pd, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES: {
+                ((VkPhysicalDeviceImagelessFramebufferFeatures*)cur)->imagelessFramebuffer =
+                    plx_has_ext(pd, VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES: {
+                VkPhysicalDeviceBufferDeviceAddressFeatures* bda = (VkPhysicalDeviceBufferDeviceAddressFeatures*)cur;
+                bda->bufferDeviceAddress = plx_has_ext(pd, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                bda->bufferDeviceAddressCaptureReplay = VK_FALSE;
+                bda->bufferDeviceAddressMultiDevice = VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT: {
+                ((VkPhysicalDeviceExtendedDynamicState2FeaturesEXT*)cur)->extendedDynamicState2 =
+                    plx_has_ext(pd, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT: {
+                VkPhysicalDeviceRobustness2FeaturesEXT* r2 = (VkPhysicalDeviceRobustness2FeaturesEXT*)cur;
+                VkBool32 has_r2 = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
+                r2->robustBufferAccess2 = has_r2;
+                r2->robustImageAccess2 = has_r2;
+                r2->nullDescriptor = has_r2;
                 break;
             }
             default:
