@@ -123,7 +123,7 @@ class OnboardingFlowInstrumentedTest {
             onView(withId(R.id.tvStepIndicator)).check(matches(withText(containsString("Step 4 of 5"))))
             onView(withText(containsString("PointerCapture"))).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText(containsString("Virtual Trackpad"))).perform(scrollTo()).check(matches(isDisplayed()))
-            onView(withText(containsString("DP Alt Mode"))).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText(containsString("DP Alt Mode External Display"))).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText(containsString("Chinese IME"))).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withId(R.id.btnStep4Next)).perform(scrollTo(), click())
 

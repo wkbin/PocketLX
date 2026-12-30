@@ -76,11 +76,13 @@ sync_runtime_symlinks() {
     local sock
     for sock in wayland-0 .pocketlx_gpu .pocketlx_ime .pocketlx_clip; do
         if [ -e "/tmp/${sock}" ] || [ -S "/tmp/${sock}" ]; then
-            ln -sf "/tmp/${sock}" "/tmp/runtime-root/${sock}"
+            ln -sf "../${sock}" "${XDG_RUNTIME_DIR}/${sock}"
         fi
     done
-    if [ "$WAYLAND_DISPLAY" != "wayland-0" ] && { [ -e "/tmp/${WAYLAND_DISPLAY}" ] || [ -S "/tmp/${WAYLAND_DISPLAY}" ]; }; then
-        ln -sf "/tmp/${WAYLAND_DISPLAY}" "/tmp/runtime-root/${WAYLAND_DISPLAY}"
+    if [ "$WAYLAND_DISPLAY" != "wayland-0" ]; then
+        if [ -e "/tmp/${WAYLAND_DISPLAY}" ] || [ -S "/tmp/${WAYLAND_DISPLAY}" ]; then
+            ln -sf "../${WAYLAND_DISPLAY}" "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}"
+        fi
     fi
 }
 

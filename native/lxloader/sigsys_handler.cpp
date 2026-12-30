@@ -400,8 +400,10 @@ static long handle_af_unix(ScopedScratch& scratch, long nr, int sockfd,
 
     char* host_path = scratch.p2();
     char* norm_guest = scratch.p3();
+    bool is_bind = (nr == NR_bind);
+    bool follow = !is_bind;
     long r = vfs_resolve_path(LX_AT_FDCWD, guest_path, host_path, kPathMax,
-                              false, norm_guest, kPathMax, scratch.vfs_scratch());
+                              follow, norm_guest, kPathMax, scratch.vfs_scratch());
     if (r < 0) return r;
 
     size_t hlen = lx_strlen(host_path);
