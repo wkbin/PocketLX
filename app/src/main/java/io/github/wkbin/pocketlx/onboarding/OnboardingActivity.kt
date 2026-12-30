@@ -65,6 +65,7 @@ class OnboardingActivity : AppCompatActivity() {
     private var mirrorDrawerExpanded = false
     private var lastGpuRawJson: String = ""
     private var lastGpuSummary: String = "检测中…"
+    private var lastGpuShortLabel: String = "检测中…"
     private var pendingImportUri: Uri? = null
     private var selectedDesktop: DesktopEnvironment = DesktopEnvironment.XFCE
 
@@ -89,7 +90,6 @@ class OnboardingActivity : AppCompatActivity() {
     private lateinit var llReadinessItems: LinearLayout
     private lateinit var btnStep1Recheck: Button
     private lateinit var btnStep1Continue: Button
-    private lateinit var btnStep1AlpineFallback: Button
 
     // Step 2: Install + collapsible Mirror/Offline drawer
     private lateinit var cardDesktopXfce: MaterialCardView
@@ -98,15 +98,14 @@ class OnboardingActivity : AppCompatActivity() {
     private lateinit var tvDesktopKdeTitle: TextView
     private lateinit var tvInstallSourceInfo: TextView
     private lateinit var tvInstallStage: TextView
+    private lateinit var llInstallProgress: LinearLayout
     private lateinit var progressInstall: LinearProgressIndicator
     private lateinit var tvInstallPercent: TextView
     private lateinit var tvInstallSpeed: TextView
     private lateinit var tvInstallEta: TextView
     private lateinit var tvInstallBytes: TextView
-    private lateinit var tvSha256Status: TextView
     private lateinit var btnStartInstall: Button
     private lateinit var btnCancelInstall: Button
-    private lateinit var btnSkipToAlpine: Button
     private lateinit var btnToggleMirrorOptions: Button
     private lateinit var cardMirrorAdvanced: MaterialCardView
     private lateinit var tvMirrorProbeStatus: TextView
@@ -231,7 +230,6 @@ class OnboardingActivity : AppCompatActivity() {
         llReadinessItems = findViewById(R.id.llReadinessItems)
         btnStep1Recheck = findViewById(R.id.btnStep1Recheck)
         btnStep1Continue = findViewById(R.id.btnStep1Continue)
-        btnStep1AlpineFallback = findViewById(R.id.btnStep1AlpineFallback)
 
         cardDesktopXfce = findViewById(R.id.cardDesktopXfce)
         cardDesktopKde = findViewById(R.id.cardDesktopKde)
@@ -239,15 +237,14 @@ class OnboardingActivity : AppCompatActivity() {
         tvDesktopKdeTitle = findViewById(R.id.tvDesktopKdeTitle)
         tvInstallSourceInfo = findViewById(R.id.tvInstallSourceInfo)
         tvInstallStage = findViewById(R.id.tvInstallStage)
+        llInstallProgress = findViewById(R.id.llInstallProgress)
         progressInstall = findViewById(R.id.progressInstall)
         tvInstallPercent = findViewById(R.id.tvInstallPercent)
         tvInstallSpeed = findViewById(R.id.tvInstallSpeed)
         tvInstallEta = findViewById(R.id.tvInstallEta)
         tvInstallBytes = findViewById(R.id.tvInstallBytes)
-        tvSha256Status = findViewById(R.id.tvSha256Status)
         btnStartInstall = findViewById(R.id.btnStartInstall)
         btnCancelInstall = findViewById(R.id.btnCancelInstall)
-        btnSkipToAlpine = findViewById(R.id.btnSkipToAlpine)
         btnToggleMirrorOptions = findViewById(R.id.btnToggleMirrorOptions)
         cardMirrorAdvanced = findViewById(R.id.cardMirrorAdvanced)
         tvMirrorProbeStatus = findViewById(R.id.tvMirrorProbeStatus)
@@ -299,7 +296,6 @@ class OnboardingActivity : AppCompatActivity() {
                 showStep(2)
             }
         }
-        btnStep1AlpineFallback.setOnClickListener { showStep(3) }
 
         // Step 2: Install & Collapsible Mirror Drawer
         selectedDesktop = if (rootfsManager.isUbuntuInstalled()) {
@@ -389,11 +385,6 @@ class OnboardingActivity : AppCompatActivity() {
             btnCancelInstall.isEnabled = false
             tvInstallStage.text = "正在暂停…"
         }
-        btnSkipToAlpine.setOnClickListener {
-            if (!installInProgress.get()) {
-                showStep(3)
-            }
-        }
         findViewById<Button>(R.id.btnRetryInstall).setOnClickListener {
             val uri = pendingImportUri
             if (uri != null) {
@@ -429,9 +420,6 @@ class OnboardingActivity : AppCompatActivity() {
         btnLaunchUbuntu.setOnClickListener { finishWithMode(MODE_UBUNTU) }
         btnLaunchAlpine.setOnClickListener { finishWithMode(MODE_ALPINE) }
         findViewById<Button>(R.id.btnStep5Back).setOnClickListener { showStep(2) }
-        findViewById<Button>(R.id.btnStep5Diagnostics).setOnClickListener {
-            exportAndShowDiagnostics()
-        }
     }
 
     private fun showStep(step: Int) {
@@ -480,6 +468,12 @@ class OnboardingActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 lastGpuRawJson = report.gpuRawJson
                 lastGpuSummary = report.gpuInfo.toSummary()
+                lastGpuShortLabel = if (report.evaluation.hasHardwareGpu) {
+                    val gpuDevice = report.gpuInfo.device.ifBlank { report.gpuInfo.vendor }
+                    "${report.gpuInfo.backend.uppercase(Locale.US)} · $gpuDevice"
+                } else {
+                    "未就绪"
+                }
                 progressReadiness.visibility = View.GONE
                 btnStep1Recheck.isEnabled = true
 
@@ -502,7 +496,7 @@ class OnboardingActivity : AppCompatActivity() {
                 btnStep1Continue.text = when {
                     rootfsManager.isUbuntuInstalled() -> getString(R.string.step1_continue_installed)
                     eval.ubuntuReady -> getString(R.string.step1_continue)
-                    else -> "继续（可查看或本地导入）"
+                    else -> "继续"
                 }
             }
         }
@@ -702,6 +696,13 @@ class OnboardingActivity : AppCompatActivity() {
         else -> preset.name
     }
 
+    private fun shortMirrorName(preset: MirrorPreset): String = when (preset.id) {
+        MirrorConfig.PRESET_GH_PROXY.id -> "国内加速"
+        MirrorConfig.PRESET_GITHUB_DIRECT.id -> "GitHub"
+        "custom" -> "自定义"
+        else -> preset.name
+    }
+
     private fun friendlyAptName(apt: AptMirrorPreset): String = when (apt.id) {
         MirrorConfig.APT_TUNA.id -> "清华 TUNA"
         MirrorConfig.APT_USTC.id -> "中科大 USTC"
@@ -713,19 +714,10 @@ class OnboardingActivity : AppCompatActivity() {
         val apt = currentSelectedAptMirror()
         val uri = pendingImportUri
         val text = if (uri != null) {
-            "本地镜像导入：${uri.lastPathSegment ?: uri}\n软件源：${friendlyAptName(apt)}"
+            "本地镜像：${uri.lastPathSegment ?: uri} · 软件源：${friendlyAptName(apt)}"
         } else {
             val mirror = currentSelectedImageMirror()
-            if (mirror.id == "custom") {
-                val urlDisplay = if (OnboardingPrefs.isValidMirrorUrl(mirror.baseUrl)) {
-                    MirrorConfig.buildArchiveUrl(mirror, desktop = selectedDesktop)
-                } else {
-                    "未填写有效地址"
-                }
-                "当前下载源：自定义镜像（$urlDisplay）\n软件源：${friendlyAptName(apt)}"
-            } else {
-                "桌面：${selectedDesktop.shortName} · 下载源：${friendlyMirrorName(mirror)} · 软件源：${friendlyAptName(apt)}"
-            }
+            "下载源：${shortMirrorName(mirror)} · 软件源：${friendlyAptName(apt)}"
         }
         tvInstallSourceInfo.text = text
     }
@@ -794,36 +786,19 @@ class OnboardingActivity : AppCompatActivity() {
             val alreadyInstalled = rootfsManager.isUbuntuInstalled()
             val installedDesktop = rootfsManager.getInstalledUbuntuDesktop()
             btnStep3Next.isEnabled = alreadyInstalled
+            llInstallProgress.visibility = View.GONE
             updateDesktopSelectorUi()
             if (alreadyInstalled && installedDesktop == selectedDesktop && cardInstallError.visibility != View.VISIBLE) {
-                tvInstallStage.text = "Ubuntu 24.04 ${selectedDesktop.shortName} 已安装完成，可直接进入。"
-                progressInstall.setProgressCompat(100, false)
-                tvInstallPercent.text = "100%"
-                tvSha256Status.text = "完整性校验：已通过"
-                tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
-                btnStartInstall.text = "重新安装 / 更新 ${selectedDesktop.shortName}"
+                tvInstallStage.text = "已安装 ${selectedDesktop.shortName}"
+                btnStartInstall.text = "重新安装 ${selectedDesktop.shortName}"
             } else if (alreadyInstalled && installedDesktop != selectedDesktop && cardInstallError.visibility != View.VISIBLE) {
-                tvInstallStage.text = "当前已安装 ${installedDesktop.shortName}，点击下方可切换并安装 ${selectedDesktop.shortName} 桌面。"
-                progressInstall.setProgressCompat(0, false)
-                tvInstallPercent.text = getString(R.string.step3_percent_default)
-                tvInstallSpeed.text = getString(R.string.step3_speed_default)
-                tvInstallEta.text = getString(R.string.step3_eta_default)
-                tvInstallBytes.text = getString(R.string.step3_bytes_default)
-                tvSha256Status.text = getString(R.string.step3_sha_pending)
-                tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-                btnStartInstall.text = "下载并切换为 ${selectedDesktop.shortName}"
+                tvInstallStage.text = "当前已安装 ${installedDesktop.shortName}"
+                btnStartInstall.text = "切换为 ${selectedDesktop.shortName}"
             } else if (!alreadyInstalled) {
                 if (cardInstallError.visibility != View.VISIBLE) {
                     tvInstallStage.text = getString(R.string.step3_stage_idle)
-                    progressInstall.setProgressCompat(0, false)
-                    tvInstallPercent.text = getString(R.string.step3_percent_default)
-                    tvInstallSpeed.text = getString(R.string.step3_speed_default)
-                    tvInstallEta.text = getString(R.string.step3_eta_default)
-                    tvInstallBytes.text = getString(R.string.step3_bytes_default)
-                    tvSha256Status.text = getString(R.string.step3_sha_pending)
-                    tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
                 }
-                btnStartInstall.text = "开始下载并安装 ${selectedDesktop.shortName}"
+                btnStartInstall.text = "安装 ${selectedDesktop.shortName}"
             }
         }
     }
@@ -924,17 +899,15 @@ class OnboardingActivity : AppCompatActivity() {
         btnStartInstall.isEnabled = false
         btnCancelInstall.visibility = View.VISIBLE
         btnCancelInstall.isEnabled = true
-        btnSkipToAlpine.isEnabled = false
         btnStep3Back.isEnabled = false
         btnStep3Next.isEnabled = false
         tvInstallStage.text = initialStage
+        llInstallProgress.visibility = View.VISIBLE
         progressInstall.setProgressCompat(0, false)
         tvInstallPercent.text = "0%"
         tvInstallSpeed.text = "0.0 MB/s"
         tvInstallEta.text = "预计 --"
         tvInstallBytes.text = "0 MB / --"
-        tvSha256Status.text = getString(R.string.step3_sha_pending)
-        tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
     }
 
     private fun localizeStage(stage: String): String {
@@ -974,44 +947,26 @@ class OnboardingActivity : AppCompatActivity() {
         val processedStr = ReadinessChecker.formatBytes(p.bytesProcessed)
         val totalStr = if (p.totalBytes > 0L) ReadinessChecker.formatBytes(p.totalBytes) else "--"
         tvInstallBytes.text = "$processedStr / $totalStr"
-
-        val stageLower = p.stage.lowercase(Locale.US)
-        when {
-            stageLower.contains("verifying") -> {
-                tvSha256Status.text = "完整性校验：校验中…"
-                tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.ubuntu_orange))
-            }
-            stageLower.contains("extracting") -> {
-                tvSha256Status.text = if (pendingImportUri != null) {
-                    "完整性校验：已记录本地镜像校验值"
-                } else {
-                    "完整性校验：已通过"
-                }
-                tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
-            }
-        }
     }
 
     private fun onInstallSuccess(shaVerified: Boolean) {
         installInProgress.set(false)
         btnStartInstall.isEnabled = true
-        btnStartInstall.text = getString(R.string.step3_reinstall)
+        btnStartInstall.text = "重新安装 ${selectedDesktop.shortName}"
         btnCancelInstall.visibility = View.GONE
-        btnSkipToAlpine.isEnabled = true
         btnStep3Back.isEnabled = true
         btnStep3Next.isEnabled = true
         cardInstallError.visibility = View.GONE
 
+        llInstallProgress.visibility = View.VISIBLE
         progressInstall.setProgressCompat(100, true)
         tvInstallPercent.text = "100%"
         tvInstallEta.text = "已完成"
-        tvInstallStage.text = "Ubuntu 24.04 ${selectedDesktop.shortName} 桌面安装完成！"
-        tvSha256Status.text = if (shaVerified) {
-            "完整性校验：已通过"
+        tvInstallStage.text = if (shaVerified) {
+            "${selectedDesktop.shortName} 安装完成（已校验）"
         } else {
-            "完整性校验：已记录本地镜像校验值"
+            "${selectedDesktop.shortName} 安装完成"
         }
-        tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
     }
 
     private fun resetInstallUiCancelledOffStep() {
@@ -1019,9 +974,9 @@ class OnboardingActivity : AppCompatActivity() {
         btnStartInstall.isEnabled = true
         btnCancelInstall.visibility = View.GONE
         btnCancelInstall.isEnabled = true
-        btnSkipToAlpine.isEnabled = true
         btnStep3Back.isEnabled = true
         btnStep3Next.isEnabled = rootfsManager.isUbuntuInstalled()
+        llInstallProgress.visibility = View.GONE
         clearInstallError()
         tvInstallStage.text = getString(R.string.step3_stage_idle)
     }
@@ -1030,16 +985,16 @@ class OnboardingActivity : AppCompatActivity() {
         installInProgress.set(false)
         btnStartInstall.isEnabled = true
         btnCancelInstall.visibility = View.GONE
-        btnSkipToAlpine.isEnabled = true
         btnStep3Back.isEnabled = true
         btnStep3Next.isEnabled = rootfsManager.isUbuntuInstalled()
+        llInstallProgress.visibility = View.GONE
 
         cardInstallError.visibility = View.VISIBLE
         tvInstallErrorDetail.text = message
-        tvInstallStage.text = "安装已中断"
-        if (message.contains("SHA-256", ignoreCase = true)) {
-            tvSha256Status.text = "完整性校验：未通过"
-            tvSha256Status.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
+        tvInstallStage.text = if (message.contains("SHA-256", ignoreCase = true)) {
+            "镜像校验未通过"
+        } else {
+            "安装中断"
         }
     }
 
@@ -1058,20 +1013,20 @@ class OnboardingActivity : AppCompatActivity() {
 
     private fun refreshStep3Summary() {
         val ubuntuInstalled = rootfsManager.isUbuntuInstalled()
-        val alpineInstalled = rootfsManager.isInstalled()
-        val mirror = currentSelectedImageMirror()
-        val apt = currentSelectedAptMirror()
-
         val installedDesktop = rootfsManager.getInstalledUbuntuDesktop()
-        tvStep5Summary.text = buildString {
-            appendLine("桌面系统：Ubuntu 24.04 ${installedDesktop.shortName}（${if (ubuntuInstalled) "已安装" else "未安装"}）")
-            appendLine("命令行环境：Alpine 3.21（${if (alpineInstalled) "已安装" else "按需自动下载"}）")
-            appendLine("图形加速：$lastGpuSummary")
-            appendLine("镜像下载源：${friendlyMirrorName(mirror)}")
-            append("软件源：${friendlyAptName(apt)}")
+        val desktopLine = if (ubuntuInstalled) {
+            "桌面：Ubuntu 24.04 ${installedDesktop.shortName}"
+        } else {
+            "桌面：未安装"
         }
-
+        tvStep5Summary.text = "$desktopLine\n图形：$lastGpuShortLabel"
+        btnLaunchUbuntu.text = if (ubuntuInstalled) {
+            "进入 ${installedDesktop.shortName} 桌面"
+        } else {
+            getString(R.string.step5_launch_ubuntu)
+        }
         btnLaunchUbuntu.isEnabled = ubuntuInstalled
+        btnLaunchAlpine.visibility = if (ubuntuInstalled) View.GONE else View.VISIBLE
         tvStep5UbuntuHint.visibility = if (ubuntuInstalled) View.GONE else View.VISIBLE
     }
 

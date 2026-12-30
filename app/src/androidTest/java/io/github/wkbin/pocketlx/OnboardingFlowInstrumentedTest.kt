@@ -92,6 +92,38 @@ class OnboardingFlowInstrumentedTest {
         assertTrue("Expected $label to be displayed", ok)
     }
 
+    private fun assertVisibleWithinViewport(
+        scenario: ActivityScenario<OnboardingActivity>,
+        viewId: Int,
+        label: String
+    ) {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        var detail = ""
+        var ok = false
+        scenario.onActivity { activity ->
+            val v = activity.findViewById<View>(viewId)
+            val scroll = activity.findViewById<ScrollView>(R.id.scrollOnboarding)
+            if (v == null) {
+                detail = "view not found"
+            } else if (v.visibility != View.VISIBLE || !v.isShown) {
+                detail = "visibility=${v.visibility}, isShown=${v.isShown}"
+            } else if (scroll == null) {
+                ok = true
+            } else {
+                val targetLoc = IntArray(2)
+                val scrollLoc = IntArray(2)
+                v.getLocationOnScreen(targetLoc)
+                scroll.getLocationOnScreen(scrollLoc)
+                val targetBottom = targetLoc[1] + v.height
+                val scrollBottom = scrollLoc[1] + scroll.height
+                val isHeaderView = targetLoc[1] < scrollLoc[1]
+                ok = isHeaderView || (scroll.scrollY == 0 && targetBottom <= scrollBottom)
+                detail = "scrollY=${scroll.scrollY}, targetTop=${targetLoc[1]}, targetBottom=$targetBottom, scrollTop=${scrollLoc[1]}, scrollBottom=$scrollBottom"
+            }
+        }
+        assertTrue("Expected $label to fit within initial viewport without scrolling ($detail)", ok)
+    }
+
     private fun clickView(
         scenario: ActivityScenario<OnboardingActivity>,
         viewId: Int,
@@ -165,13 +197,14 @@ class OnboardingFlowInstrumentedTest {
     @Test
     fun threeStepChineseUbuntuOnboardingAndErrorRecoveryWork() {
         ActivityScenario.launch(OnboardingActivity::class.java).use { scenario ->
-            // Step 1: Readiness Check (Chinese-first Ubuntu hero + collapsible details)
+            // Step 1: Readiness Check (streamlined hero + single-row summary + collapsible details)
             assertTextViewContains(scenario, R.id.tvStepIndicator, "第 1 / 3 步")
             waitForCondition(scenario) { activity ->
                 val list = activity.findViewById<LinearLayout>(R.id.llReadinessItems)
                 val progress = activity.findViewById<View>(R.id.progressReadiness)
                 list.childCount >= 5 && progress.visibility == View.GONE
             }
+            assertVisibleWithinViewport(scenario, R.id.btnStep1Continue, "btnStep1Continue")
             // Ensure details list is expanded (it auto-collapses when all checks pass)
             scenario.onActivity { activity ->
                 val list = activity.findViewById<View>(R.id.llReadinessItems)
@@ -195,8 +228,10 @@ class OnboardingFlowInstrumentedTest {
 
             // Step 2: Install screen with dual desktop selector & collapsible Mirror/Offline drawer
             assertTextViewContains(scenario, R.id.tvStepIndicator, "第 2 / 3 步")
-            assertViewShown(scenario, R.id.cardDesktopXfce, "cardDesktopXfce")
-            assertViewShown(scenario, R.id.cardDesktopKde, "cardDesktopKde")
+            assertVisibleWithinViewport(scenario, R.id.cardDesktopXfce, "cardDesktopXfce")
+            assertVisibleWithinViewport(scenario, R.id.cardDesktopKde, "cardDesktopKde")
+            assertVisibleWithinViewport(scenario, R.id.btnStartInstall, "btnStartInstall")
+            assertVisibleWithinViewport(scenario, R.id.btnStep3Next, "btnStep3Next")
             clickView(scenario, R.id.cardDesktopKde, "cardDesktopKde")
             assertTextViewContains(scenario, R.id.btnStartInstall, "KDE Plasma")
             clickView(scenario, R.id.cardDesktopXfce, "cardDesktopXfce")
@@ -231,15 +266,23 @@ class OnboardingFlowInstrumentedTest {
             assertViewShown(scenario, R.id.btnErrorExportDiag, "btnErrorExportDiag")
             assertViewShown(scenario, R.id.btnErrorUseAlpine, "btnErrorUseAlpine")
 
-            // Skip to Step 3 (Ready to Launch + concise 3-tip quick guide)
-            clickView(scenario, R.id.btnSkipToAlpine, "btnSkipToAlpine")
+            // Navigate to Step 3 (minimal Ready to Launch) via error recovery fallback
+            clickView(scenario, R.id.btnErrorUseAlpine, "btnErrorUseAlpine")
             assertTextViewContains(scenario, R.id.tvStepIndicator, "第 3 / 3 步")
-            assertHierarchyContainsText(scenario, R.id.cardQuickTips, "触控")
-            assertHierarchyContainsText(scenario, R.id.cardQuickTips, "键鼠")
-            assertHierarchyContainsText(scenario, R.id.cardQuickTips, "中文输入法")
-            assertViewShown(scenario, R.id.btnLaunchUbuntu, "btnLaunchUbuntu")
-            assertViewShown(scenario, R.id.btnLaunchAlpine, "btnLaunchAlpine")
-            assertViewShown(scenario, R.id.btnStep5Diagnostics, "btnStep5Diagnostics")
+            assertTextViewContains(scenario, R.id.tvStep5Summary, "桌面：")
+            assertTextViewContains(scenario, R.id.tvStep5Summary, "图形：")
+            assertVisibleWithinViewport(scenario, R.id.btnLaunchUbuntu, "btnLaunchUbuntu")
+            assertVisibleWithinViewport(scenario, R.id.btnHeaderDiagnostics, "btnHeaderDiagnostics")
+            val ubuntuInstalled = RootfsManager(ctx).isUbuntuInstalled()
+            if (ubuntuInstalled) {
+                var alpineHidden = false
+                scenario.onActivity { activity ->
+                    alpineHidden = activity.findViewById<View>(R.id.btnLaunchAlpine).visibility == View.GONE
+                }
+                assertTrue("Expected btnLaunchAlpine to be hidden when Ubuntu desktop is installed", alpineHidden)
+            } else {
+                assertVisibleWithinViewport(scenario, R.id.btnLaunchAlpine, "btnLaunchAlpine")
+            }
         }
     }
 }

@@ -11,39 +11,34 @@
     <string name="step3_name">准备完成</string>
 
     <!-- Step 1: Welcome & Readiness -->
-    <string name="step1_hero_title">欢迎使用 PocketLX</string>
-    <string name="step1_hero_subtitle">在手机和平板上原生运行 Ubuntu 24.04 桌面，硬件 GPU 流畅直出，开箱即用。</string>
-    <string name="step1_hero_chip">Ubuntu 24.04 LTS · 支持 XFCE / KDE 桌面</string>
-    <string name="step1_card_title">设备环境检查</string>
-    <string name="step1_checking">正在检测芯片、存储空间与硬件 GPU…</string>
-    <string name="step1_recheck">重新检测</string>
-    <string name="step1_details_show">查看硬件详情 ▾</string>
-    <string name="step1_details_hide">收起硬件详情 ▴</string>
-    <string name="step1_continue">开始安装 Ubuntu 桌面</string>
-    <string name="step1_continue_installed">已安装 · 进入桌面</string>
-    <string name="step1_continue_alpine">仅使用轻量命令行模式 (Alpine)</string>
+    <string name="step1_hero_title">PocketLX</string>
+    <string name="step1_hero_subtitle">手机上的原生 Linux 桌面</string>
+    <string name="step1_card_title">环境检查</string>
+    <string name="step1_checking">正在检测设备与 GPU…</string>
+    <string name="step1_recheck">重试</string>
+    <string name="step1_details_show">详情 ▾</string>
+    <string name="step1_details_hide">收起 ▴</string>
+    <string name="step1_continue">开始安装</string>
+    <string name="step1_continue_installed">进入桌面</string>
 
     <!-- Step 2: Download & Install (+ dual desktop selector & collapsible Mirror drawer) -->
-    <string name="step2_desktop_title">选择桌面环境</string>
-    <string name="step2_desktop_xfce_title">XFCE 桌面</string>
+    <string name="step2_desktop_xfce_title">XFCE</string>
     <string name="step2_desktop_xfce_badge">推荐</string>
-    <string name="step2_desktop_xfce_desc">轻量省电 · 秒开流畅\n约 530 MB</string>
+    <string name="step2_desktop_xfce_desc">轻量流畅 · ~530 MB</string>
     <string name="step2_desktop_kde_title">KDE Plasma</string>
     <string name="step2_desktop_kde_badge">现代</string>
-    <string name="step2_desktop_kde_desc">类 Windows 视觉\n约 1.0 GB</string>
-    <string name="step3_card_title">下载并安装 Ubuntu 桌面</string>
-    <string name="step3_source_placeholder">正在自动选择最快的下载源…</string>
-    <string name="step3_stage_idle">点击下方按钮自动下载、校验并安装，完成后即可全屏使用。</string>
+    <string name="step2_desktop_kde_desc">类 Windows · ~1.0 GB</string>
+    <string name="step3_card_title">选择并安装桌面</string>
+    <string name="step3_source_placeholder">正在优选下载源…</string>
+    <string name="step3_stage_idle">点击下方按钮开始安装</string>
     <string name="step3_percent_default">0%</string>
     <string name="step3_speed_default">0.0 MB/s</string>
     <string name="step3_eta_default">预计 --</string>
     <string name="step3_bytes_default">0 MB / --</string>
-    <string name="step3_sha_pending">完整性校验：等待开始</string>
-    <string name="step3_start_install">开始下载并安装</string>
-    <string name="step3_reinstall">重新安装 / 更新系统</string>
+    <string name="step3_start_install">开始安装</string>
+    <string name="step3_reinstall">重新安装</string>
     <string name="step3_cancel">暂停</string>
-    <string name="step3_skip_alpine">暂不安装，使用命令行模式</string>
-    <string name="step3_error_title">安装已中断，可选择以下方式恢复</string>
+    <string name="step3_error_title">安装中断</string>
     <string name="step3_retry">重试下载</string>
     <string name="step3_switch_mirror">切换下载源</string>
     <string name="step3_import_local">导入本地镜像</string>
@@ -73,18 +68,10 @@
     <string name="step2_import_local">导入本地 .tar.zst</string>
     <string name="step2_back">上一步</string>
 
-    <!-- Step 3: Ready to Launch (+ concise 3-tip quick guide) -->
-    <string name="step5_ready_title">Ubuntu 24.04 桌面已就绪</string>
-    <string name="step5_ready_subtitle">进入后将自动全屏展示 Linux 桌面，随时可点击右上角「控制」浮标切换工具或返回终端。</string>
-    <string name="step5_tips_title">上手小贴士</string>
-    <string name="step5_tip_touch_title">触控与手势</string>
-    <string name="step5_tip_touch_body">单指移动/点击 · 双指右键/滚轮 · 双指缩放</string>
-    <string name="step5_tip_hw_title">键鼠与大屏</string>
-    <string name="step5_tip_hw_body">蓝牙键鼠自动捕获 · USB-C 外接屏自动扩展</string>
-    <string name="step5_tip_ime_title">中文与剪贴板</string>
-    <string name="step5_tip_ime_body">原生中文输入法 · 与手机双向剪贴板同步</string>
-    <string name="step5_launch_ubuntu">全屏进入 Ubuntu 桌面</string>
+    <!-- Step 3: Ready to Launch -->
+    <string name="step5_ready_title">准备就绪</string>
+    <string name="step5_ready_subtitle">点击下方进入全屏 Linux 桌面</string>
+    <string name="step5_launch_ubuntu">进入桌面</string>
     <string name="step5_launch_alpine">命令行模式</string>
-    <string name="step5_ubuntu_missing_hint">尚未安装 Ubuntu 桌面，可返回上一步安装，或先进入轻量命令行模式。</string>
-    <string name="step5_export_diag">导出诊断</string>
+    <string name="step5_ubuntu_missing_hint">尚未安装桌面，可返回安装或进入命令行。</string>
 </resources>

@@ -164,10 +164,10 @@ object ReadinessChecker {
 
         val ubuntuReady = hasGpu && hasEnoughStorage
         val summary = when {
-            ubuntuReady -> "设备与 GPU 已就绪，可流畅运行 Ubuntu 24.04 桌面。"
-            !hasEnoughStorage && hasGpu -> "可用空间不足 3.5 GB，请清理空间后安装桌面，或先使用命令行模式。"
-            hasEnoughStorage && !hasGpu -> "硬件 GPU 检测未通过，可导出诊断报告或先使用命令行模式。"
-            else -> "空间不足 3.5 GB 且 GPU 检测未通过，仍可使用轻量命令行模式。"
+            ubuntuReady -> "设备与 GPU 已就绪"
+            !hasEnoughStorage && hasGpu -> "可用空间不足 3.5 GB"
+            hasEnoughStorage && !hasGpu -> "硬件 GPU 检测未通过"
+            else -> "空间不足且 GPU 未通过"
         }
 
         return ReadinessEvaluation(

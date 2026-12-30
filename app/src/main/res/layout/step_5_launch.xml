@@ -12,8 +12,8 @@
         android:background="@drawable/bg_ubuntu_hero"
         android:gravity="center_horizontal"
         android:orientation="vertical"
-        android:paddingHorizontal="22dp"
-        android:paddingVertical="26dp">
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="20dp">
 
         <ImageView
             android:layout_width="50dp"
@@ -24,7 +24,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:text="@string/step5_ready_title"
             android:textColor="@color/text_primary"
             android:textSize="22sp"
@@ -33,9 +33,9 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="4dp"
             android:gravity="center"
-            android:lineSpacingMultiplier="1.35"
+            android:maxLines="1"
             android:text="@string/step5_ready_subtitle"
             android:textColor="#D4C7D2"
             android:textSize="13sp" />
@@ -55,13 +55,13 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:padding="14dp">
 
             <TextView
                 android:id="@+id/tvStep5Summary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:lineSpacingMultiplier="1.45"
+                android:lineSpacingMultiplier="1.4"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
 
@@ -69,65 +69,11 @@
                 android:id="@+id/tvStep5UbuntuHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:text="@string/step5_ubuntu_missing_hint"
                 android:textColor="@color/accent_amber"
                 android:textSize="12sp"
                 android:visibility="gone" />
-        </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
-
-    <!-- Concise 3-Tip Quick Guide -->
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/cardQuickTips"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        app:cardBackgroundColor="@color/bg_surface"
-        app:cardCornerRadius="18dp"
-        app:strokeColor="@color/border_subtle"
-        app:strokeWidth="1dp">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/step5_tips_title"
-                android:textColor="@color/ubuntu_orange"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:lineSpacingMultiplier="1.35"
-                android:text="• 触控与手势：单指移动/点击 · 双指右键/滚轮 · 双指缩放"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingMultiplier="1.35"
-                android:text="• 键鼠与大屏：蓝牙键鼠自动捕获 · USB-C 外接屏自动扩展"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingMultiplier="1.35"
-                android:text="• 中文与剪贴板：原生中文输入法 · 与手机双向剪贴板同步"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
@@ -154,30 +100,23 @@
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnStep5Back"
             style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="44dp"
-            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
             android:text="@string/step2_back"
             app:cornerRadius="12dp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnLaunchAlpine"
-            style="@style/Widget.Material3.Button.TonalButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="0dp"
             android:layout_height="44dp"
-            android:layout_marginEnd="8dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:text="@string/step5_launch_alpine"
-            android:textSize="12sp"
-            app:cornerRadius="12dp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnStep5Diagnostics"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:text="@string/step5_export_diag"
-            android:textSize="12sp"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp"
+            android:visibility="gone"
             app:cornerRadius="12dp" />
     </LinearLayout>
 
