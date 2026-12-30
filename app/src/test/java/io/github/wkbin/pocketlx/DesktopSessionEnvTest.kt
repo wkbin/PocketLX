@@ -1,5 +1,6 @@
 package io.github.wkbin.pocketlx
 
+import io.github.wkbin.pocketlx.rootfs.GuestArch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,5 +58,15 @@ class DesktopSessionEnvTest {
         assertEquals("zink", env["MESA_LOADER_DRIVER_OVERRIDE"])
         assertEquals("enabled", env["POCKETLX_TEST_EXTRA"])
         assertTrue(env.containsKey("VK_ICD_FILENAMES"))
+    }
+
+    @Test
+    fun buildUbuntuDesktopEnvSelectsArchSpecificVulkanIcd() {
+        val session = PocketLxSession("/data/app/liblxloader.so", "/data/user/0/pkg/files/rootfs_ubuntu")
+        val armEnv = toEnvMap(session.buildUbuntuDesktopEnv(arch = GuestArch.ARM64))
+        val amdEnv = toEnvMap(session.buildUbuntuDesktopEnv(arch = GuestArch.AMD64))
+
+        assertEquals("/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json", armEnv["VK_ICD_FILENAMES"])
+        assertEquals("/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json", amdEnv["VK_ICD_FILENAMES"])
     }
 }

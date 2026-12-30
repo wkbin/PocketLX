@@ -22,7 +22,7 @@ static inline lx_sock_filter bpf_jump(uint16_t code, uint32_t k, uint8_t jt, uin
     return lx_sock_filter{code, jt, jf, k};
 }
 
-// Offsets inside struct seccomp_data on little-endian ARM64:
+// Offsets inside struct seccomp_data on little-endian 64-bit Linux:
 //   0: int nr
 //   4: uint32_t arch
 //   8: uint64_t instruction_pointer (lo at 8, hi at 12)
@@ -101,6 +101,25 @@ long install_seccomp_filter() {
         NR_capset,
         NR_fanotify_mark,
         NR_close_range,
+#if defined(__x86_64__)
+        NR_open,
+        NR_stat,
+        NR_lstat,
+        NR_access,
+        NR_readlink,
+        NR_unlink,
+        NR_mkdir,
+        NR_rmdir,
+        NR_creat,
+        NR_rename,
+        NR_chmod,
+        NR_chown,
+        NR_lchown,
+        NR_symlink,
+        NR_link,
+        NR_utimes,
+        NR_utime,
+#endif
     };
 
     constexpr size_t kNumTrapped = sizeof(kTrappedSyscalls) / sizeof(kTrappedSyscalls[0]);
@@ -122,9 +141,9 @@ long install_seccomp_filter() {
     uint32_t tramp_lo = static_cast<uint32_t>(kTrampolineBase & 0xFFFFFFFFULL);
     uint32_t tramp_end_lo = static_cast<uint32_t>((kTrampolineBase + kTrampolineSize) & 0xFFFFFFFFULL);
 
-    // 1. Check arch == AUDIT_ARCH_AARCH64; if not, ALLOW immediately.
+    // 1. Check arch == LX_AUDIT_ARCH_NATIVE; if not, ALLOW immediately.
     emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArch));
-    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, LX_AUDIT_ARCH_AARCH64, 1, 0));
+    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, LX_AUDIT_ARCH_NATIVE, 1, 0));
     emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_ALLOW));
 
     // 2. Whitelist instruction_pointer in [kTrampolineBase, kTrampolineBase + kTrampolineSize).

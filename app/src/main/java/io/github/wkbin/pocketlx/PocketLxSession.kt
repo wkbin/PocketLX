@@ -1,5 +1,6 @@
 package io.github.wkbin.pocketlx
 
+import io.github.wkbin.pocketlx.rootfs.GuestArch
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class DesktopLaunchConfig(
@@ -119,7 +120,10 @@ class PocketLxSession(
         )
     }
 
-    fun buildUbuntuDesktopEnv(config: DesktopLaunchConfig = DesktopLaunchConfig()): Array<String> {
+    fun buildUbuntuDesktopEnv(
+        config: DesktopLaunchConfig = DesktopLaunchConfig(),
+        arch: GuestArch = GuestArch.host()
+    ): Array<String> {
         val envMap = linkedMapOf(
             "HOME" to "/root",
             "USER" to "root",
@@ -131,7 +135,7 @@ class PocketLxSession(
             "XDG_RUNTIME_DIR" to config.xdgRuntimeDir,
             "WAYLAND_DISPLAY" to config.waylandDisplay,
             "DISPLAY" to config.display,
-            "VK_ICD_FILENAMES" to "/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json",
+            "VK_ICD_FILENAMES" to "/usr/share/vulkan/icd.d/${arch.vkIcdFilename}",
             "MESA_LOADER_DRIVER_OVERRIDE" to "zink",
             "GALLIUM_DRIVER" to "zink",
             "LIBGL_KOPPER_DRI2" to "1",

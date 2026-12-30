@@ -40,7 +40,7 @@ static void fill_statx_from_stat(lx_statx* sx, const lx_stat& st) {
     lx_memset(sx, 0, sizeof(*sx));
     sx->stx_mask = LX_STATX_BASIC_STATS;
     sx->stx_blksize = static_cast<uint32_t>(st.st_blksize);
-    sx->stx_nlink = st.st_nlink;
+    sx->stx_nlink = static_cast<uint32_t>(st.st_nlink);
     sx->stx_uid = st.st_uid;
     sx->stx_gid = st.st_gid;
     sx->stx_mode = static_cast<uint16_t>(st.st_mode);
@@ -479,9 +479,6 @@ static long handle_getsock_or_peer(long nr, int sockfd, lx_sockaddr_un* addr, ui
 // ---------------------------------------------------------------------------
 // Cross-process SysV SHM emulation (<rootfs>/dev/shm/.sysvshm_<shmid>)
 // ---------------------------------------------------------------------------
-constexpr long kNrFlock = 32;
-constexpr long kNrPread64 = 67;
-constexpr long kNrPwrite64 = 68;
 constexpr long kLxEintr = 4;
 constexpr int kLockSh = 1;
 constexpr int kLockEx = 2;
@@ -544,7 +541,7 @@ static void shm_ensure_dir(char* tmp) {
 static long lx_flock_retry(int fd, int op) {
     long r;
     do {
-        r = lx_raw_syscall6(kNrFlock, fd, op);
+        r = lx_raw_syscall6(NR_flock, fd, op);
     } while (r == -kLxEintr);
     return r;
 }
@@ -553,7 +550,7 @@ static long lx_pread_all(int fd, void* buf, size_t count, long off) {
     size_t got = 0;
     auto* p = static_cast<uint8_t*>(buf);
     while (got < count) {
-        long r = lx_raw_syscall6(kNrPread64, fd, reinterpret_cast<long>(p + got),
+        long r = lx_raw_syscall6(NR_pread64, fd, reinterpret_cast<long>(p + got),
                                  static_cast<long>(count - got), off + static_cast<long>(got));
         if (r == -kLxEintr) continue;
         if (r <= 0) return (r < 0) ? r : static_cast<long>(got);
@@ -566,7 +563,7 @@ static long lx_pwrite_all(int fd, const void* buf, size_t count, long off) {
     size_t put = 0;
     const auto* p = static_cast<const uint8_t*>(buf);
     while (put < count) {
-        long r = lx_raw_syscall6(kNrPwrite64, fd, reinterpret_cast<long>(p + put),
+        long r = lx_raw_syscall6(NR_pwrite64, fd, reinterpret_cast<long>(p + put),
                                  static_cast<long>(count - put), off + static_cast<long>(put));
         if (r == -kLxEintr) continue;
         if (r <= 0) return (r < 0) ? r : -5L;
@@ -968,6 +965,189 @@ static long handle_shmctl(ScopedScratch& scratch, int shmid, int cmd, void* buf)
     return -LX_EINVAL;
 }
 
+static inline uint64_t uc_get_sigmask(const lx_ucontext* uc) {
+    uint64_t m = 0;
+    lx_memcpy(&m, uc->uc_sigmask, sizeof(m));
+    return m;
+}
+
+static inline void uc_set_sigmask(lx_ucontext* uc, uint64_t m) {
+    lx_memcpy(uc->uc_sigmask, &m, sizeof(m));
+}
+
+#if defined(__aarch64__)
+static inline long uc_get_nr(const lx_ucontext* uc) {
+    return static_cast<long>(uc->uc_mcontext.regs[8]);
+}
+static inline uint64_t uc_get_arg(const lx_ucontext* uc, int idx) {
+    return uc->uc_mcontext.regs[idx];
+}
+static inline void uc_set_ret(lx_ucontext* uc, long ret) {
+    uc->uc_mcontext.regs[0] = static_cast<uint64_t>(ret);
+}
+#elif defined(__x86_64__)
+static inline long uc_get_nr(const lx_ucontext* uc) {
+    return static_cast<long>(uc->uc_mcontext.gregs[LX_REG_RAX]);
+}
+static inline uint64_t uc_get_arg(const lx_ucontext* uc, int idx) {
+    switch (idx) {
+        case 0: return static_cast<uint64_t>(uc->uc_mcontext.gregs[LX_REG_RDI]);
+        case 1: return static_cast<uint64_t>(uc->uc_mcontext.gregs[LX_REG_RSI]);
+        case 2: return static_cast<uint64_t>(uc->uc_mcontext.gregs[LX_REG_RDX]);
+        case 3: return static_cast<uint64_t>(uc->uc_mcontext.gregs[LX_REG_R10]);
+        case 4: return static_cast<uint64_t>(uc->uc_mcontext.gregs[LX_REG_R8]);
+        case 5: return static_cast<uint64_t>(uc->uc_mcontext.gregs[LX_REG_R9]);
+        default: return 0;
+    }
+}
+static inline void uc_set_ret(lx_ucontext* uc, long ret) {
+    uc->uc_mcontext.gregs[LX_REG_RAX] = static_cast<uint64_t>(ret);
+}
+#endif
+
+static long handle_linkat(ScopedScratch& scratch, int olddirfd, const char* oldpath,
+                          int newdirfd, const char* newpath, int flags) {
+    char* p1 = scratch.p1();
+    char* p2 = scratch.p2();
+    char* p3 = scratch.p3();
+    void* vs = scratch.vfs_scratch();
+
+    long r2 = vfs_resolve_path(newdirfd, newpath, p2, kPathMax, false, nullptr, 0, vs);
+    if (r2 < 0) return r2;
+    bool empty_old = (flags & LX_AT_EMPTY_PATH) != 0 && (!oldpath || oldpath[0] == '\0');
+    long res;
+    if (empty_old) {
+        res = lx_raw_syscall6(NR_linkat, olddirfd, (long)oldpath, LX_AT_FDCWD, (long)p2, flags);
+    } else {
+        bool follow = (flags & LX_AT_SYMLINK_FOLLOW) != 0;
+        long r1 = vfs_resolve_path(olddirfd, oldpath, p1, kPathMax, follow, nullptr, 0, vs);
+        if (r1 < 0) return r1;
+        res = lx_raw_syscall6(NR_linkat, LX_AT_FDCWD, (long)p1, LX_AT_FDCWD, (long)p2, flags);
+    }
+    if (res == -LX_EACCES || res == -LX_EPERM) {
+        lx_stat st2{};
+        if (lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p2, (long)&st2, LX_AT_SYMLINK_NOFOLLOW) == 0) {
+            return -LX_EEXIST;
+        }
+        lx_stat st1{};
+        long sr1 = empty_old
+            ? lx_raw_syscall6(NR_newfstatat, olddirfd, (long)"", (long)&st1, LX_AT_EMPTY_PATH)
+            : lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)&st1, LX_AT_SYMLINK_NOFOLLOW);
+        if (sr1 < 0) return sr1;
+
+        uint32_t ftype = st1.st_mode & 0170000U;
+        if (ftype == 0120000U) {
+            if (empty_old) return res;
+            long ln = lx_raw_syscall6(NR_readlinkat, LX_AT_FDCWD, (long)p1, (long)p3, kPathMax - 1);
+            if (ln < 0) return ln;
+            p3[ln] = '\0';
+            return lx_raw_syscall6(NR_symlinkat, (long)p3, LX_AT_FDCWD, (long)p2);
+        }
+        if (ftype == 0100000U) {
+            long in_fd;
+            if (empty_old) {
+                char proc_fd[64];
+                lx_strlcpy(proc_fd, "/proc/self/fd/", sizeof(proc_fd));
+                char num[24];
+                lx_fmt_uint(num, sizeof(num), static_cast<uint64_t>(static_cast<unsigned int>(olddirfd)));
+                lx_strlcat(proc_fd, num, sizeof(proc_fd));
+                in_fd = lx_sys_openat(LX_AT_FDCWD, proc_fd, LX_O_RDONLY | LX_O_CLOEXEC, 0);
+            } else {
+                in_fd = lx_sys_openat(LX_AT_FDCWD, p1, LX_O_RDONLY | LX_O_CLOEXEC, 0);
+            }
+            if (in_fd < 0) return in_fd;
+
+            int create_mode = static_cast<int>((st1.st_mode & 0777U) | 0600U);
+            long out_fd = lx_sys_openat(LX_AT_FDCWD, p2,
+                                        LX_O_WRONLY | LX_O_CREAT | LX_O_EXCL | LX_O_CLOEXEC,
+                                        create_mode);
+            if (out_fd < 0) {
+                lx_sys_close(static_cast<int>(in_fd));
+                return out_fd;
+            }
+            long copy_rc = 0;
+            for (;;) {
+                long nr_read = lx_sys_read(static_cast<int>(in_fd), p3, kPathMax);
+                if (nr_read == 0) break;
+                if (nr_read < 0) {
+                    if (nr_read == -kLxEintr) continue;
+                    copy_rc = nr_read;
+                    break;
+                }
+                long off = 0;
+                while (off < nr_read) {
+                    long nw = lx_sys_write(static_cast<int>(out_fd), p3 + off,
+                                           static_cast<size_t>(nr_read - off));
+                    if (nw < 0) {
+                        if (nw == -kLxEintr) continue;
+                        copy_rc = nw;
+                        break;
+                    }
+                    if (nw == 0) {
+                        copy_rc = -5L;
+                        break;
+                    }
+                    off += nw;
+                }
+                if (copy_rc < 0) break;
+            }
+            lx_sys_close(static_cast<int>(in_fd));
+            lx_sys_close(static_cast<int>(out_fd));
+            if (copy_rc < 0) {
+                lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)p2, 0);
+                return copy_rc;
+            }
+            return 0;
+        }
+    }
+    return res;
+}
+
+static long handle_readlinkat(ScopedScratch& scratch, int dirfd, const char* path,
+                              char* buf, size_t bufsiz) {
+    char* p1 = scratch.p1();
+    char* p2 = scratch.p2();
+    char* p3 = scratch.p3();
+    void* vs = scratch.vfs_scratch();
+
+    long r = vfs_resolve_path(dirfd, path, p1, kPathMax, false, p3, kPathMax, vs);
+    if (r < 0) return r;
+
+    // Special cases: /proc/self/exe, /proc/thread-self/exe, /proc/<self_pid>/exe
+    bool is_self_exe = (lx_strcmp(p3, "/proc/self/exe") == 0 ||
+                        lx_strcmp(p3, "/proc/thread-self/exe") == 0);
+    if (!is_self_exe && lx_starts_with(p3, "/proc/")) {
+        char pid_exe[48];
+        lx_strlcpy(pid_exe, "/proc/", sizeof(pid_exe));
+        char pid_num[24];
+        lx_fmt_uint(pid_num, sizeof(pid_num), static_cast<uint64_t>(lx_sys_getpid()));
+        lx_strlcat(pid_exe, pid_num, sizeof(pid_exe));
+        lx_strlcat(pid_exe, "/exe", sizeof(pid_exe));
+        if (lx_strcmp(p3, pid_exe) == 0) {
+            is_self_exe = true;
+        }
+    }
+    if (is_self_exe) {
+        size_t elen = lx_strlen(g_guest_exec);
+        size_t copy = (elen < bufsiz) ? elen : bufsiz;
+        lx_memcpy(buf, g_guest_exec, copy);
+        return static_cast<long>(copy);
+    }
+
+    long n = lx_raw_syscall6(NR_readlinkat, LX_AT_FDCWD, (long)p1, (long)p2, kPathMax - 1);
+    if (n < 0) return n;
+    p2[n] = '\0';
+
+    const char* out = p2;
+    if (vfs_host_to_guest(p2, p3, kPathMax)) {
+        out = p3;
+    }
+    size_t olen = lx_strlen(out);
+    size_t copy = (olen < bufsiz) ? olen : bufsiz;
+    lx_memcpy(buf, out, copy);
+    return static_cast<long>(copy);
+}
+
 static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                              uint64_t a3, uint64_t a4, uint64_t a5,
                              lx_ucontext* uc) {
@@ -1101,8 +1281,7 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                 return -LX_EFAULT;
             }
 
-            uint64_t old_mask = 0;
-            lx_memcpy(&old_mask, uc->uc_sigmask, sizeof(old_mask));
+            uint64_t old_mask = uc_get_sigmask(uc);
 
             if (set_ptr != nullptr) {
                 uint64_t new_set = 0;
@@ -1122,7 +1301,7 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                 next_mask &= ~((1ULL << (LX_SIGSYS - 1)) |
                                (1ULL << (9 - 1)) |
                                (1ULL << (19 - 1)));
-                lx_memcpy(uc->uc_sigmask, &next_mask, sizeof(next_mask));
+                uc_set_sigmask(uc, next_mask);
             }
             if (oldset_ptr != nullptr) {
                 lx_memcpy(oldset_ptr, &old_mask, sizeof(old_mask));
@@ -1180,7 +1359,6 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
     if (!scratch.valid()) return -LX_ENOMEM;
     char* p1 = scratch.p1();
     char* p2 = scratch.p2();
-    char* p3 = scratch.p3();
     void* vs = scratch.vfs_scratch();
 
     switch (nr) {
@@ -1322,100 +1500,10 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             return lx_raw_syscall6(NR_symlinkat, (long)target, LX_AT_FDCWD, (long)p1);
         }
 
-        case NR_linkat: {
-            int flags = static_cast<int>(a4);
-            const char* oldpath = reinterpret_cast<const char*>(a1);
-            long r2 = vfs_resolve_path(static_cast<int>(a2), reinterpret_cast<const char*>(a3),
-                                       p2, kPathMax, false, nullptr, 0, vs);
-            if (r2 < 0) return r2;
-            bool empty_old = (flags & LX_AT_EMPTY_PATH) != 0 && (!oldpath || oldpath[0] == '\0');
-            long res;
-            if (empty_old) {
-                res = lx_raw_syscall6(NR_linkat, (long)a0, (long)oldpath, LX_AT_FDCWD, (long)p2, flags);
-            } else {
-                bool follow = (flags & LX_AT_SYMLINK_FOLLOW) != 0;
-                long r1 = vfs_resolve_path(static_cast<int>(a0), oldpath, p1, kPathMax, follow, nullptr, 0, vs);
-                if (r1 < 0) return r1;
-                res = lx_raw_syscall6(NR_linkat, LX_AT_FDCWD, (long)p1, LX_AT_FDCWD, (long)p2, flags);
-            }
-            if (res == -LX_EACCES || res == -LX_EPERM) {
-                lx_stat st2{};
-                if (lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p2, (long)&st2, LX_AT_SYMLINK_NOFOLLOW) == 0) {
-                    return -LX_EEXIST;
-                }
-                lx_stat st1{};
-                long sr1 = empty_old
-                    ? lx_raw_syscall6(NR_newfstatat, (long)a0, (long)"", (long)&st1, LX_AT_EMPTY_PATH)
-                    : lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)&st1, LX_AT_SYMLINK_NOFOLLOW);
-                if (sr1 < 0) return sr1;
-
-                uint32_t ftype = st1.st_mode & 0170000U;
-                if (ftype == 0120000U) {
-                    if (empty_old) return res;
-                    long ln = lx_raw_syscall6(NR_readlinkat, LX_AT_FDCWD, (long)p1, (long)p3, kPathMax - 1);
-                    if (ln < 0) return ln;
-                    p3[ln] = '\0';
-                    return lx_raw_syscall6(NR_symlinkat, (long)p3, LX_AT_FDCWD, (long)p2);
-                }
-                if (ftype == 0100000U) {
-                    long in_fd;
-                    if (empty_old) {
-                        char proc_fd[64];
-                        lx_strlcpy(proc_fd, "/proc/self/fd/", sizeof(proc_fd));
-                        char num[24];
-                        lx_fmt_uint(num, sizeof(num), static_cast<uint64_t>(static_cast<unsigned int>(a0)));
-                        lx_strlcat(proc_fd, num, sizeof(proc_fd));
-                        in_fd = lx_sys_openat(LX_AT_FDCWD, proc_fd, LX_O_RDONLY | LX_O_CLOEXEC, 0);
-                    } else {
-                        in_fd = lx_sys_openat(LX_AT_FDCWD, p1, LX_O_RDONLY | LX_O_CLOEXEC, 0);
-                    }
-                    if (in_fd < 0) return in_fd;
-
-                    int create_mode = static_cast<int>((st1.st_mode & 0777U) | 0600U);
-                    long out_fd = lx_sys_openat(LX_AT_FDCWD, p2,
-                                                LX_O_WRONLY | LX_O_CREAT | LX_O_EXCL | LX_O_CLOEXEC,
-                                                create_mode);
-                    if (out_fd < 0) {
-                        lx_sys_close(static_cast<int>(in_fd));
-                        return out_fd;
-                    }
-                    long copy_rc = 0;
-                    for (;;) {
-                        long nr_read = lx_sys_read(static_cast<int>(in_fd), p3, kPathMax);
-                        if (nr_read == 0) break;
-                        if (nr_read < 0) {
-                            if (nr_read == -kLxEintr) continue;
-                            copy_rc = nr_read;
-                            break;
-                        }
-                        long off = 0;
-                        while (off < nr_read) {
-                            long nw = lx_sys_write(static_cast<int>(out_fd), p3 + off,
-                                                   static_cast<size_t>(nr_read - off));
-                            if (nw < 0) {
-                                if (nw == -kLxEintr) continue;
-                                copy_rc = nw;
-                                break;
-                            }
-                            if (nw == 0) {
-                                copy_rc = -5L;
-                                break;
-                            }
-                            off += nw;
-                        }
-                        if (copy_rc < 0) break;
-                    }
-                    lx_sys_close(static_cast<int>(in_fd));
-                    lx_sys_close(static_cast<int>(out_fd));
-                    if (copy_rc < 0) {
-                        lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)p2, 0);
-                        return copy_rc;
-                    }
-                    return 0;
-                }
-            }
-            return res;
-        }
+        case NR_linkat:
+            return handle_linkat(scratch, static_cast<int>(a0), reinterpret_cast<const char*>(a1),
+                                 static_cast<int>(a2), reinterpret_cast<const char*>(a3),
+                                 static_cast<int>(a4));
 
         case NR_getxattr:
         case NR_lgetxattr: {
@@ -1459,49 +1547,11 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             return lx_raw_syscall6(NR_renameat2, LX_AT_FDCWD, (long)p1, LX_AT_FDCWD, (long)p2, (long)a4);
         }
 
-        case NR_readlinkat: {
-            int dirfd = static_cast<int>(a0);
-            const char* path = reinterpret_cast<const char*>(a1);
-            char* buf = reinterpret_cast<char*>(a2);
-            size_t bufsiz = static_cast<size_t>(a3);
-
-            long r = vfs_resolve_path(dirfd, path, p1, kPathMax, false, p3, kPathMax, vs);
-            if (r < 0) return r;
-
-            // Special cases: /proc/self/exe, /proc/thread-self/exe, /proc/<self_pid>/exe
-            bool is_self_exe = (lx_strcmp(p3, "/proc/self/exe") == 0 ||
-                                lx_strcmp(p3, "/proc/thread-self/exe") == 0);
-            if (!is_self_exe && lx_starts_with(p3, "/proc/")) {
-                char pid_exe[48];
-                lx_strlcpy(pid_exe, "/proc/", sizeof(pid_exe));
-                char pid_num[24];
-                lx_fmt_uint(pid_num, sizeof(pid_num), static_cast<uint64_t>(lx_sys_getpid()));
-                lx_strlcat(pid_exe, pid_num, sizeof(pid_exe));
-                lx_strlcat(pid_exe, "/exe", sizeof(pid_exe));
-                if (lx_strcmp(p3, pid_exe) == 0) {
-                    is_self_exe = true;
-                }
-            }
-            if (is_self_exe) {
-                size_t elen = lx_strlen(g_guest_exec);
-                size_t copy = (elen < bufsiz) ? elen : bufsiz;
-                lx_memcpy(buf, g_guest_exec, copy);
-                return static_cast<long>(copy);
-            }
-
-            long n = lx_raw_syscall6(NR_readlinkat, LX_AT_FDCWD, (long)p1, (long)p2, kPathMax - 1);
-            if (n < 0) return n;
-            p2[n] = '\0';
-
-            const char* out = p2;
-            if (vfs_host_to_guest(p2, p3, kPathMax)) {
-                out = p3;
-            }
-            size_t olen = lx_strlen(out);
-            size_t copy = (olen < bufsiz) ? olen : bufsiz;
-            lx_memcpy(buf, out, copy);
-            return static_cast<long>(copy);
-        }
+        case NR_readlinkat:
+            return handle_readlinkat(scratch, static_cast<int>(a0),
+                                     reinterpret_cast<const char*>(a1),
+                                     reinterpret_cast<char*>(a2),
+                                     static_cast<size_t>(a3));
 
         case NR_getcwd: {
             char* buf = reinterpret_cast<char*>(a0);
@@ -1604,6 +1654,158 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             return lx_raw_syscall6(NR_utimensat, LX_AT_FDCWD, (long)p1, (long)a2, flags);
         }
 
+#if defined(__x86_64__)
+        // ---- Legacy x86_64 path syscalls ----
+        case NR_open: {
+            const char* path = reinterpret_cast<const char*>(a0);
+            int flags = static_cast<int>(a1);
+            int mode = static_cast<int>(a2);
+            bool follow = (flags & LX_O_NOFOLLOW) == 0;
+            if ((flags & (LX_O_CREAT | LX_O_EXCL)) == (LX_O_CREAT | LX_O_EXCL)) {
+                follow = false;
+            }
+            long r = vfs_resolve_path(LX_AT_FDCWD, path, p1, kPathMax, follow, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1, flags, mode);
+        }
+
+        case NR_creat: {
+            const char* path = reinterpret_cast<const char*>(a0);
+            int mode = static_cast<int>(a1);
+            long r = vfs_resolve_path(LX_AT_FDCWD, path, p1, kPathMax, true, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1,
+                                   LX_O_CREAT | LX_O_WRONLY | LX_O_TRUNC, mode);
+        }
+
+        case NR_stat:
+        case NR_lstat: {
+            const char* path = reinterpret_cast<const char*>(a0);
+            auto* st = reinterpret_cast<lx_stat*>(a1);
+            bool follow = (nr == NR_stat);
+            int flags = follow ? 0 : LX_AT_SYMLINK_NOFOLLOW;
+            long r = vfs_resolve_path(LX_AT_FDCWD, path, p1, kPathMax, follow, nullptr, 0, vs);
+            if (r < 0) return r;
+            long res = lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)st, flags);
+            if (res == 0) {
+                sanitize_stat_ids(st);
+            }
+            return res;
+        }
+
+        case NR_access: {
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                      p1, kPathMax, true, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, (long)p1, (long)a1);
+        }
+
+        case NR_readlink:
+            return handle_readlinkat(scratch, LX_AT_FDCWD,
+                                     reinterpret_cast<const char*>(a0),
+                                     reinterpret_cast<char*>(a1),
+                                     static_cast<size_t>(a2));
+
+        case NR_unlink: {
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                      p1, kPathMax, false, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)p1, 0);
+        }
+
+        case NR_mkdir: {
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                      p1, kPathMax, false, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_mkdirat, LX_AT_FDCWD, (long)p1, (long)a1);
+        }
+
+        case NR_rmdir: {
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                      p1, kPathMax, false, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_unlinkat, LX_AT_FDCWD, (long)p1, LX_AT_REMOVEDIR);
+        }
+
+        case NR_rename: {
+            long r1 = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                       p1, kPathMax, false, nullptr, 0, vs);
+            if (r1 < 0) return r1;
+            long r2 = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a1),
+                                       p2, kPathMax, false, nullptr, 0, vs);
+            if (r2 < 0) return r2;
+            return lx_raw_syscall6(NR_renameat, LX_AT_FDCWD, (long)p1, LX_AT_FDCWD, (long)p2);
+        }
+
+        case NR_chmod: {
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                      p1, kPathMax, true, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_fchmodat, LX_AT_FDCWD, (long)p1, (long)a1);
+        }
+
+        case NR_chown: {
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                      p1, kPathMax, true, nullptr, 0, vs);
+            if (r < 0) return r;
+            long ar = lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, (long)p1, LX_F_OK);
+            return (ar < 0) ? ar : 0;
+        }
+
+        case NR_lchown: {
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                      p1, kPathMax, false, nullptr, 0, vs);
+            if (r < 0) return r;
+            lx_stat st{};
+            long sr = lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)&st, LX_AT_SYMLINK_NOFOLLOW);
+            return (sr < 0) ? sr : 0;
+        }
+
+        case NR_symlink: {
+            const char* target = reinterpret_cast<const char*>(a0);
+            long r = vfs_resolve_path(LX_AT_FDCWD, reinterpret_cast<const char*>(a1),
+                                      p1, kPathMax, false, nullptr, 0, vs);
+            if (r < 0) return r;
+            return lx_raw_syscall6(NR_symlinkat, (long)target, LX_AT_FDCWD, (long)p1);
+        }
+
+        case NR_link:
+            return handle_linkat(scratch, LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
+                                 LX_AT_FDCWD, reinterpret_cast<const char*>(a1), 0);
+
+        case NR_utimes: {
+            const char* path = reinterpret_cast<const char*>(a0);
+            const auto* tv = reinterpret_cast<const lx_timeval*>(a1);
+            long r = vfs_resolve_path(LX_AT_FDCWD, path, p1, kPathMax, true, nullptr, 0, vs);
+            if (r < 0) return r;
+            if (!tv) {
+                return lx_raw_syscall6(NR_utimensat, LX_AT_FDCWD, (long)p1, 0, 0);
+            }
+            if (tv[0].tv_usec < 0 || tv[0].tv_usec >= 1000000L ||
+                tv[1].tv_usec < 0 || tv[1].tv_usec >= 1000000L) {
+                return -LX_EINVAL;
+            }
+            lx_timespec ts[2];
+            ts[0] = {tv[0].tv_sec, tv[0].tv_usec * 1000L};
+            ts[1] = {tv[1].tv_sec, tv[1].tv_usec * 1000L};
+            return lx_raw_syscall6(NR_utimensat, LX_AT_FDCWD, (long)p1, (long)ts, 0);
+        }
+
+        case NR_utime: {
+            const char* path = reinterpret_cast<const char*>(a0);
+            const auto* ut = reinterpret_cast<const lx_utimbuf*>(a1);
+            long r = vfs_resolve_path(LX_AT_FDCWD, path, p1, kPathMax, true, nullptr, 0, vs);
+            if (r < 0) return r;
+            if (!ut) {
+                return lx_raw_syscall6(NR_utimensat, LX_AT_FDCWD, (long)p1, 0, 0);
+            }
+            lx_timespec ts[2];
+            ts[0] = {ut->actime, 0};
+            ts[1] = {ut->modtime, 0};
+            return lx_raw_syscall6(NR_utimensat, LX_AT_FDCWD, (long)p1, (long)ts, 0);
+        }
+#endif
+
         // ---- Execution ----
         case NR_execve:
             return handle_execve(scratch, LX_AT_FDCWD, reinterpret_cast<const char*>(a0),
@@ -1680,27 +1882,26 @@ static void sigsys_handler(int /*signo*/, lx_siginfo* info, void* ucontext_raw) 
     if (info->si_code != LX_SYS_SECCOMP) return;
 
     auto* uc = reinterpret_cast<lx_ucontext*>(ucontext_raw);
-    uint64_t* regs = uc->uc_mcontext.regs;
 
     // Zygote-trap infinite recursion guard:
     // If host Android Zygote's seccomp filter trapped a syscall originating from our
     // own trampoline page, return -ENOSYS immediately without re-entering dispatch_syscall().
     uint64_t call_addr = reinterpret_cast<uint64_t>(info->si_call_addr);
     if (call_addr >= kTrampolineBase && call_addr < kTrampolineBase + kTrampolineSize) {
-        regs[0] = static_cast<uint64_t>(-LX_ENOSYS);
+        uc_set_ret(uc, -LX_ENOSYS);
         return;
     }
 
-    long nr = static_cast<long>(regs[8]);
-    uint64_t a0 = regs[0];
-    uint64_t a1 = regs[1];
-    uint64_t a2 = regs[2];
-    uint64_t a3 = regs[3];
-    uint64_t a4 = regs[4];
-    uint64_t a5 = regs[5];
+    long nr = uc_get_nr(uc);
+    uint64_t a0 = uc_get_arg(uc, 0);
+    uint64_t a1 = uc_get_arg(uc, 1);
+    uint64_t a2 = uc_get_arg(uc, 2);
+    uint64_t a3 = uc_get_arg(uc, 3);
+    uint64_t a4 = uc_get_arg(uc, 4);
+    uint64_t a5 = uc_get_arg(uc, 5);
 
     long ret = dispatch_syscall(nr, a0, a1, a2, a3, a4, a5, uc);
-    regs[0] = static_cast<uint64_t>(ret);
+    uc_set_ret(uc, ret);
 }
 
 long install_sigsys_handler() {
@@ -1711,8 +1912,13 @@ long install_sigsys_handler() {
 
     lx_sigaction act{};
     act.sa_handler_or_sigaction = reinterpret_cast<void*>(&sigsys_handler);
+#if defined(__x86_64__)
+    act.sa_flags = LX_SA_SIGINFO | LX_SA_NODEFER | LX_SA_RESTORER;
+    act.sa_restorer = &lx_rt_sigreturn;
+#else
     act.sa_flags = LX_SA_SIGINFO | LX_SA_NODEFER;
     act.sa_restorer = nullptr; // ARM64 kernel supplies vdso sigreturn automatically
+#endif
     act.sa_mask = 0;
 
     long r = lx_sys_rt_sigaction(LX_SIGSYS, &act, nullptr);

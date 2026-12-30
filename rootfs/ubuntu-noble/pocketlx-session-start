@@ -31,7 +31,17 @@ export XDG_RUNTIME_DIR="/tmp/runtime-root"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 export DISPLAY="${DISPLAY:-:0}"
 
-export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json}"
+DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json"
+if [ "$(uname -m)" = "x86_64" ] && [ -f "/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json" ]; then
+    DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json"
+fi
+if [ -z "${VK_ICD_FILENAMES:-}" ]; then
+    export VK_ICD_FILENAMES="$DEFAULT_VK_ICD"
+elif [[ "${VK_ICD_FILENAMES}" == /usr/share/vulkan/icd.d/pocketlx_icd.*.json ]] && [ ! -f "${VK_ICD_FILENAMES}" ]; then
+    export VK_ICD_FILENAMES="$DEFAULT_VK_ICD"
+else
+    export VK_ICD_FILENAMES
+fi
 export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
 export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
 export LIBGL_KOPPER_DRI2="${LIBGL_KOPPER_DRI2:-1}"

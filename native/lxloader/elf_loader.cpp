@@ -7,7 +7,14 @@ namespace lx {
 
 constexpr uint16_t ET_EXEC    = 2;
 constexpr uint16_t ET_DYN     = 3;
-constexpr uint16_t EM_AARCH64 = 183;
+
+#if defined(__aarch64__)
+constexpr uint16_t LX_EM_NATIVE = 183; // EM_AARCH64
+#elif defined(__x86_64__)
+constexpr uint16_t LX_EM_NATIVE = 62;  // EM_X86_64
+#else
+#error "Unsupported architecture"
+#endif
 
 constexpr uint32_t PT_LOAD   = 1;
 constexpr uint32_t PT_INTERP = 3;
@@ -90,7 +97,7 @@ long load_elf64(const char* host_path, LoadedImage* out) {
 
     if (ehdr.e_ident[0] != 0x7f || ehdr.e_ident[1] != 'E' ||
         ehdr.e_ident[2] != 'L'  || ehdr.e_ident[3] != 'F' ||
-        ehdr.e_ident[4] != 2    || ehdr.e_machine != EM_AARCH64 ||
+        ehdr.e_ident[4] != 2    || ehdr.e_machine != LX_EM_NATIVE ||
         (ehdr.e_type != ET_EXEC && ehdr.e_type != ET_DYN) ||
         ehdr.e_phnum == 0 || ehdr.e_phnum > 64 ||
         ehdr.e_phentsize != sizeof(Elf64_Phdr)) {

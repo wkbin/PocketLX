@@ -1,4 +1,4 @@
-name: Golden Rootfs (Ubuntu 24.04 ARM64 XFCE)
+name: Golden Rootfs (Ubuntu 24.04 Multi-Arch XFCE)
 
 on:
   workflow_dispatch:
@@ -26,8 +26,16 @@ concurrency:
 
 jobs:
   build-golden-rootfs:
-    name: Build Ubuntu 24.04 ARM64 Golden Rootfs
-    runs-on: ubuntu-24.04-arm
+    name: Build Ubuntu 24.04 ${{ matrix.arch }} Golden Rootfs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - name: Checkout repository
@@ -60,41 +68,73 @@ jobs:
             libxcb1-dev \
             libwayland-dev
 
-      - name: Build Ubuntu 24.04 XFCE ARM64 rootfs
+      - name: Build Ubuntu 24.04 XFCE (${{ matrix.arch }}) rootfs
         env:
           OUT_DIR: ${{ github.workspace }}/build/golden-rootfs
           GIT_SHA: ${{ github.sha }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           mkdir -p "$OUT_DIR"
-          sudo --preserve-env=OUT_DIR,GIT_SHA bash rootfs/ubuntu-noble/build_golden_rootfs.sh
+          sudo --preserve-env=OUT_DIR,GIT_SHA,TARGET_ARCH bash rootfs/ubuntu-noble/build_golden_rootfs.sh
 
       - name: Verify archive, checksum, and manifest integrity
         working-directory: ${{ github.workspace }}/build/golden-rootfs
         run: |
           set -euo pipefail
+          ARCH="${{ matrix.arch }}"
           ls -lh
-          test -s ubuntu-24.04-xfce-arm64.tar.zst
-          test -s ubuntu-24.04-xfce-arm64.tar.zst.sha256
-          test -s manifest.json
-          zstd -t ubuntu-24.04-xfce-arm64.tar.zst
-          sha256sum -c ubuntu-24.04-xfce-arm64.tar.zst.sha256
-          jq . manifest.json
+          test -s "ubuntu-24.04-xfce-${ARCH}.tar.zst"
+          test -s "ubuntu-24.04-xfce-${ARCH}.tar.zst.sha256"
+          test -s "ubuntu-24.04-xfce-${ARCH}.manifest.json"
+          if [ "$ARCH" = "arm64" ]; then
+            test -s manifest.json
+            jq . manifest.json
+          fi
+          zstd -t "ubuntu-24.04-xfce-${ARCH}.tar.zst"
+          sha256sum -c "ubuntu-24.04-xfce-${ARCH}.tar.zst.sha256"
+          jq . "ubuntu-24.04-xfce-${ARCH}.manifest.json"
 
       - name: Upload Golden Rootfs workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-24.04-xfce-arm64
+          name: ubuntu-24.04-xfce-${{ matrix.arch }}
           path: |
-            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst
-            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst.sha256
-            build/golden-rootfs/manifest.json
+            build/golden-rootfs/ubuntu-24.04-xfce-${{ matrix.arch }}.tar.zst
+            build/golden-rootfs/ubuntu-24.04-xfce-${{ matrix.arch }}.tar.zst.sha256
+            build/golden-rootfs/*manifest.json
+          if-no-files-found: error
           retention-days: 30
 
+  publish-release:
+    name: Publish Golden Rootfs Release
+    needs: build-golden-rootfs
+    runs-on: ubuntu-latest
+    if: |
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release != false && inputs.publish_release != 'false')
+    steps:
+      - name: Download Golden Rootfs artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ubuntu-24.04-xfce-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify downloaded release assets
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          ls -lh
+          for arch in arm64 amd64; do
+            test -s "ubuntu-24.04-xfce-${arch}.tar.zst"
+            test -s "ubuntu-24.04-xfce-${arch}.tar.zst.sha256"
+            test -s "ubuntu-24.04-xfce-${arch}.manifest.json"
+            sha256sum -c "ubuntu-24.04-xfce-${arch}.tar.zst.sha256"
+          done
+          test -s manifest.json
+
       - name: Publish or update golden-latest GitHub Release
-        if: |
-          github.event_name == 'push' ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish_release != false && inputs.publish_release != 'false')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/golden-') && github.ref_name || 'golden-latest' }}
@@ -103,8 +143,12 @@ jobs:
           make_latest: 'true'
           generate_release_notes: true
           files: |
-            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst
-            build/golden-rootfs/ubuntu-24.04-xfce-arm64.tar.zst.sha256
-            build/golden-rootfs/manifest.json
+            release-assets/ubuntu-24.04-xfce-arm64.tar.zst
+            release-assets/ubuntu-24.04-xfce-arm64.tar.zst.sha256
+            release-assets/ubuntu-24.04-xfce-arm64.manifest.json
+            release-assets/ubuntu-24.04-xfce-amd64.tar.zst
+            release-assets/ubuntu-24.04-xfce-amd64.tar.zst.sha256
+            release-assets/ubuntu-24.04-xfce-amd64.manifest.json
+            release-assets/manifest.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

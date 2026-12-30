@@ -41,7 +41,8 @@ uint64_t lx_fnv1a_64(const void* data, size_t len);
 // Parse signed decimal integer; returns true if valid non-empty digits.
 bool lx_parse_int(const char* s, long* out);
 
-// Freestanding ARMv8-A atomic helpers (avoids -moutline-atomics __aarch64_* runtime calls)
+// Freestanding atomic helpers (avoids libatomic / -moutline-atomics runtime calls)
+#if defined(__aarch64__)
 static inline uint64_t lx_atomic_load_acq64(const volatile uint64_t* ptr) {
     uint64_t v;
     asm volatile("ldar %0, [%1]" : "=r"(v) : "r"(ptr) : "memory");
@@ -129,11 +130,55 @@ static inline uint32_t lx_atomic_fetch_add_relaxed32(volatile uint32_t* ptr, uin
     return old_val;
 }
 
+static inline void lx_cpu_relax() {
+    asm volatile("yield" ::: "memory");
+}
+#elif defined(__x86_64__)
+static inline uint64_t lx_atomic_load_acq64(const volatile uint64_t* ptr) {
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+}
+
+static inline void lx_atomic_store_rel64(volatile uint64_t* ptr, uint64_t val) {
+    __atomic_store_n(ptr, val, __ATOMIC_RELEASE);
+}
+
+static inline uint32_t lx_atomic_load_acq32(const volatile uint32_t* ptr) {
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+}
+
+static inline void lx_atomic_store_rel32(volatile uint32_t* ptr, uint32_t val) {
+    __atomic_store_n(ptr, val, __ATOMIC_RELEASE);
+}
+
+static inline uint64_t lx_atomic_fetch_or_acqrel64(volatile uint64_t* ptr, uint64_t val) {
+    return __atomic_fetch_or(ptr, val, __ATOMIC_ACQ_REL);
+}
+
+static inline uint64_t lx_atomic_fetch_and_rel64(volatile uint64_t* ptr, uint64_t val) {
+    return __atomic_fetch_and(ptr, val, __ATOMIC_RELEASE);
+}
+
+static inline bool lx_atomic_cas_acqrel32(volatile uint32_t* ptr, uint32_t* expected, uint32_t desired) {
+    return __atomic_compare_exchange_n(ptr, expected, desired, false,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static inline uint32_t lx_atomic_fetch_add_relaxed32(volatile uint32_t* ptr, uint32_t val) {
+    return __atomic_fetch_add(ptr, val, __ATOMIC_RELAXED);
+}
+
+static inline void lx_cpu_relax() {
+    asm volatile("pause" ::: "memory");
+}
+#else
+#error "Unsupported architecture"
+#endif
+
 static inline void lx_spin_lock(volatile uint32_t* lock) {
     uint32_t expected = 0;
     while (!lx_atomic_cas_acqrel32(lock, &expected, 1U)) {
         expected = 0;
-        asm volatile("yield" ::: "memory");
+        lx_cpu_relax();
     }
 }
 

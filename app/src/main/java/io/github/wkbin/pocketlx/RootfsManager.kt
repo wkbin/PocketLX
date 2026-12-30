@@ -7,6 +7,7 @@ import android.system.Os
 import android.util.Log
 import io.github.wkbin.pocketlx.rootfs.AptMirrorPreset
 import io.github.wkbin.pocketlx.rootfs.Distro
+import io.github.wkbin.pocketlx.rootfs.GuestArch
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.rootfs.MirrorPreset
 import io.github.wkbin.pocketlx.rootfs.RootfsManifest
@@ -27,8 +28,12 @@ class RootfsManager(private val context: Context) {
     companion object {
         private const val TAG = "PocketLX"
         const val ALPINE_VERSION = "3.21.3"
-        const val ALPINE_URL =
-            "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-$ALPINE_VERSION-aarch64.tar.gz"
+
+        fun alpineUrl(arch: GuestArch = GuestArch.host()): String =
+            "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/${arch.alpineArch}/alpine-minirootfs-$ALPINE_VERSION-${arch.alpineArch}.tar.gz"
+
+        val ALPINE_URL: String
+            get() = alpineUrl(GuestArch.host())
 
         const val UBUNTU_VERSION = "24.04"
         const val UBUNTU_MIN_FREE_BYTES = 3_500_000_000L
@@ -58,16 +63,23 @@ class RootfsManager(private val context: Context) {
     }
 
     fun isInstalled(): Boolean {
-        val ldMusl = File(rootfsDir, "lib/ld-musl-aarch64.so.1")
+        val ldMusl = File(rootfsDir, GuestArch.host().ldMuslPath)
         val busybox = File(rootfsDir, "bin/busybox")
         return ldMusl.exists() && busybox.exists()
     }
 
     fun isUbuntuInstalled(): Boolean {
-        val ldLinux = File(ubuntuRootfsDir, "lib/ld-linux-aarch64.so.1")
         val ready = RootfsManifest.readFrom(ubuntuRootfsDir)
-        return ldLinux.exists() && ready != null &&
+        return hasUbuntuDynamicLinker(ubuntuRootfsDir, GuestArch.host()) && ready != null &&
             ready.distro.equals(Distro.UBUNTU_NOBLE.id, ignoreCase = true)
+    }
+
+    private fun hasUbuntuDynamicLinker(dir: File, arch: GuestArch = GuestArch.host()): Boolean {
+        if (File(dir, arch.ldLinuxPath).exists()) return true
+        if (arch == GuestArch.AMD64) {
+            return File(dir, "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").exists()
+        }
+        return false
     }
 
     fun getAvailableStorageBytes(): Long {
@@ -90,10 +102,11 @@ class RootfsManager(private val context: Context) {
     fun installAlpine(
         onProgress: (stage: String, percent: Int) -> Unit
     ) {
-        val tarFile = File(context.cacheDir, "alpine-minirootfs-$ALPINE_VERSION-aarch64.tar.gz")
+        val hostArch = GuestArch.host()
+        val tarFile = File(context.cacheDir, "alpine-minirootfs-$ALPINE_VERSION-${hostArch.alpineArch}.tar.gz")
         if (!tarFile.exists() || tarFile.length() < 1_000_000L) {
-            onProgress("Downloading Alpine $ALPINE_VERSION (aarch64)...", 0)
-            downloadFile(ALPINE_URL, tarFile) { pct ->
+            onProgress("Downloading Alpine $ALPINE_VERSION (${hostArch.alpineArch})...", 0)
+            downloadFile(alpineUrl(hostArch), tarFile) { pct ->
                 onProgress("Downloading Alpine $ALPINE_VERSION... $pct%", pct)
             }
         } else {
@@ -119,8 +132,8 @@ class RootfsManager(private val context: Context) {
         Log.i(TAG, "Alpine $ALPINE_VERSION installed at ${rootfsDir.absolutePath}")
     }
 
-    fun fetchUbuntuSha256(mirror: MirrorPreset): String? {
-        val shaUrl = MirrorConfig.buildSha256Url(mirror)
+    fun fetchUbuntuSha256(mirror: MirrorPreset, arch: GuestArch = GuestArch.host()): String? {
+        val shaUrl = MirrorConfig.buildSha256Url(mirror, arch)
         if (shaUrl.isBlank()) return null
         var conn: HttpURLConnection? = null
         return try {
@@ -136,7 +149,7 @@ class RootfsManager(private val context: Context) {
                 return null
             }
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            RootfsManifest.parseSha256Manifest(text, MirrorConfig.UBUNTU_ARCHIVE_FILENAME)
+            RootfsManifest.parseSha256Manifest(text, MirrorConfig.archiveFilename(arch))
         } catch (t: Throwable) {
             Log.w(TAG, "Error fetching SHA-256 from $shaUrl: ${t.message}")
             null
@@ -153,13 +166,14 @@ class RootfsManager(private val context: Context) {
         isCancelled: () -> Boolean = { false },
         onProgress: (TransferProgress) -> Unit
     ) {
-        val archiveUrl = MirrorConfig.buildArchiveUrl(mirror)
+        val hostArch = GuestArch.host()
+        val archiveUrl = MirrorConfig.buildArchiveUrl(mirror, hostArch)
         if (archiveUrl.isBlank()) {
             throw IllegalArgumentException("Invalid mirror URL: ${mirror.baseUrl}")
         }
 
         val cacheDir = File(context.cacheDir, "ubuntu_downloads").apply { mkdirs() }
-        val archiveFile = File(cacheDir, MirrorConfig.UBUNTU_ARCHIVE_FILENAME)
+        val archiveFile = File(cacheDir, MirrorConfig.archiveFilename(hostArch))
         val hasCachedCandidate = archiveFile.exists() && archiveFile.length() > 1_000_000L
         val preflightRequiredBytes =
             if (hasCachedCandidate) UBUNTU_MIN_FREE_BYTES else UBUNTU_DOWNLOAD_MIN_FREE_BYTES
@@ -175,11 +189,11 @@ class RootfsManager(private val context: Context) {
 
         onProgress(TransferProgress("Fetching SHA-256 manifest...", 0))
         val resolvedSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
-            ?: fetchUbuntuSha256(mirror)
+            ?: fetchUbuntuSha256(mirror, hostArch)
 
         if (requireManifestSha256 && resolvedSha256.isNullOrBlank()) {
             throw IllegalStateException(
-                "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildSha256Url(mirror)}"
+                "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildSha256Url(mirror, hostArch)}"
             )
         }
 
@@ -432,9 +446,9 @@ class RootfsManager(private val context: Context) {
                 throw IllegalStateException("nativeExtractTarZst failed with code $rc")
             }
 
-            val ldLinux = File(stagingDir, "lib/ld-linux-aarch64.so.1")
-            if (!ldLinux.exists()) {
-                throw IllegalStateException("Extracted rootfs missing lib/ld-linux-aarch64.so.1")
+            val hostArch = GuestArch.host()
+            if (!hasUbuntuDynamicLinker(stagingDir, hostArch)) {
+                throw IllegalStateException("Extracted rootfs missing ${hostArch.ldLinuxPath}")
             }
 
             onProgress(TransferProgress("Configuring Ubuntu $UBUNTU_VERSION...", 97))
@@ -534,7 +548,7 @@ class RootfsManager(private val context: Context) {
             machineIdFile.writeText("$id\n", Charsets.UTF_8)
         }
 
-        RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror)
+        RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror, GuestArch.host())
     }
 
     private fun atomicSwapRootfs(stagingDir: File, targetDir: File) {

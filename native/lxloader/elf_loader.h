@@ -15,8 +15,8 @@ struct LoadedImage {
     bool has_interp;
 };
 
-// Load an ARM64 ELF64 binary into anonymous memory using W^X-compliant
-// mmap(RW) -> mprotect(final_prot) + icache invalidation.
+// Load a native ELF64 binary (ARM64 or x86_64) into anonymous memory using
+// W^X-compliant mmap(RW) -> mprotect(final_prot) + icache invalidation.
 long load_elf64(const char* host_path, LoadedImage* out);
 
 } // namespace lx

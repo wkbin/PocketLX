@@ -7,12 +7,20 @@ set(CMAKE_CXX_STANDARD_LIBRARIES "")
 
 # ---------------------------------------------------------------------------
 # Target 1: liblxloader.so
-# A -nostdlib statically linked ARM64 PIE executable disguised as a .so so
-# Android packages it in nativeLibraryDir with execute permission under
+# A -nostdlib statically linked ARM64 / x86_64 PIE executable disguised as a .so
+# so Android packages it in nativeLibraryDir with execute permission under
 # targetSdk >= 29 (W^X compliance) and runs zero Bionic linker syscalls.
 # ---------------------------------------------------------------------------
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    set(LXLOADER_START_ASM lxloader/start.S)
+elseif(ANDROID_ABI STREQUAL "x86_64")
+    set(LXLOADER_START_ASM lxloader/start_x86_64.S)
+else()
+    message(FATAL_ERROR "Unsupported ANDROID_ABI for lxloader: ${ANDROID_ABI}")
+endif()
+
 add_executable(lxloader
-    lxloader/start.S
+    ${LXLOADER_START_ASM}
     lxloader/nostdlib_util.cpp
     lxloader/vfs.cpp
     lxloader/seccomp_filter.cpp

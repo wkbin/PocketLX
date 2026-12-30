@@ -25,7 +25,13 @@ constexpr int64_t  LX_DT_NULL    = 0;
 constexpr int64_t  LX_DT_RELA    = 7;
 constexpr int64_t  LX_DT_RELASZ  = 8;
 constexpr int64_t  LX_DT_RELAENT = 9;
-constexpr uint32_t LX_R_AARCH64_RELATIVE = 1027;
+#if defined(__aarch64__)
+constexpr uint32_t LX_R_RELATIVE = 1027; // R_AARCH64_RELATIVE
+#elif defined(__x86_64__)
+constexpr uint32_t LX_R_RELATIVE = 8;    // R_X86_64_RELATIVE
+#else
+#error "Unsupported architecture"
+#endif
 
 // Linux auxiliary vector IDs
 constexpr uint64_t LX_AT_NULL         = 0;
@@ -77,9 +83,15 @@ static long map_trampoline() {
         reinterpret_cast<uintptr_t>(&lx_trampoline_code_start));
     if (code_sz == 0 || code_sz > kTrampolineSize) return -LX_EINVAL;
 
+    // Align mmap/mprotect length to g_host_pagesz (e.g. 16384 on ps16k), while keeping
+    // kTrampolineSize (0x1000) as the BPF instruction_pointer whitelist range since code is at offset 0.
+    size_t map_sz = g_host_pagesz ? static_cast<size_t>(g_host_pagesz)
+                                  : static_cast<size_t>(kTrampolineSize);
+    if (map_sz < kTrampolineSize) map_sz = static_cast<size_t>(kTrampolineSize);
+
     // Attempt MAP_FIXED_NOREPLACE first. On re-exec, the address is completely fresh.
     long addr = lx_bootstrap_syscall6(
-        NR_mmap, static_cast<long>(kTrampolineBase), static_cast<long>(kTrampolineSize),
+        NR_mmap, static_cast<long>(kTrampolineBase), static_cast<long>(map_sz),
         LX_PROT_READ | LX_PROT_WRITE,
         LX_MAP_PRIVATE | LX_MAP_ANONYMOUS | LX_MAP_FIXED_NOREPLACE, -1, 0);
     if (addr < 0) return addr;
@@ -92,7 +104,7 @@ static long map_trampoline() {
                     reinterpret_cast<void*>(kTrampolineBase + code_sz));
 
     long mr = lx_bootstrap_syscall6(
-        NR_mprotect, static_cast<long>(kTrampolineBase), static_cast<long>(kTrampolineSize),
+        NR_mprotect, static_cast<long>(kTrampolineBase), static_cast<long>(map_sz),
         LX_PROT_READ | LX_PROT_EXEC, 0, 0, 0);
     if (mr < 0) return mr;
 
@@ -154,7 +166,11 @@ static uint64_t build_guest_stack(int guest_argc, char** guest_argv,
     uint64_t random_addr = push_bytes(rand16, 16);
 
     // 2. AT_PLATFORM & AT_EXECFN strings
+#if defined(__aarch64__)
     uint64_t platform_addr = push_bytes("aarch64", 8);
+#elif defined(__x86_64__)
+    uint64_t platform_addr = push_bytes("x86_64", 7);
+#endif
     uint64_t execfn_addr = push_bytes(execfn_guest, lx_strlen(execfn_guest) + 1);
 
     // 3. Copy argv strings onto guest stack
@@ -264,7 +280,7 @@ extern "C" void lx_self_relocate(uint64_t load_bias, const void* dynamic_section
         const auto& entry = *reinterpret_cast<const lx::Elf64_Rela*>(
             reinterpret_cast<uintptr_t>(rela) + i * relaent);
         uint32_t type = static_cast<uint32_t>(entry.r_info & 0xFFFFFFFFULL);
-        if (type == lx::LX_R_AARCH64_RELATIVE) {
+        if (type == lx::LX_R_RELATIVE) {
             auto* slot = reinterpret_cast<uint64_t*>(load_bias + entry.r_offset);
             *slot = load_bias + static_cast<uint64_t>(entry.r_addend);
         }

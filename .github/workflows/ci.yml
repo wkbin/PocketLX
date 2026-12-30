@@ -91,6 +91,22 @@ jobs:
             bash -n "$f"
           done
 
+      - name: Validate guest-icd x86_64 build & ICD manifests
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make jq libvulkan-dev
+          jq . rootfs/ubuntu-noble/guest-icd/pocketlx_icd.aarch64.json >/dev/null
+          jq . rootfs/ubuntu-noble/guest-icd/pocketlx_icd.x86_64.json >/dev/null
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+          make -C rootfs/ubuntu-noble/guest-icd clean
+          make -C rootfs/ubuntu-noble/guest-icd LIBDIR=/usr/lib/x86_64-linux-gnu ICD_JSON=pocketlx_icd.x86_64.json all
+          make -C rootfs/ubuntu-noble/guest-icd LIBDIR=/usr/lib/x86_64-linux-gnu ICD_JSON=pocketlx_icd.x86_64.json install DESTDIR="$STAGE_DIR"
+          test -s "$STAGE_DIR/usr/lib/x86_64-linux-gnu/libvulkan_pocketlx.so"
+          test -s "$STAGE_DIR/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json"
+          make -C rootfs/ubuntu-noble/guest-icd clean
+
       - name: Build and run host C++ unit tests (when present)
         run: |
           set -euo pipefail

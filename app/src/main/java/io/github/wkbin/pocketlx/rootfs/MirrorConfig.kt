@@ -1,5 +1,6 @@
 package io.github.wkbin.pocketlx.rootfs
 
+import android.os.Build
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Callable
@@ -7,6 +8,53 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+
+enum class GuestArch(
+    val debianArch: String,
+    val alpineArch: String,
+    val ldLinuxPath: String,
+    val ldMuslPath: String,
+    val vkIcdFilename: String
+) {
+    ARM64(
+        debianArch = "arm64",
+        alpineArch = "aarch64",
+        ldLinuxPath = "lib/ld-linux-aarch64.so.1",
+        ldMuslPath = "lib/ld-musl-aarch64.so.1",
+        vkIcdFilename = "pocketlx_icd.aarch64.json"
+    ),
+    AMD64(
+        debianArch = "amd64",
+        alpineArch = "x86_64",
+        ldLinuxPath = "lib64/ld-linux-x86-64.so.2",
+        ldMuslPath = "lib/ld-musl-x86_64.so.1",
+        vkIcdFilename = "pocketlx_icd.x86_64.json"
+    );
+
+    companion object {
+        fun fromHostAbis(abis: Array<String>? = safeHostAbis()): GuestArch {
+            if (abis != null) {
+                for (abi in abis) {
+                    when (abi.trim()) {
+                        "x86_64" -> return AMD64
+                        "arm64-v8a" -> return ARM64
+                    }
+                }
+            }
+            return ARM64
+        }
+
+        fun host(): GuestArch = fromHostAbis(safeHostAbis())
+
+        private fun safeHostAbis(): Array<String>? {
+            return try {
+                Build.SUPPORTED_ABIS
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+}
 
 enum class MirrorRegion {
     CHINA,
@@ -25,8 +73,22 @@ data class AptMirrorPreset(
     val id: String,
     val name: String,
     val uri: String,
-    val isChinaMirror: Boolean
-)
+    val isChinaMirror: Boolean,
+    val amd64Uri: String = deriveAmd64Uri(uri)
+) {
+    fun uriFor(arch: GuestArch = GuestArch.host()): String = when (arch) {
+        GuestArch.ARM64 -> uri
+        GuestArch.AMD64 -> amd64Uri
+    }
+
+    companion object {
+        private fun deriveAmd64Uri(arm64Uri: String): String {
+            return arm64Uri
+                .replace("://ports.ubuntu.com/ubuntu-ports", "://archive.ubuntu.com/ubuntu")
+                .replace("/ubuntu-ports", "/ubuntu")
+        }
+    }
+}
 
 data class MirrorProbeResult(
     val preset: MirrorPreset,
@@ -40,7 +102,16 @@ object MirrorConfig {
     const val GITHUB_RELEASE_TAG = "golden-latest"
     const val UBUNTU_ARCHIVE_FILENAME = "ubuntu-24.04-xfce-arm64.tar.zst"
     const val UBUNTU_SHA256_FILENAME = "ubuntu-24.04-xfce-arm64.tar.zst.sha256"
-    const val UBUNTU_MANIFEST_FILENAME = "manifest.json"
+    const val UBUNTU_MANIFEST_FILENAME = "ubuntu-24.04-xfce-arm64.manifest.json"
+
+    fun archiveFilename(arch: GuestArch = GuestArch.host()): String =
+        "ubuntu-24.04-xfce-${arch.debianArch}.tar.zst"
+
+    fun sha256Filename(arch: GuestArch = GuestArch.host()): String =
+        "${archiveFilename(arch)}.sha256"
+
+    fun manifestFilename(arch: GuestArch = GuestArch.host()): String =
+        "ubuntu-24.04-xfce-${arch.debianArch}.manifest.json"
 
     const val GITHUB_RELEASE_BASE_URL =
         "https://github.com/wkbin/PocketLX/releases/download/$GITHUB_RELEASE_TAG"
@@ -76,28 +147,32 @@ object MirrorConfig {
         id = "tuna",
         name = "Tsinghua TUNA (China)",
         uri = "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports",
-        isChinaMirror = true
+        isChinaMirror = true,
+        amd64Uri = "https://mirrors.tuna.tsinghua.edu.cn/ubuntu"
     )
 
     val APT_USTC = AptMirrorPreset(
         id = "ustc",
         name = "USTC (China)",
         uri = "https://mirrors.ustc.edu.cn/ubuntu-ports",
-        isChinaMirror = true
+        isChinaMirror = true,
+        amd64Uri = "https://mirrors.ustc.edu.cn/ubuntu"
     )
 
     val APT_ALIYUN = AptMirrorPreset(
         id = "aliyun",
         name = "Aliyun (China)",
         uri = "https://mirrors.aliyun.com/ubuntu-ports",
-        isChinaMirror = true
+        isChinaMirror = true,
+        amd64Uri = "https://mirrors.aliyun.com/ubuntu"
     )
 
     val APT_OFFICIAL = AptMirrorPreset(
         id = "official",
-        name = "Ubuntu Ports Official (Global)",
+        name = "Ubuntu Official (Global)",
         uri = "http://ports.ubuntu.com/ubuntu-ports",
-        isChinaMirror = false
+        isChinaMirror = false,
+        amd64Uri = "http://archive.ubuntu.com/ubuntu"
     )
 
     val DEFAULT_APT_MIRRORS: List<AptMirrorPreset> = listOf(
@@ -118,20 +193,22 @@ object MirrorConfig {
         )
     }
 
-    fun buildArchiveUrl(preset: MirrorPreset): String = buildArchiveUrl(preset.baseUrl)
+    fun buildArchiveUrl(preset: MirrorPreset, arch: GuestArch = GuestArch.host()): String =
+        buildArchiveUrl(preset.baseUrl, arch)
 
-    fun buildArchiveUrl(baseOrFullUrl: String): String {
+    fun buildArchiveUrl(baseOrFullUrl: String, arch: GuestArch = GuestArch.host()): String {
         val trimmed = baseOrFullUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
             return trimmed
         }
-        return "$trimmed/$UBUNTU_ARCHIVE_FILENAME"
+        return "$trimmed/${archiveFilename(arch)}"
     }
 
-    fun buildSha256Url(preset: MirrorPreset): String = buildSha256Url(preset.baseUrl)
+    fun buildSha256Url(preset: MirrorPreset, arch: GuestArch = GuestArch.host()): String =
+        buildSha256Url(preset.baseUrl, arch)
 
-    fun buildSha256Url(baseOrFullUrl: String): String {
+    fun buildSha256Url(baseOrFullUrl: String, arch: GuestArch = GuestArch.host()): String {
         val trimmed = baseOrFullUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         if (trimmed.endsWith(".sha256", ignoreCase = true)) {
@@ -140,24 +217,28 @@ object MirrorConfig {
         if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
             return "$trimmed.sha256"
         }
-        return "$trimmed/$UBUNTU_SHA256_FILENAME"
+        return "$trimmed/${sha256Filename(arch)}"
     }
 
-    fun buildManifestUrl(baseOrFullUrl: String): String {
+    fun buildManifestUrl(preset: MirrorPreset, arch: GuestArch = GuestArch.host()): String =
+        buildManifestUrl(preset.baseUrl, arch)
+
+    fun buildManifestUrl(baseOrFullUrl: String, arch: GuestArch = GuestArch.host()): String {
         val trimmed = baseOrFullUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
             val slash = trimmed.lastIndexOf('/')
             val parent = if (slash > 0) trimmed.substring(0, slash) else trimmed
-            return "$parent/$UBUNTU_MANIFEST_FILENAME"
+            return "$parent/${manifestFilename(arch)}"
         }
-        return "$trimmed/$UBUNTU_MANIFEST_FILENAME"
+        return "$trimmed/${manifestFilename(arch)}"
     }
 
     fun probeMirrors(
         presets: List<MirrorPreset> = DEFAULT_DOWNLOAD_MIRRORS,
         timeoutMs: Int = 5_000,
-        probeTarget: (MirrorPreset) -> String = { buildSha256Url(it) }
+        arch: GuestArch = GuestArch.host(),
+        probeTarget: (MirrorPreset) -> String = { buildSha256Url(it, arch) }
     ): List<MirrorProbeResult> {
         if (presets.isEmpty()) return emptyList()
         val pool = Executors.newFixedThreadPool(presets.size.coerceIn(1, 4))

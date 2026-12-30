@@ -163,12 +163,16 @@ object RootfsManifest {
         return null
     }
 
-    fun configureUbuntuAptMirror(rootfsDir: File, aptMirror: AptMirrorPreset) {
+    fun configureUbuntuAptMirror(
+        rootfsDir: File,
+        aptMirror: AptMirrorPreset,
+        arch: GuestArch = GuestArch.host()
+    ) {
         val sourcesDir = File(rootfsDir, "etc/apt/sources.list.d")
         if (!sourcesDir.exists()) {
             sourcesDir.mkdirs()
         }
-        val cleanUri = aptMirror.uri.trim().trimEnd('/')
+        val cleanUri = aptMirror.uriFor(arch).trim().trimEnd('/')
         val deb822 = """
             Types: deb
             URIs: $cleanUri
@@ -183,7 +187,11 @@ object RootfsManifest {
             val lines = legacyList.readLines(Charsets.UTF_8)
             val updated = lines.map { line ->
                 val trimmed = line.trim()
-                if (trimmed.startsWith("deb ") && trimmed.contains("ubuntu-ports")) {
+                if (trimmed.startsWith("deb ") &&
+                    (trimmed.contains("ubuntu-ports") ||
+                        trimmed.contains("archive.ubuntu.com") ||
+                        trimmed.contains("security.ubuntu.com"))
+                ) {
                     "# Disabled by PocketLX (managed via /etc/apt/sources.list.d/ubuntu.sources): $line"
                 } else {
                     line

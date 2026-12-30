@@ -43,6 +43,7 @@ import io.github.wkbin.pocketlx.input.VirtualTrackpadOverlay
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.OnboardingActivity
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
+import io.github.wkbin.pocketlx.rootfs.GuestArch
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.rootfs.RootfsManifest
 import java.io.File
@@ -967,7 +968,7 @@ class MainActivity : AppCompatActivity() {
         btnSelfTest.isEnabled = false
         progressBar.visibility = View.VISIBLE
         progressBar.progress = 0
-        appendLine("[Setup] Installing Alpine ${RootfsManager.ALPINE_VERSION} (aarch64)...")
+        appendLine("[Setup] Installing Alpine ${RootfsManager.ALPINE_VERSION} (${GuestArch.host().alpineArch})...")
         Log.i(TAG, "Starting Alpine bootstrap")
 
         executor.execute {

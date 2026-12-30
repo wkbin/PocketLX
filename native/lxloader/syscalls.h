@@ -6,13 +6,14 @@
 namespace lx {
 
 // Fixed virtual address for the raw syscall trampoline page.
-// Placed in a quiet high user-space region on 39-bit / 48-bit ARM64 Linux.
+// Placed in a quiet high user-space region on 39-bit / 48-bit ARM64 & 48-bit x86_64 Linux.
 // seccomp-bpf whitelists instruction_pointer in [kTrampolineBase, kTrampolineBase + kTrampolineSize).
 constexpr uint64_t kTrampolineBase = 0x6e00000000ULL;
 constexpr uint64_t kTrampolineSize = 0x1000ULL;
 constexpr uint64_t kPageSize       = 4096ULL;
 constexpr size_t   kPathMax        = 4096;
 
+#if defined(__aarch64__)
 // Linux ARM64 (asm-generic) syscall numbers
 constexpr long NR_getxattr      = 8;
 constexpr long NR_lgetxattr     = 9;
@@ -23,6 +24,7 @@ constexpr long NR_dup           = 23;
 constexpr long NR_dup3          = 24;
 constexpr long NR_fcntl         = 25;
 constexpr long NR_inotify_add_watch = 27;
+constexpr long NR_flock         = 32;
 constexpr long NR_mkdirat       = 34;
 constexpr long NR_unlinkat      = 35;
 constexpr long NR_symlinkat     = 36;
@@ -42,6 +44,8 @@ constexpr long NR_close         = 57;
 constexpr long NR_lseek         = 62;
 constexpr long NR_read          = 63;
 constexpr long NR_write         = 64;
+constexpr long NR_pread64       = 67;
+constexpr long NR_pwrite64      = 68;
 constexpr long NR_readlinkat    = 78;
 constexpr long NR_newfstatat    = 79;
 constexpr long NR_fstat         = 80;
@@ -100,6 +104,121 @@ constexpr long NR_close_range   = 436;
 constexpr long NR_openat2       = 437;
 constexpr long NR_faccessat2    = 439;
 constexpr long NR_fchmodat2     = 452;
+#elif defined(__x86_64__)
+// Linux x86_64 (asm/unistd_64.h) syscall numbers
+constexpr long NR_read          = 0;
+constexpr long NR_write         = 1;
+constexpr long NR_open          = 2;
+constexpr long NR_close         = 3;
+constexpr long NR_stat          = 4;
+constexpr long NR_fstat         = 5;
+constexpr long NR_lstat         = 6;
+constexpr long NR_lseek         = 8;
+constexpr long NR_mmap          = 9;
+constexpr long NR_mprotect      = 10;
+constexpr long NR_munmap        = 11;
+constexpr long NR_rt_sigaction  = 13;
+constexpr long NR_rt_sigprocmask = 14;
+constexpr long NR_rt_sigreturn  = 15;
+constexpr long NR_pread64       = 17;
+constexpr long NR_pwrite64      = 18;
+constexpr long NR_access        = 21;
+constexpr long NR_shmget        = 29;
+constexpr long NR_shmat         = 30;
+constexpr long NR_shmctl        = 31;
+constexpr long NR_dup           = 32;
+constexpr long NR_dup2          = 33;
+constexpr long NR_getpid        = 39;
+constexpr long NR_connect       = 42;
+constexpr long NR_accept        = 43;
+constexpr long NR_sendmsg       = 46;
+constexpr long NR_recvmsg       = 47;
+constexpr long NR_bind          = 49;
+constexpr long NR_getsockname   = 51;
+constexpr long NR_getpeername   = 52;
+constexpr long NR_getsockopt    = 55;
+constexpr long NR_fork          = 57;
+constexpr long NR_vfork         = 58;
+constexpr long NR_execve        = 59;
+constexpr long NR_exit          = 60;
+constexpr long NR_uname         = 63;
+constexpr long NR_shmdt         = 67;
+constexpr long NR_fcntl         = 72;
+constexpr long NR_flock         = 73;
+constexpr long NR_truncate      = 76;
+constexpr long NR_ftruncate     = 77;
+constexpr long NR_getcwd        = 79;
+constexpr long NR_chdir         = 80;
+constexpr long NR_rename        = 82;
+constexpr long NR_mkdir         = 83;
+constexpr long NR_rmdir         = 84;
+constexpr long NR_creat         = 85;
+constexpr long NR_link          = 86;
+constexpr long NR_unlink        = 87;
+constexpr long NR_symlink       = 88;
+constexpr long NR_readlink      = 89;
+constexpr long NR_chmod         = 90;
+constexpr long NR_chown         = 92;
+constexpr long NR_fchown        = 93;
+constexpr long NR_lchown        = 94;
+constexpr long NR_umask         = 95;
+constexpr long NR_getuid        = 102;
+constexpr long NR_getgid        = 104;
+constexpr long NR_setuid        = 105;
+constexpr long NR_setgid        = 106;
+constexpr long NR_geteuid       = 107;
+constexpr long NR_getegid       = 108;
+constexpr long NR_setreuid      = 113;
+constexpr long NR_setregid      = 114;
+constexpr long NR_getgroups     = 115;
+constexpr long NR_setgroups     = 116;
+constexpr long NR_setresuid     = 117;
+constexpr long NR_getresuid     = 118;
+constexpr long NR_setresgid     = 119;
+constexpr long NR_getresgid     = 120;
+constexpr long NR_setfsuid      = 122;
+constexpr long NR_setfsgid      = 123;
+constexpr long NR_capget        = 125;
+constexpr long NR_capset        = 126;
+constexpr long NR_utime         = 132;
+constexpr long NR_statfs        = 137;
+constexpr long NR_prctl         = 157;
+constexpr long NR_arch_prctl    = 158;
+constexpr long NR_chroot        = 161;
+constexpr long NR_getxattr      = 191;
+constexpr long NR_lgetxattr     = 192;
+constexpr long NR_listxattr     = 194;
+constexpr long NR_llistxattr    = 195;
+constexpr long NR_exit_group    = 231;
+constexpr long NR_utimes        = 235;
+constexpr long NR_inotify_add_watch = 254;
+constexpr long NR_openat        = 257;
+constexpr long NR_mkdirat       = 258;
+constexpr long NR_fchownat      = 260;
+constexpr long NR_newfstatat    = 262;
+constexpr long NR_unlinkat      = 263;
+constexpr long NR_renameat      = 264;
+constexpr long NR_linkat        = 265;
+constexpr long NR_symlinkat     = 266;
+constexpr long NR_readlinkat    = 267;
+constexpr long NR_fchmodat      = 268;
+constexpr long NR_faccessat     = 269;
+constexpr long NR_utimensat     = 280;
+constexpr long NR_accept4       = 288;
+constexpr long NR_dup3          = 292;
+constexpr long NR_fanotify_mark = 301;
+constexpr long NR_renameat2     = 316;
+constexpr long NR_seccomp       = 317;
+constexpr long NR_getrandom     = 318;
+constexpr long NR_execveat      = 322;
+constexpr long NR_statx         = 332;
+constexpr long NR_close_range   = 436;
+constexpr long NR_openat2       = 437;
+constexpr long NR_faccessat2    = 439;
+constexpr long NR_fchmodat2     = 452;
+#else
+#error "Unsupported architecture"
+#endif
 
 // Errno values (negative returned by raw Linux syscalls)
 constexpr long LX_EPERM         = 1;
@@ -122,8 +241,9 @@ constexpr long LX_E2BIG         = 7;
 // openat / *at flags
 constexpr int LX_AT_FDCWD            = -100;
 constexpr int LX_AT_SYMLINK_NOFOLLOW = 0x100;
-constexpr int LX_AT_EMPTY_PATH       = 0x1000;
+constexpr int LX_AT_REMOVEDIR        = 0x200;
 constexpr int LX_AT_SYMLINK_FOLLOW   = 0x400;
+constexpr int LX_AT_EMPTY_PATH       = 0x1000;
 
 constexpr int LX_O_RDONLY    = 00;
 constexpr int LX_O_WRONLY    = 01;
@@ -131,8 +251,13 @@ constexpr int LX_O_RDWR      = 02;
 constexpr int LX_O_CREAT     = 0100;
 constexpr int LX_O_EXCL      = 0200;
 constexpr int LX_O_TRUNC     = 01000;
+#if defined(__aarch64__)
 constexpr int LX_O_DIRECTORY = 040000;
 constexpr int LX_O_NOFOLLOW  = 0100000;
+#elif defined(__x86_64__)
+constexpr int LX_O_DIRECTORY = 0200000;
+constexpr int LX_O_NOFOLLOW  = 0400000;
+#endif
 constexpr int LX_O_CLOEXEC   = 02000000;
 constexpr int LX_O_PATH      = 010000000;
 
@@ -164,6 +289,12 @@ constexpr int LX_SIG_SETMASK     = 2;
 constexpr int LX_PR_SET_NO_NEW_PRIVS   = 38;
 constexpr int LX_SECCOMP_SET_MODE_FILTER = 1;
 constexpr uint32_t LX_AUDIT_ARCH_AARCH64 = 0xC00000B7U;
+constexpr uint32_t LX_AUDIT_ARCH_X86_64  = 0xC000003EU;
+#if defined(__aarch64__)
+constexpr uint32_t LX_AUDIT_ARCH_NATIVE  = LX_AUDIT_ARCH_AARCH64;
+#elif defined(__x86_64__)
+constexpr uint32_t LX_AUDIT_ARCH_NATIVE  = LX_AUDIT_ARCH_X86_64;
+#endif
 constexpr uint32_t LX_SECCOMP_RET_TRAP   = 0x00030000U;
 constexpr uint32_t LX_SECCOMP_RET_ALLOW  = 0x7FFF0000U;
 
@@ -216,6 +347,7 @@ struct lx_cmsghdr {
 static_assert(sizeof(lx_msghdr) == 56, "lx_msghdr size mismatch");
 static_assert(sizeof(lx_cmsghdr) == 16, "lx_cmsghdr size mismatch");
 
+#if defined(__aarch64__)
 struct lx_stat {
     uint64_t st_dev;
     uint64_t st_ino;
@@ -237,6 +369,45 @@ struct lx_stat {
     uint64_t st_ctime_nsec;
     uint32_t __unused4;
     uint32_t __unused5;
+};
+static_assert(sizeof(lx_stat) == 128, "lx_stat size mismatch");
+#elif defined(__x86_64__)
+struct lx_stat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint64_t st_nlink;
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t __pad0;
+    uint64_t st_rdev;
+    int64_t  st_size;
+    int64_t  st_blksize;
+    int64_t  st_blocks;
+    int64_t  st_atime;
+    uint64_t st_atime_nsec;
+    int64_t  st_mtime;
+    uint64_t st_mtime_nsec;
+    int64_t  st_ctime;
+    uint64_t st_ctime_nsec;
+    int64_t  __linux_unused[3];
+};
+static_assert(sizeof(lx_stat) == 144, "lx_stat size mismatch");
+#endif
+
+struct lx_utimbuf {
+    long actime;
+    long modtime;
+};
+
+struct lx_timeval {
+    long tv_sec;
+    long tv_usec;
+};
+
+struct lx_timespec {
+    long tv_sec;
+    long tv_nsec;
 };
 
 struct lx_statx_timestamp {
@@ -303,7 +474,6 @@ struct lx_shmid64_ds {
     uint64_t __unused5;
 };
 
-static_assert(sizeof(lx_stat) == 128, "lx_stat size mismatch");
 static_assert(sizeof(lx_statx) == 256, "lx_statx size mismatch");
 static_assert(sizeof(lx_shmid64_ds) == 112, "lx_shmid64_ds size mismatch");
 
@@ -343,6 +513,7 @@ struct lx_stack {
     size_t ss_size;
 };
 
+#if defined(__aarch64__)
 struct alignas(16) lx_sigcontext {
     uint64_t fault_address;
     uint64_t regs[31];
@@ -359,6 +530,52 @@ struct lx_ucontext {
     uint8_t uc_sigmask[128];
     struct lx_sigcontext uc_mcontext;
 };
+#elif defined(__x86_64__)
+enum LxX86Greg {
+    LX_REG_R8 = 0,
+    LX_REG_R9 = 1,
+    LX_REG_R10 = 2,
+    LX_REG_R11 = 3,
+    LX_REG_R12 = 4,
+    LX_REG_R13 = 5,
+    LX_REG_R14 = 6,
+    LX_REG_R15 = 7,
+    LX_REG_RDI = 8,
+    LX_REG_RSI = 9,
+    LX_REG_RBP = 10,
+    LX_REG_RBX = 11,
+    LX_REG_RDX = 12,
+    LX_REG_RAX = 13,
+    LX_REG_RCX = 14,
+    LX_REG_RSP = 15,
+    LX_REG_RIP = 16,
+    LX_REG_EFL = 17,
+    LX_REG_CSGSFS = 18,
+    LX_REG_ERR = 19,
+    LX_REG_TRAPNO = 20,
+    LX_REG_OLDMASK = 21,
+    LX_REG_CR2 = 22,
+    LX_NGREG = 23,
+};
+
+struct lx_sigcontext {
+    uint64_t gregs[LX_NGREG];
+    void*    fpregs;
+    uint64_t __reserved1[8];
+};
+
+struct lx_ucontext {
+    unsigned long uc_flags;
+    struct lx_ucontext* uc_link;
+    struct lx_stack uc_stack;
+    struct lx_sigcontext uc_mcontext;
+    uint8_t uc_sigmask[8];
+};
+
+static_assert(sizeof(lx_sigcontext) == 256, "lx_sigcontext size mismatch");
+static_assert(offsetof(lx_ucontext, uc_mcontext) == 40, "uc_mcontext offset mismatch");
+static_assert(offsetof(lx_ucontext, uc_sigmask) == 296, "uc_sigmask offset mismatch");
+#endif
 
 struct lx_sock_filter {
     uint16_t code;
@@ -376,8 +593,9 @@ struct lx_sock_fprog {
 using RawSyscall6Fn = long (*)(long nr, long a0, long a1, long a2, long a3, long a4, long a5);
 extern RawSyscall6Fn g_trampoline_syscall6;
 
-// Raw inline svc #0 used only during early bootstrap before trampoline page is mapped.
+// Raw inline syscall used only during early bootstrap before trampoline page is mapped.
 static inline long lx_bootstrap_syscall6(long nr, long a0, long a1, long a2, long a3, long a4, long a5) {
+#if defined(__aarch64__)
     register long x8 asm("x8") = nr;
     register long x0 asm("x0") = a0;
     register long x1 asm("x1") = a1;
@@ -390,6 +608,17 @@ static inline long lx_bootstrap_syscall6(long nr, long a0, long a1, long a2, lon
                  : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
                  : "memory", "cc");
     return x0;
+#elif defined(__x86_64__)
+    long ret = nr;
+    register long r10 asm("r10") = a3;
+    register long r8  asm("r8")  = a4;
+    register long r9  asm("r9")  = a5;
+    asm volatile("syscall"
+                 : "+a"(ret)
+                 : "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8), "r"(r9)
+                 : "rcx", "r11", "memory");
+    return ret;
+#endif
 }
 
 // Always goes through fixed-VA trampoline once initialized so seccomp allows it.
@@ -461,6 +690,9 @@ void lx_trampoline_code_start();
 void lx_trampoline_code_end();
 void lx_enter_guest(uint64_t entry_pc, uint64_t new_sp) __attribute__((noreturn));
 void lx_clear_icache(void* start, void* end);
+#if defined(__x86_64__)
+void lx_rt_sigreturn(void);
+#endif
 void lx_self_relocate(uint64_t load_bias, const void* dynamic_section);
 void lx_main(uint64_t* initial_sp) __attribute__((noreturn));
 }

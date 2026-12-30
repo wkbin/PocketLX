@@ -1,18 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# PocketLX Golden Rootfs Builder: Ubuntu 24.04 LTS (noble, arm64) + Dark XFCE4 + Native Browsers
-# Designed to run natively on arm64 (e.g. GitHub Actions ubuntu-24.04-arm) as root.
+# PocketLX Golden Rootfs Builder: Ubuntu 24.04 LTS (noble, arm64 / amd64) + Dark XFCE4 + Native Browsers
+# Designed to run natively on arm64 (e.g. ubuntu-24.04-arm) or amd64 (e.g. ubuntu-latest) as root.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+TARGET_ARCH="${TARGET_ARCH:-arm64}"
+case "$TARGET_ARCH" in
+    arm64)
+        ARCH="arm64"
+        DEFAULT_MIRROR="http://ports.ubuntu.com/ubuntu-ports"
+        GNU_TRIPLET="aarch64-linux-gnu"
+        VK_ICD_JSON="pocketlx_icd.aarch64.json"
+        LIB_SUBDIR="usr/lib/aarch64-linux-gnu"
+        ;;
+    amd64)
+        ARCH="amd64"
+        DEFAULT_MIRROR="http://archive.ubuntu.com/ubuntu"
+        GNU_TRIPLET="x86_64-linux-gnu"
+        VK_ICD_JSON="pocketlx_icd.x86_64.json"
+        LIB_SUBDIR="usr/lib/x86_64-linux-gnu"
+        ;;
+    *)
+        echo "ERROR: Unsupported TARGET_ARCH='$TARGET_ARCH' (expected 'arm64' or 'amd64')." >&2
+        exit 1
+        ;;
+esac
+
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/build/golden-rootfs}"
 WORK_DIR="${WORK_DIR:-/tmp/pocketlx-rootfs-build}"
 ROOTFS="$WORK_DIR/rootfs"
-UBUNTU_MIRROR="${UBUNTU_MIRROR:-http://ports.ubuntu.com/ubuntu-ports}"
-ARCHIVE_NAME="ubuntu-24.04-xfce-arm64.tar.zst"
-ARCH="arm64"
+UBUNTU_MIRROR="${UBUNTU_MIRROR:-$DEFAULT_MIRROR}"
+ARCHIVE_NAME="ubuntu-24.04-xfce-${TARGET_ARCH}.tar.zst"
+MANIFEST_NAME="ubuntu-24.04-xfce-${TARGET_ARCH}.manifest.json"
 SUITE="noble"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -20,8 +42,11 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-if [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ]; then
-    echo "WARNING: Host architecture is $(uname -m); building arm64 rootfs requires qemu-user-static/binfmt." >&2
+HOST_UNAME_M="$(uname -m)"
+if [ "$TARGET_ARCH" = "arm64" ] && [ "$HOST_UNAME_M" != "aarch64" ] && [ "$HOST_UNAME_M" != "arm64" ]; then
+    echo "WARNING: Host architecture is $HOST_UNAME_M; building arm64 rootfs requires qemu-user-static/binfmt." >&2
+elif [ "$TARGET_ARCH" = "amd64" ] && [ "$HOST_UNAME_M" != "x86_64" ] && [ "$HOST_UNAME_M" != "amd64" ]; then
+    echo "WARNING: Host architecture is $HOST_UNAME_M; building amd64 rootfs requires qemu-user-static/binfmt." >&2
 fi
 
 mkdir -p "$OUT_DIR"
@@ -94,7 +119,7 @@ EOF
 # Anti-Snap pinning
 install -m 0644 "$SCRIPT_DIR/nosnap.pref" "$ROOTFS/etc/apt/preferences.d/nosnap.pref"
 
-# Official Mozilla APT repository for native ARM64 Firefox .deb
+# Official Mozilla APT repository for native Firefox .deb (arm64 & amd64)
 curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
     | gpg --dearmor -o "$ROOTFS/etc/apt/keyrings/packages.mozilla.org.gpg"
 chmod 0644 "$ROOTFS/etc/apt/keyrings/packages.mozilla.org.gpg"
@@ -113,7 +138,7 @@ Pin: origin packages.mozilla.org
 Pin-Priority: 1001
 EOF
 
-# XtraDeb PPA (ppa:xtradeb/apps) for native ARM64 Chromium .deb
+# XtraDeb PPA (ppa:xtradeb/apps) for native Chromium .deb (arm64 & amd64)
 curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x5301FA4FD93244FBC6F6149982BB6851C64F6880" \
     | gpg --dearmor -o "$ROOTFS/etc/apt/keyrings/xtradeb-apps.gpg"
 chmod 0644 "$ROOTFS/etc/apt/keyrings/xtradeb-apps.gpg"
@@ -288,30 +313,33 @@ chmod 1777 "$ROOTFS/tmp" "$ROOTFS/tmp/.X11-unix" "$ROOTFS/var/tmp" "$ROOTFS/dev/
 
 echo "==> [6/8] Running M3/M4 guest component build hooks (when present)"
 if [ -d "$SCRIPT_DIR/guest-icd" ]; then
-    echo "Building M3 guest-icd..."
+    echo "Building M3 guest-icd ($TARGET_ARCH / $GNU_TRIPLET)..."
     if [ -f "$SCRIPT_DIR/guest-icd/build.sh" ]; then
-        ROOTFS="$ROOTFS" bash "$SCRIPT_DIR/guest-icd/build.sh"
+        ROOTFS="$ROOTFS" TARGET_ARCH="$TARGET_ARCH" GNU_TRIPLET="$GNU_TRIPLET" VK_ICD_JSON="$VK_ICD_JSON" bash "$SCRIPT_DIR/guest-icd/build.sh"
     elif [ -f "$SCRIPT_DIR/guest-icd/CMakeLists.txt" ]; then
         cmake -S "$SCRIPT_DIR/guest-icd" -B "$WORK_DIR/build-guest-icd" -DCMAKE_BUILD_TYPE=Release
         cmake --build "$WORK_DIR/build-guest-icd" --parallel
         cmake --install "$WORK_DIR/build-guest-icd" --prefix "$ROOTFS/usr"
     elif [ -f "$SCRIPT_DIR/guest-icd/Makefile" ]; then
         ICD_CC="${CC:-gcc}"
-        if [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ] && command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+        if [ "$TARGET_ARCH" = "arm64" ] && [ "$HOST_UNAME_M" != "aarch64" ] && [ "$HOST_UNAME_M" != "arm64" ] && command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
             ICD_CC="aarch64-linux-gnu-gcc"
+        elif [ "$TARGET_ARCH" = "amd64" ] && [ "$HOST_UNAME_M" != "x86_64" ] && [ "$HOST_UNAME_M" != "amd64" ] && command -v x86_64-linux-gnu-gcc >/dev/null 2>&1; then
+            ICD_CC="x86_64-linux-gnu-gcc"
         fi
         make -C "$SCRIPT_DIR/guest-icd" clean
-        make -C "$SCRIPT_DIR/guest-icd" CC="$ICD_CC" all
-        make -C "$SCRIPT_DIR/guest-icd" CC="$ICD_CC" install DESTDIR="$ROOTFS"
+        make -C "$SCRIPT_DIR/guest-icd" CC="$ICD_CC" LIBDIR="/usr/lib/$GNU_TRIPLET" ICD_JSON="$VK_ICD_JSON" all
+        make -C "$SCRIPT_DIR/guest-icd" CC="$ICD_CC" LIBDIR="/usr/lib/$GNU_TRIPLET" ICD_JSON="$VK_ICD_JSON" install DESTDIR="$ROOTFS"
+        make -C "$SCRIPT_DIR/guest-icd" clean
     fi
-    if [ ! -s "$ROOTFS/usr/lib/aarch64-linux-gnu/libvulkan_pocketlx.so" ] || \
-       [ ! -s "$ROOTFS/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json" ]; then
-        echo "ERROR: M3 guest-icd artifacts missing after install!" >&2
+    if [ ! -s "$ROOTFS/$LIB_SUBDIR/libvulkan_pocketlx.so" ] || \
+       [ ! -s "$ROOTFS/usr/share/vulkan/icd.d/$VK_ICD_JSON" ]; then
+        echo "ERROR: M3 guest-icd artifacts missing after install ($LIB_SUBDIR, $VK_ICD_JSON)!" >&2
         exit 1
     fi
-    if ! chroot "$ROOTFS" test -e /usr/lib/aarch64-linux-gnu/libEGL.so.1 || \
-       ! chroot "$ROOTFS" test -e /usr/lib/aarch64-linux-gnu/libGLESv2.so.2; then
-        echo "ERROR: libEGL.so.1 or libGLESv2.so.2 missing from /usr/lib/aarch64-linux-gnu/!" >&2
+    if ! chroot "$ROOTFS" test -e "/$LIB_SUBDIR/libEGL.so.1" || \
+       ! chroot "$ROOTFS" test -e "/$LIB_SUBDIR/libGLESv2.so.2"; then
+        echo "ERROR: libEGL.so.1 or libGLESv2.so.2 missing from /$LIB_SUBDIR/!" >&2
         exit 1
     fi
     if grep -qE 'LIBGL_ALWAYS_SOFTWARE=(1|true|yes)' "$ROOTFS/usr/local/bin/pocketlx-session-start" 2>/dev/null; then
@@ -324,21 +352,24 @@ else
 fi
 
 if [ -d "$SCRIPT_DIR/guest-bridges" ]; then
-    echo "Building M4 guest-bridges..."
+    echo "Building M4 guest-bridges ($TARGET_ARCH / $GNU_TRIPLET)..."
     if [ -f "$SCRIPT_DIR/guest-bridges/build.sh" ]; then
-        ROOTFS="$ROOTFS" bash "$SCRIPT_DIR/guest-bridges/build.sh"
+        ROOTFS="$ROOTFS" TARGET_ARCH="$TARGET_ARCH" GNU_TRIPLET="$GNU_TRIPLET" bash "$SCRIPT_DIR/guest-bridges/build.sh"
     elif [ -f "$SCRIPT_DIR/guest-bridges/CMakeLists.txt" ]; then
         cmake -S "$SCRIPT_DIR/guest-bridges" -B "$WORK_DIR/build-guest-bridges" -DCMAKE_BUILD_TYPE=Release
         cmake --build "$WORK_DIR/build-guest-bridges" --parallel
         cmake --install "$WORK_DIR/build-guest-bridges" --prefix "$ROOTFS/usr/local"
     elif [ -f "$SCRIPT_DIR/guest-bridges/Makefile" ]; then
         BRIDGE_CC="${CC:-gcc}"
-        if [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ] && command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+        if [ "$TARGET_ARCH" = "arm64" ] && [ "$HOST_UNAME_M" != "aarch64" ] && [ "$HOST_UNAME_M" != "arm64" ] && command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
             BRIDGE_CC="aarch64-linux-gnu-gcc"
+        elif [ "$TARGET_ARCH" = "amd64" ] && [ "$HOST_UNAME_M" != "x86_64" ] && [ "$HOST_UNAME_M" != "amd64" ] && command -v x86_64-linux-gnu-gcc >/dev/null 2>&1; then
+            BRIDGE_CC="x86_64-linux-gnu-gcc"
         fi
         make -C "$SCRIPT_DIR/guest-bridges" clean
         make -C "$SCRIPT_DIR/guest-bridges" CC="$BRIDGE_CC" all
         make -C "$SCRIPT_DIR/guest-bridges" CC="$BRIDGE_CC" install DESTDIR="$ROOTFS"
+        make -C "$SCRIPT_DIR/guest-bridges" clean
     fi
     if [ ! -x "$ROOTFS/usr/local/bin/pocketlx-ime-bridge" ] || \
        [ ! -x "$ROOTFS/usr/local/bin/pocketlx-clip-bridge" ]; then
@@ -369,9 +400,13 @@ for mnt in "${MOUNTED_DIRS[@]:-}"; do
 done
 MOUNTED_DIRS=()
 
-echo "==> [8/8] Packing $ARCHIVE_NAME, SHA256, and manifest.json"
+echo "==> [8/8] Packing $ARCHIVE_NAME, SHA256, and $MANIFEST_NAME"
 ARCHIVE_PATH="$OUT_DIR/$ARCHIVE_NAME"
-rm -f "$ARCHIVE_PATH" "$ARCHIVE_PATH.sha256" "$OUT_DIR/manifest.json"
+MANIFEST_PATH="$OUT_DIR/$MANIFEST_NAME"
+rm -f "$ARCHIVE_PATH" "$ARCHIVE_PATH.sha256" "$MANIFEST_PATH"
+if [ "$TARGET_ARCH" = "arm64" ]; then
+    rm -f "$OUT_DIR/manifest.json"
+fi
 
 tar --numeric-owner -cf - -C "$ROOTFS" . | zstd -T0 -12 -o "$ARCHIVE_PATH"
 
@@ -387,7 +422,7 @@ FIREFOX_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' firefox 2>/dev/nul
 CHROMIUM_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' chromium 2>/dev/null || echo 'unknown')"
 XFCE_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' xfce4-session 2>/dev/null || echo 'unknown')"
 
-cat > "$OUT_DIR/manifest.json" <<EOF
+cat > "$MANIFEST_PATH" <<EOF
 {
   "distro": "ubuntu",
   "codename": "$SUITE",
@@ -406,6 +441,10 @@ cat > "$OUT_DIR/manifest.json" <<EOF
   }
 }
 EOF
+
+if [ "$TARGET_ARCH" = "arm64" ]; then
+    cp -f "$MANIFEST_PATH" "$OUT_DIR/manifest.json"
+fi
 
 echo "Golden rootfs build complete:"
 ls -lh "$OUT_DIR"
