@@ -46,17 +46,44 @@ export GTK_IM_MODULE="${GTK_IM_MODULE:-xim}"
 export QT_IM_MODULE="${QT_IM_MODULE:-xim}"
 
 export XDG_CURRENT_DESKTOP="XFCE"
+export DESKTOP_SESSION="xfce"
 export XDG_SESSION_TYPE="x11"
+export NO_AT_BRIDGE=1
+export ICEAUTHORITY="/tmp/.ICEauthority"
+export XAUTHORITY="/tmp/.Xauthority"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 
-mkdir -p /tmp/runtime-root "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" /tmp/.X11-unix /run/dbus
-chmod 1777 /tmp /tmp/.X11-unix || true
+mkdir -p /tmp/runtime-root "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" /tmp/.X11-unix /tmp/.ICE-unix /run/dbus
+chmod 1777 /tmp /tmp/.X11-unix /tmp/.ICE-unix || true
 chmod 700 /tmp/runtime-root || true
 
-# Clean stale X11 lock files from crashed sessions
-rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+# Clean stale X11/ICE lock & authority files from crashed sessions
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 /tmp/.ICE-unix/* "$ICEAUTHORITY" "$XAUTHORITY"
+: > "$ICEAUTHORITY"
+: > "$XAUTHORITY"
+chmod 0600 "$ICEAUTHORITY" "$XAUTHORITY" || true
+
+# Ensure xfce4-session never stalls on a first-run chooser/save dialog
+XFCONF_DIR="$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml"
+mkdir -p "$XFCONF_DIR"
+if [ ! -f "$XFCONF_DIR/xfce4-session.xml" ]; then
+    cat > "$XFCONF_DIR/xfce4-session.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-session" version="1.0">
+  <property name="general" type="empty">
+    <property name="FailsafeSessionName" type="string" value="Failsafe"/>
+    <property name="Chooser" type="bool" value="false"/>
+    <property name="SaveOnExit" type="bool" value="false"/>
+    <property name="AutoSave" type="bool" value="false"/>
+  </property>
+  <property name="chooser" type="empty">
+    <property name="AlwaysDisplay" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+fi
 
 CHILD_PIDS=()
 cleanup() {
@@ -66,7 +93,7 @@ cleanup() {
             kill "$pid" 2>/dev/null || true
         fi
     done
-    rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+    rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 /tmp/.ICE-unix/*
 }
 trap cleanup EXIT INT TERM
 
@@ -127,6 +154,7 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
         CHILD_PIDS+=("$DBUS_PID")
     fi
     log_msg "D-Bus session started (pid=$DBUS_PID)"
+    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XMODIFIERS GTK_IM_MODULE QT_IM_MODULE ICEAUTHORITY XAUTHORITY DESKTOP_SESSION NO_AT_BRIDGE 2>/dev/null || true
 fi
 
 # Start rootless Xwayland attached to PocketLX WaylandCompositor

@@ -1353,43 +1353,43 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
                 VkPhysicalDeviceVulkan12Features* v12 = (VkPhysicalDeviceVulkan12Features*)cur;
                 v12->scalarBlockLayout = VK_TRUE;
-                v12->imagelessFramebuffer = plx_has_ext(pd, VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                v12->imagelessFramebuffer = VK_FALSE;
                 v12->uniformBufferStandardLayout = plx_has_ext(pd, VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 v12->separateDepthStencilLayouts = plx_has_ext(pd, VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 v12->hostQueryReset = pd->has_host_query_reset ? VK_TRUE : VK_FALSE;
                 v12->timelineSemaphore = pd->has_host_timeline_sem ? VK_TRUE : VK_FALSE;
-                v12->bufferDeviceAddress = plx_has_ext(pd, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                v12->bufferDeviceAddress = VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES: {
                 VkPhysicalDeviceVulkan13Features* v13 = (VkPhysicalDeviceVulkan13Features*)cur;
                 v13->robustImageAccess = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
-                v13->synchronization2 = plx_has_ext(pd, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                v13->synchronization2 = VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES: {
-                ((VkPhysicalDeviceImagelessFramebufferFeatures*)cur)->imagelessFramebuffer =
-                    plx_has_ext(pd, VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                ((VkPhysicalDeviceImagelessFramebufferFeatures*)cur)->imagelessFramebuffer = VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES: {
                 VkPhysicalDeviceBufferDeviceAddressFeatures* bda = (VkPhysicalDeviceBufferDeviceAddressFeatures*)cur;
-                bda->bufferDeviceAddress = plx_has_ext(pd, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                bda->bufferDeviceAddress = VK_FALSE;
                 bda->bufferDeviceAddressCaptureReplay = VK_FALSE;
                 bda->bufferDeviceAddressMultiDevice = VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT: {
-                ((VkPhysicalDeviceExtendedDynamicState2FeaturesEXT*)cur)->extendedDynamicState2 =
-                    plx_has_ext(pd, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                ((VkPhysicalDeviceExtendedDynamicState2FeaturesEXT*)cur)->extendedDynamicState2 = VK_FALSE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT: {
                 VkPhysicalDeviceRobustness2FeaturesEXT* r2 = (VkPhysicalDeviceRobustness2FeaturesEXT*)cur;
-                VkBool32 has_r2 = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
-                r2->robustBufferAccess2 = has_r2;
-                r2->robustImageAccess2 = has_r2;
-                r2->nullDescriptor = has_r2;
+                r2->robustBufferAccess2 = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
+                r2->robustImageAccess2 = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
+                r2->nullDescriptor =
+                    (plx_has_ext(pd, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) || plx_has_ext(pd, "VK_KHR_robustness2"))
+                        ? VK_TRUE
+                        : VK_FALSE;
                 break;
             }
             default:
