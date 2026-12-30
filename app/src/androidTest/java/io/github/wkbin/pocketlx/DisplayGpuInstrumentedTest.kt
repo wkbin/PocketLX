@@ -81,8 +81,8 @@ class DisplayGpuInstrumentedTest {
 
             // Connect to PocketLxGpuServer SOCK_SEQPACKET socket and verify 16-byte handshake + memfd FD
             LocalSocket(LocalSocket.SOCKET_SEQPACKET).use { gpuClient ->
-                gpuClient.soTimeout = 3_000
                 gpuClient.connect(LocalSocketAddress(gpuSock.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+                gpuClient.soTimeout = 3_000
                 assertTrue("GPU client socket should be connected", gpuClient.isConnected)
 
                 val handshakeBuf = ByteArray(16)

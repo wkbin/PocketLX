@@ -145,11 +145,20 @@ chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail 
         dbus-x11 \
         mesa-vulkan-drivers \
         libgl1-mesa-dri \
+        libegl1 \
+        libegl-mesa0 \
+        libgles2 \
+        libgl1 \
+        libglx0 \
+        libglx-mesa0 \
+        mesa-utils \
         libvulkan1 \
         libx11-xcb1 \
         libx11-6 \
         libxfixes3 \
         libxtst6 \
+        x11-utils \
+        x11-xserver-utils \
         vulkan-tools \
         fonts-noto-cjk \
         fonts-wqy-zenhei \
@@ -298,6 +307,11 @@ if [ -d "$SCRIPT_DIR/guest-icd" ]; then
     if [ ! -s "$ROOTFS/usr/lib/aarch64-linux-gnu/libvulkan_pocketlx.so" ] || \
        [ ! -s "$ROOTFS/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json" ]; then
         echo "ERROR: M3 guest-icd artifacts missing after install!" >&2
+        exit 1
+    fi
+    if ! chroot "$ROOTFS" test -e /usr/lib/aarch64-linux-gnu/libEGL.so.1 || \
+       ! chroot "$ROOTFS" test -e /usr/lib/aarch64-linux-gnu/libGLESv2.so.2; then
+        echo "ERROR: libEGL.so.1 or libGLESv2.so.2 missing from /usr/lib/aarch64-linux-gnu/!" >&2
         exit 1
     fi
     if grep -qE 'LIBGL_ALWAYS_SOFTWARE=(1|true|yes)' "$ROOTFS/usr/local/bin/pocketlx-session-start" 2>/dev/null; then

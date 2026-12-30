@@ -122,17 +122,29 @@ class ExternalDisplayInstrumentedTest {
                 null
             }
 
-            val extDisplayId = virtualDisplay?.display?.displayId ?: 2
             if (virtualDisplay != null) {
-                assertTrue(
-                    "Non-private presentation VirtualDisplay should be eligible",
-                    ExternalDisplayManager.isEligibleExternalDisplay(
-                        virtualDisplay.display,
-                        dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+                val vdDisplay = virtualDisplay.display
+                val isPrivate = (vdDisplay.flags and android.view.Display.FLAG_PRIVATE) != 0
+                if (isPrivate) {
+                    assertFalse(
+                        "FLAG_PRIVATE VirtualDisplay (Android 17 unprivileged) must be rejected by isEligibleExternalDisplay",
+                        ExternalDisplayManager.isEligibleExternalDisplay(
+                            vdDisplay,
+                            dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+                        )
                     )
-                )
+                } else {
+                    assertTrue(
+                        "Non-private presentation VirtualDisplay should be eligible",
+                        ExternalDisplayManager.isEligibleExternalDisplay(
+                            vdDisplay,
+                            dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+                        )
+                    )
+                }
             }
 
+            val extDisplayId = 42
             val extAttached = controller.attachExternalSurface(
                 displayId = extDisplayId,
                 surface = extSurface,

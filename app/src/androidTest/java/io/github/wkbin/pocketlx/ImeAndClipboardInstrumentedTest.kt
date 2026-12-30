@@ -92,12 +92,12 @@ class ImeAndClipboardInstrumentedTest {
             assertTrue(".pocketlx_clip socket should exist", clipSock.exists())
 
             LocalSocket(LocalSocket.SOCKET_STREAM).use { imeClient ->
-                imeClient.soTimeout = 3_000
                 imeClient.connect(LocalSocketAddress(imeSock.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+                imeClient.soTimeout = 3_000
 
                 LocalSocket(LocalSocket.SOCKET_STREAM).use { clipClient ->
-                    clipClient.soTimeout = 3_000
                     clipClient.connect(LocalSocketAddress(clipSock.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+                    clipClient.soTimeout = 3_000
 
                     // Give epoll thread a brief moment to accept both clients
                     Thread.sleep(50)

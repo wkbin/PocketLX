@@ -15,6 +15,7 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import io.github.wkbin.pocketlx.onboarding.OnboardingActivity
 import org.hamcrest.Matchers.containsString
 import org.junit.After
@@ -35,6 +36,17 @@ class OnboardingFlowInstrumentedTest {
             .edit()
             .clear()
             .commit()
+        bringAppToForeground()
+    }
+
+    private fun bringAppToForeground() {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        device.executeShellCommand(
+            "am start -W -n io.github.wkbin.pocketlx/.MainActivity --ez skip_onboarding true"
+        )
+        device.waitForIdle(2_000L)
     }
 
     @After

@@ -38,6 +38,10 @@ constexpr uint32_t kOffArg1Hi = 28;
 
 long install_seccomp_filter() {
     static const uint32_t kTrappedSyscalls[] = {
+        NR_getxattr,
+        NR_lgetxattr,
+        NR_listxattr,
+        NR_llistxattr,
         NR_getcwd,
         NR_inotify_add_watch,
         NR_mkdirat,
@@ -60,6 +64,7 @@ long install_seccomp_filter() {
         NR_openat2,
         NR_readlinkat,
         NR_newfstatat,
+        NR_fstat,
         NR_statx,
         NR_utimensat,
         NR_execve,

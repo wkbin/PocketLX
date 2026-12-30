@@ -117,4 +117,22 @@ class MirrorConfigTest {
         assertTrue(updatedLegacy[0].startsWith("# Disabled by PocketLX"))
         assertFalse(updatedLegacy[1].startsWith("#"))
     }
+
+    @Test
+    fun probeMirrorsReturnsGracefullyWhenCallingThreadIsInterrupted() {
+        val caller = Thread.currentThread()
+        try {
+            caller.interrupt()
+            val results = MirrorConfig.probeMirrors(
+                presets = listOf(MirrorConfig.PRESET_GITHUB_DIRECT),
+                timeoutMs = 1_000,
+                probeTarget = { "http://127.0.0.1:1/unreachable.sha256" }
+            )
+            assertTrue("Expected empty list when interrupted", results.isEmpty())
+            assertTrue("Expected interrupt flag to be preserved", Thread.currentThread().isInterrupted)
+        } finally {
+            // Clear interrupt status so JUnit runner thread is clean
+            Thread.interrupted()
+        }
+    }
 }

@@ -3,6 +3,8 @@ package io.github.wkbin.pocketlx.rootfs
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -165,7 +167,13 @@ object MirrorConfig {
                     probeSingleMirror(preset, probeTarget(preset), timeoutMs)
                 }
             }
-            val futures = pool.invokeAll(tasks, (timeoutMs + 2_000L), TimeUnit.MILLISECONDS)
+            val futures = try {
+                pool.invokeAll(tasks, (timeoutMs + 2_000L), TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                pool.shutdownNow()
+                return emptyList()
+            }
             futures.mapIndexed { idx, future ->
                 val preset = presets[idx]
                 try {
@@ -174,6 +182,20 @@ object MirrorConfig {
                     } else {
                         future.get()
                     }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    pool.shutdownNow()
+                    return emptyList()
+                } catch (_: CancellationException) {
+                    MirrorProbeResult(preset, Long.MAX_VALUE, false, error = "Cancelled")
+                } catch (e: ExecutionException) {
+                    val cause = e.cause
+                    MirrorProbeResult(
+                        preset,
+                        Long.MAX_VALUE,
+                        false,
+                        error = cause?.message ?: e.message ?: "Probe failed"
+                    )
                 } catch (t: Throwable) {
                     MirrorProbeResult(preset, Long.MAX_VALUE, false, error = t.message ?: "Probe failed")
                 }

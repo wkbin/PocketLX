@@ -27,7 +27,7 @@ export LC_ALL="${LC_ALL:-$LANG}"
 unset LIBGL_ALWAYS_SOFTWARE || true
 
 # Wayland / X11 / GPU / Zink environment
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+export XDG_RUNTIME_DIR="/tmp/runtime-root"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 export DISPLAY="${DISPLAY:-:0}"
 
@@ -51,11 +51,9 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 
-mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" /tmp/.X11-unix /run/dbus
+mkdir -p /tmp/runtime-root "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" /tmp/.X11-unix /run/dbus
 chmod 1777 /tmp /tmp/.X11-unix || true
-if [ "$XDG_RUNTIME_DIR" != "/tmp" ]; then
-    chmod 0700 "$XDG_RUNTIME_DIR" || true
-fi
+chmod 700 /tmp/runtime-root || true
 
 # Clean stale X11 lock files from crashed sessions
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
@@ -72,15 +70,29 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-log_msg "Starting session (WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY VK_ICD_FILENAMES=$VK_ICD_FILENAMES GALLIUM_DRIVER=$GALLIUM_DRIVER)"
+log_msg "Starting session (XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY VK_ICD_FILENAMES=$VK_ICD_FILENAMES GALLIUM_DRIVER=$GALLIUM_DRIVER)"
+
+sync_runtime_symlinks() {
+    local sock
+    for sock in wayland-0 .pocketlx_gpu .pocketlx_ime .pocketlx_clip; do
+        if [ -e "/tmp/${sock}" ] || [ -S "/tmp/${sock}" ]; then
+            ln -sf "/tmp/${sock}" "/tmp/runtime-root/${sock}"
+        fi
+    done
+    if [ "$WAYLAND_DISPLAY" != "wayland-0" ] && { [ -e "/tmp/${WAYLAND_DISPLAY}" ] || [ -S "/tmp/${WAYLAND_DISPLAY}" ]; }; then
+        ln -sf "/tmp/${WAYLAND_DISPLAY}" "/tmp/runtime-root/${WAYLAND_DISPLAY}"
+    fi
+}
 
 # Wait briefly for host Wayland socket if launched concurrently with display init
 for _ in $(seq 1 50); do
-    if [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
+    if [ -S "/tmp/${WAYLAND_DISPLAY}" ] || [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
         break
     fi
     sleep 0.1
 done
+
+sync_runtime_symlinks
 
 if [ ! -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
     log_msg "ERROR Wayland socket ${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY} not found"
@@ -94,6 +106,8 @@ for _ in $(seq 1 50); do
     fi
     sleep 0.1
 done
+
+sync_runtime_symlinks
 
 if [ ! -S /tmp/.pocketlx_gpu ]; then
     log_msg "WARNING /tmp/.pocketlx_gpu socket not found; Vulkan/Zink GPU calls may fail"
@@ -152,6 +166,7 @@ fi
 
 # Give XIM/clipboard bridges a brief moment to claim X11 selections before XFCE apps start
 sleep 0.1
+sync_runtime_symlinks
 
 # Launch XFCE4 desktop session
 log_msg "Launching startxfce4..."

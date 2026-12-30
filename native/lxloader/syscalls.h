@@ -14,6 +14,10 @@ constexpr uint64_t kPageSize       = 4096ULL;
 constexpr size_t   kPathMax        = 4096;
 
 // Linux ARM64 (asm-generic) syscall numbers
+constexpr long NR_getxattr      = 8;
+constexpr long NR_lgetxattr     = 9;
+constexpr long NR_listxattr     = 11;
+constexpr long NR_llistxattr    = 12;
 constexpr long NR_getcwd        = 17;
 constexpr long NR_dup           = 23;
 constexpr long NR_dup3          = 24;
@@ -107,6 +111,7 @@ constexpr long LX_EINVAL        = 22;
 constexpr long LX_ERANGE        = 34;
 constexpr long LX_ENOSYS        = 38;
 constexpr long LX_ELOOP         = 40;
+constexpr long LX_ENODATA       = 61;
 constexpr long LX_ENAMETOOLONG  = 36;
 constexpr long LX_E2BIG         = 7;
 
