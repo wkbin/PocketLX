@@ -51,8 +51,11 @@ public:
     bool initialize();
     void shutdown();
 
-    bool attachSurface(int displayId, ANativeWindow* window, int width, int height, int dpi, float refreshHz);
-    bool resizeSurface(int displayId, int width, int height, int dpi, float refreshHz);
+    bool attachSurface(int displayId, ANativeWindow* window, int width, int height, int dpi, float refreshHz,
+                       int logicalWidth = 0, int logicalHeight = 0);
+    bool resizeSurface(int displayId, int width, int height, int dpi, float refreshHz,
+                       int logicalWidth = 0, int logicalHeight = 0);
+    void setLogicalResolution(int displayId, int logicalWidth, int logicalHeight);
     void detachSurface(int displayId);
     void setViewportTransform(int displayId, float scale, float panX, float panY);
 

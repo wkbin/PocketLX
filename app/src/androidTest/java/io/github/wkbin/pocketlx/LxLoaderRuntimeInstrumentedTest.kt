@@ -107,6 +107,14 @@ class LxLoaderRuntimeInstrumentedTest {
         val (escapeCode, escapeOut) = session.runCommandBlocking("cat /dev/../etc/os-release")
         assertEquals("cat /dev/../etc/os-release failed: $escapeOut", 0, escapeCode)
         assertTrue("Expected Alpine 3.21 via /dev/../etc escape: $escapeOut", escapeOut.contains("3.21"))
+
+        // Guard Chromium child spawn path: execve("/proc/self/exe", ...) must re-exec the guest binary.
+        // Alpine's /bin/sh is BusyBox, which selects applets from basename(argv[0]); link /tmp/echo -> /proc/self/exe.
+        val (selfExecCode, selfExecOut) = session.runCommandBlocking(
+            "/bin/sh -c 'ln -sf /proc/self/exe /tmp/echo && /tmp/echo SELF_EXEC_OK && rm -f /tmp/echo'"
+        )
+        assertEquals("execve /proc/self/exe failed (exit=$selfExecCode): $selfExecOut", 0, selfExecCode)
+        assertTrue("Expected SELF_EXEC_OK in: $selfExecOut", selfExecOut.contains("SELF_EXEC_OK"))
     }
 
     @Test
@@ -151,6 +159,10 @@ class LxLoaderRuntimeInstrumentedTest {
             done
             wait
             echo "FORK_RECLAIM_72_OK"
+
+            # 5. Nested command execution / subshell (guards against clone3 CLONE_CLEAR_SIGHAND)
+            SUB_OUT=$(/bin/sh -c '/bin/sh -c "id -u"')
+            test "${'$'}SUB_OUT" = "0" && echo "NESTED_SPAWN_OK"
             """.trimIndent()
         )
         assertEquals("M2 runtime checks failed (exit=$code): $out", 0, code)
@@ -159,5 +171,6 @@ class LxLoaderRuntimeInstrumentedTest {
         assertTrue("Expected trigger.txt in inotify event: $out", out.contains("trigger.txt"))
         assertTrue("Expected SYSV_SHM_TRAPPED in: $out", out.contains("SYSV_SHM_TRAPPED"))
         assertTrue("Expected FORK_RECLAIM_72_OK in: $out", out.contains("FORK_RECLAIM_72_OK"))
+        assertTrue("Expected NESTED_SPAWN_OK in: $out", out.contains("NESTED_SPAWN_OK"))
     }
 }

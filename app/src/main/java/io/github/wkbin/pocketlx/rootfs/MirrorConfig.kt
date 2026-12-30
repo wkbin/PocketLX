@@ -56,6 +56,42 @@ enum class GuestArch(
     }
 }
 
+enum class DesktopEnvironment(
+    val id: String,
+    val archiveSlug: String,
+    val displayName: String,
+    val shortName: String,
+    val minFreeBytes: Long,
+    val downloadMinFreeBytes: Long
+) {
+    XFCE(
+        id = "xfce",
+        archiveSlug = "xfce",
+        displayName = "XFCE 桌面（推荐 · 轻量流畅）",
+        shortName = "XFCE",
+        minFreeBytes = 3_500_000_000L,
+        downloadMinFreeBytes = 4_100_000_000L
+    ),
+    KDE(
+        id = "kde",
+        archiveSlug = "kde",
+        displayName = "KDE Plasma（现代类 Windows）",
+        shortName = "KDE Plasma",
+        minFreeBytes = 5_000_000_000L,
+        downloadMinFreeBytes = 6_200_000_000L
+    );
+
+    companion object {
+        fun fromId(id: String?): DesktopEnvironment {
+            return when (id?.trim()?.lowercase()) {
+                "kde", "plasma", "kde-plasma" -> KDE
+                "xfce", "xfce4" -> XFCE
+                else -> XFCE
+            }
+        }
+    }
+}
+
 enum class MirrorRegion {
     CHINA,
     GLOBAL,
@@ -104,14 +140,20 @@ object MirrorConfig {
     const val UBUNTU_SHA256_FILENAME = "ubuntu-24.04-xfce-arm64.tar.zst.sha256"
     const val UBUNTU_MANIFEST_FILENAME = "ubuntu-24.04-xfce-arm64.manifest.json"
 
-    fun archiveFilename(arch: GuestArch = GuestArch.host()): String =
-        "ubuntu-24.04-xfce-${arch.debianArch}.tar.zst"
+    fun archiveFilename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = "ubuntu-24.04-${desktop.archiveSlug}-${arch.debianArch}.tar.zst"
 
-    fun sha256Filename(arch: GuestArch = GuestArch.host()): String =
-        "${archiveFilename(arch)}.sha256"
+    fun sha256Filename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = "${archiveFilename(arch, desktop)}.sha256"
 
-    fun manifestFilename(arch: GuestArch = GuestArch.host()): String =
-        "ubuntu-24.04-xfce-${arch.debianArch}.manifest.json"
+    fun manifestFilename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = "ubuntu-24.04-${desktop.archiveSlug}-${arch.debianArch}.manifest.json"
 
     const val GITHUB_RELEASE_BASE_URL =
         "https://github.com/wkbin/PocketLX/releases/download/$GITHUB_RELEASE_TAG"
@@ -193,22 +235,36 @@ object MirrorConfig {
         )
     }
 
-    fun buildArchiveUrl(preset: MirrorPreset, arch: GuestArch = GuestArch.host()): String =
-        buildArchiveUrl(preset.baseUrl, arch)
+    fun buildArchiveUrl(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = buildArchiveUrl(preset.baseUrl, arch, desktop)
 
-    fun buildArchiveUrl(baseOrFullUrl: String, arch: GuestArch = GuestArch.host()): String {
+    fun buildArchiveUrl(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String {
         val trimmed = baseOrFullUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
             return trimmed
         }
-        return "$trimmed/${archiveFilename(arch)}"
+        return "$trimmed/${archiveFilename(arch, desktop)}"
     }
 
-    fun buildSha256Url(preset: MirrorPreset, arch: GuestArch = GuestArch.host()): String =
-        buildSha256Url(preset.baseUrl, arch)
+    fun buildSha256Url(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = buildSha256Url(preset.baseUrl, arch, desktop)
 
-    fun buildSha256Url(baseOrFullUrl: String, arch: GuestArch = GuestArch.host()): String {
+    fun buildSha256Url(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String {
         val trimmed = baseOrFullUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         if (trimmed.endsWith(".sha256", ignoreCase = true)) {
@@ -217,28 +273,36 @@ object MirrorConfig {
         if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
             return "$trimmed.sha256"
         }
-        return "$trimmed/${sha256Filename(arch)}"
+        return "$trimmed/${sha256Filename(arch, desktop)}"
     }
 
-    fun buildManifestUrl(preset: MirrorPreset, arch: GuestArch = GuestArch.host()): String =
-        buildManifestUrl(preset.baseUrl, arch)
+    fun buildManifestUrl(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = buildManifestUrl(preset.baseUrl, arch, desktop)
 
-    fun buildManifestUrl(baseOrFullUrl: String, arch: GuestArch = GuestArch.host()): String {
+    fun buildManifestUrl(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String {
         val trimmed = baseOrFullUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
             val slash = trimmed.lastIndexOf('/')
             val parent = if (slash > 0) trimmed.substring(0, slash) else trimmed
-            return "$parent/${manifestFilename(arch)}"
+            return "$parent/${manifestFilename(arch, desktop)}"
         }
-        return "$trimmed/${manifestFilename(arch)}"
+        return "$trimmed/${manifestFilename(arch, desktop)}"
     }
 
     fun probeMirrors(
         presets: List<MirrorPreset> = DEFAULT_DOWNLOAD_MIRRORS,
         timeoutMs: Int = 5_000,
         arch: GuestArch = GuestArch.host(),
-        probeTarget: (MirrorPreset) -> String = { buildSha256Url(it, arch) }
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
+        probeTarget: (MirrorPreset) -> String = { buildSha256Url(it, arch, desktop) }
     ): List<MirrorProbeResult> {
         if (presets.isEmpty()) return emptyList()
         val pool = Executors.newFixedThreadPool(presets.size.coerceIn(1, 4))

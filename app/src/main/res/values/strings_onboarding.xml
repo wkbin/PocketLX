@@ -1,86 +1,90 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="onboarding_title">PocketLX Workstation Setup</string>
-    <string name="onboarding_step_default">Step 1 of 5</string>
-    <string name="onboarding_step_format">Step %1$d of %2$d · %3$s</string>
-    <string name="onboarding_diagnostics_btn">Diagnostics</string>
+    <string name="onboarding_title">PocketLX</string>
+    <string name="onboarding_step_default">第 1 / 3 步</string>
+    <string name="onboarding_step_format">第 %1$d / %2$d 步 · %3$s</string>
+    <string name="onboarding_diagnostics_btn">诊断</string>
 
-    <!-- Step titles -->
-    <string name="step1_name">Readiness Check</string>
-    <string name="step2_name">Mirrors &amp; Source</string>
-    <string name="step3_name">Golden Image Setup</string>
-    <string name="step4_name">Workstation Controls</string>
-    <string name="step5_name">Ready to Launch</string>
+    <!-- 3-step Chinese Ubuntu installer -->
+    <string name="step1_name">欢迎使用</string>
+    <string name="step2_name">安装系统</string>
+    <string name="step3_name">准备完成</string>
 
-    <!-- Step 1 -->
-    <string name="step1_hero_title">Welcome to PocketLX</string>
-    <string name="step1_hero_subtitle">Native ARM64 Ubuntu 24.04 XFCE4 Workstation powered by Mali/Adreno hardware GPU rendering — zero VNC, zero CPU fallback.</string>
-    <string name="step1_card_title">Device &amp; GPU Readiness</string>
-    <string name="step1_checking">Inspecting SoC, storage, page size, and live Vulkan/GLES 3.2 GPU…</string>
-    <string name="step1_recheck">Re-check</string>
-    <string name="step1_continue">Continue</string>
-    <string name="step1_continue_alpine">Continue Anyway to Alpine CLI</string>
+    <!-- Step 1: Welcome & Readiness -->
+    <string name="step1_hero_title">欢迎使用 PocketLX</string>
+    <string name="step1_hero_subtitle">在手机和平板上原生运行 Ubuntu 24.04 桌面，硬件 GPU 流畅直出，开箱即用。</string>
+    <string name="step1_hero_chip">Ubuntu 24.04 LTS · 支持 XFCE / KDE 桌面</string>
+    <string name="step1_card_title">设备环境检查</string>
+    <string name="step1_checking">正在检测芯片、存储空间与硬件 GPU…</string>
+    <string name="step1_recheck">重新检测</string>
+    <string name="step1_details_show">查看硬件详情 ▾</string>
+    <string name="step1_details_hide">收起硬件详情 ▴</string>
+    <string name="step1_continue">开始安装 Ubuntu 桌面</string>
+    <string name="step1_continue_installed">已安装 · 进入桌面</string>
+    <string name="step1_continue_alpine">仅使用轻量命令行模式 (Alpine)</string>
 
-    <!-- Step 2 -->
-    <string name="step2_image_title">Golden Image Download Mirror</string>
-    <string name="step2_image_subtitle">Select the fastest mirror for ubuntu-24.04-xfce-arm64.tar.zst or import a local archive.</string>
-    <string name="step2_probe_btn">Probe Latency</string>
-    <string name="step2_probing">Probing China &amp; Global mirrors…</string>
-    <string name="step2_mirror_gh_proxy">China Accelerated (gh-proxy.com)</string>
-    <string name="step2_mirror_ghfast">China Accelerated (ghfast.top)</string>
-    <string name="step2_mirror_github">Global Direct (GitHub Releases)</string>
-    <string name="step2_mirror_custom">Custom Mirror / Direct URL</string>
-    <string name="step2_custom_url_hint">https://mirror.example.com/ubuntu-24.04-xfce-arm64.tar.zst</string>
-    <string name="step2_apt_title">Ubuntu 24.04 APT Software Mirror</string>
-    <string name="step2_apt_subtitle">Configured inside /etc/apt/sources.list.d/ubuntu.sources for fast apt install.</string>
-    <string name="step2_apt_tuna">Tsinghua TUNA (China)</string>
-    <string name="step2_apt_ustc">USTC (China)</string>
-    <string name="step2_apt_aliyun">Aliyun (China)</string>
-    <string name="step2_apt_official">Ubuntu Ports Official (Global)</string>
-    <string name="step2_offline_title">Offline / PC-Assisted Transfer</string>
-    <string name="step2_copy_link">Copy Download Link</string>
-    <string name="step2_import_local">Import Local .tar.zst</string>
-    <string name="step2_back">Back</string>
-    <string name="step2_next">Continue to Setup</string>
-
-    <!-- Step 3 -->
-    <string name="step3_card_title">Ubuntu 24.04 LTS + XFCE4 Golden Image</string>
-    <string name="step3_source_placeholder">Source: Selecting mirror…</string>
-    <string name="step3_stage_idle">Ready to download, verify SHA-256, and extract via streaming zstd.</string>
+    <!-- Step 2: Download & Install (+ dual desktop selector & collapsible Mirror drawer) -->
+    <string name="step2_desktop_title">选择桌面环境</string>
+    <string name="step2_desktop_xfce_title">XFCE 桌面</string>
+    <string name="step2_desktop_xfce_badge">推荐</string>
+    <string name="step2_desktop_xfce_desc">轻量省电 · 秒开流畅\n约 530 MB</string>
+    <string name="step2_desktop_kde_title">KDE Plasma</string>
+    <string name="step2_desktop_kde_badge">现代</string>
+    <string name="step2_desktop_kde_desc">类 Windows 视觉\n约 1.0 GB</string>
+    <string name="step3_card_title">下载并安装 Ubuntu 桌面</string>
+    <string name="step3_source_placeholder">正在自动选择最快的下载源…</string>
+    <string name="step3_stage_idle">点击下方按钮自动下载、校验并安装，完成后即可全屏使用。</string>
     <string name="step3_percent_default">0%</string>
     <string name="step3_speed_default">0.0 MB/s</string>
-    <string name="step3_eta_default">ETA --</string>
+    <string name="step3_eta_default">预计 --</string>
     <string name="step3_bytes_default">0 MB / --</string>
-    <string name="step3_sha_pending">SHA-256: Pending</string>
-    <string name="step3_start_install">Start Download &amp; Install</string>
-    <string name="step3_reinstall">Reinstall / Update</string>
-    <string name="step3_cancel">Pause / Cancel</string>
-    <string name="step3_skip_alpine">Skip to Alpine CLI</string>
-    <string name="step3_error_title">Setup Interrupted — Recovery Options</string>
-    <string name="step3_retry">Retry Download</string>
-    <string name="step3_switch_mirror">Switch Mirror</string>
-    <string name="step3_import_local">Import Local .tar.zst</string>
-    <string name="step3_export_diag">Export Diagnostics</string>
-    <string name="step3_use_alpine">Use Alpine CLI Mode</string>
-    <string name="step3_continue">Continue</string>
+    <string name="step3_sha_pending">完整性校验：等待开始</string>
+    <string name="step3_start_install">开始下载并安装</string>
+    <string name="step3_reinstall">重新安装 / 更新系统</string>
+    <string name="step3_cancel">暂停</string>
+    <string name="step3_skip_alpine">暂不安装，使用命令行模式</string>
+    <string name="step3_error_title">安装已中断，可选择以下方式恢复</string>
+    <string name="step3_retry">重试下载</string>
+    <string name="step3_switch_mirror">切换下载源</string>
+    <string name="step3_import_local">导入本地镜像</string>
+    <string name="step3_export_diag">导出诊断</string>
+    <string name="step3_use_alpine">改用命令行模式</string>
+    <string name="step3_continue">下一步</string>
 
-    <!-- Step 4 -->
-    <string name="step4_header">Workstation Controls Quick-Start</string>
-    <string name="step4_subtitle">PocketLX adapts seamlessly between tablet hardware peripherals, phone touch gestures, and external DP Alt Mode monitors.</string>
-    <string name="step4_kbd_title">Tablet Keyboard &amp; Mouse (PointerCapture)</string>
-    <string name="step4_kbd_body">• Click desktop with hardware mouse for captured relative pointer\n• Right-click, middle-click &amp; smooth wheel scroll supported\n• Shortcuts: Alt+Tab, Ctrl+C/V/X/Z, Meta/Super, Esc, F1–F12\n• Toggle IME mode (Chinese input) or Raw mode (terminal/apps)</string>
-    <string name="step4_trackpad_title">Phone Virtual Trackpad Gestures</string>
-    <string name="step4_trackpad_body">• 1-finger move / tap → Cursor move &amp; Left-click\n• Long-press + move → Left-button drag &amp; text selection\n• 2-finger tap → Right-click context menu\n• 2-finger scroll → Smooth vertical/horizontal wheel\n• 2-finger pinch → Zoom viewport · 3-finger pan when zoomed</string>
-    <string name="step4_dp_title">DP Alt Mode External Display</string>
-    <string name="step4_dp_body">• Connect a USB-C / DisplayPort monitor anytime\n• Desktop auto-switches to native monitor resolution (1080p/4K)\n• Phone screen becomes a dedicated Trackpad + Quick-Keys controller\n• Unplugging restores desktop to your device without killing apps</string>
-    <string name="step4_ime_title">Native Chinese IME &amp; Clipboard Sync</string>
-    <string name="step4_ime_body">• Full Pinyin / Wubi / Voice composing &amp; UTF-8 commit into XFCE4\n• Works across Wayland apps (Firefox) &amp; X11 apps (XIM bridge)\n• Automatic bidirectional Android ↔ Linux clipboard synchronization</string>
+    <string name="step2_toggle_show">下载源与本地导入 ▾</string>
+    <string name="step2_toggle_hide">下载源与本地导入 ▴</string>
+    <string name="step2_image_title">系统镜像下载源</string>
+    <string name="step2_image_subtitle">将自动测速并优选最快镜像。</string>
+    <string name="step2_probe_btn">重新测速</string>
+    <string name="step2_probing">正在测速优选镜像…</string>
+    <string name="step2_mirror_gh_proxy">国内加速 (gh-proxy.com)</string>
+    <string name="step2_mirror_ghfast">国内加速 (ghfast.top)</string>
+    <string name="step2_mirror_github">全球直连 (GitHub)</string>
+    <string name="step2_mirror_custom">自定义镜像链接</string>
+    <string name="step2_custom_url_hint">https://example.com/ubuntu-24.04-xfce-arm64.tar.zst</string>
+    <string name="step2_apt_title">Ubuntu 软件源 (APT)</string>
+    <string name="step2_apt_subtitle">安装桌面软件时的下载加速源。</string>
+    <string name="step2_apt_tuna">清华 TUNA（国内推荐）</string>
+    <string name="step2_apt_ustc">中科大 USTC</string>
+    <string name="step2_apt_aliyun">阿里云镜像</string>
+    <string name="step2_apt_official">Ubuntu 官方源（海外）</string>
+    <string name="step2_offline_title">离线安装 / 电脑传输</string>
+    <string name="step2_copy_link">复制下载链接</string>
+    <string name="step2_import_local">导入本地 .tar.zst</string>
+    <string name="step2_back">上一步</string>
 
-    <!-- Step 5 -->
-    <string name="step5_ready_title">Workstation Ready</string>
-    <string name="step5_ready_subtitle">Choose how you would like to enter PocketLX. You can switch between Desktop and Terminal modes anytime from the top bar.</string>
-    <string name="step5_launch_ubuntu">Launch Ubuntu 24.04 XFCE4 Desktop</string>
-    <string name="step5_launch_alpine">Open Alpine CLI &amp; Self-Tests</string>
-    <string name="step5_ubuntu_missing_hint">Ubuntu 24.04 desktop image was skipped. Go back to Step 3 to install it anytime, or open Alpine CLI below.</string>
-    <string name="step5_export_diag">Export &amp; Share Diagnostics</string>
+    <!-- Step 3: Ready to Launch (+ concise 3-tip quick guide) -->
+    <string name="step5_ready_title">Ubuntu 24.04 桌面已就绪</string>
+    <string name="step5_ready_subtitle">进入后将自动全屏展示 Linux 桌面，随时可点击右上角「控制」浮标切换工具或返回终端。</string>
+    <string name="step5_tips_title">上手小贴士</string>
+    <string name="step5_tip_touch_title">触控与手势</string>
+    <string name="step5_tip_touch_body">单指移动/点击 · 双指右键/滚轮 · 双指缩放</string>
+    <string name="step5_tip_hw_title">键鼠与大屏</string>
+    <string name="step5_tip_hw_body">蓝牙键鼠自动捕获 · USB-C 外接屏自动扩展</string>
+    <string name="step5_tip_ime_title">中文与剪贴板</string>
+    <string name="step5_tip_ime_body">原生中文输入法 · 与手机双向剪贴板同步</string>
+    <string name="step5_launch_ubuntu">全屏进入 Ubuntu 桌面</string>
+    <string name="step5_launch_alpine">命令行模式</string>
+    <string name="step5_ubuntu_missing_hint">尚未安装 Ubuntu 桌面，可返回上一步安装，或先进入轻量命令行模式。</string>
+    <string name="step5_export_diag">导出诊断</string>
 </resources>

@@ -17,13 +17,15 @@ data class RootfsReadySentinel(
     val distro: String,
     val version: String,
     val sha256: String,
-    val extractedAt: Long
+    val extractedAt: Long,
+    val desktop: String = DesktopEnvironment.XFCE.id
 ) {
     fun toJson(): String {
         return buildString {
             append("{\n")
             append("  \"distro\": \"").append(escapeJson(distro)).append("\",\n")
             append("  \"version\": \"").append(escapeJson(version)).append("\",\n")
+            append("  \"desktop\": \"").append(escapeJson(desktop)).append("\",\n")
             append("  \"sha256\": \"").append(escapeJson(sha256)).append("\",\n")
             append("  \"extractedAt\": ").append(extractedAt).append('\n')
             append("}")
@@ -36,13 +38,15 @@ data class RootfsReadySentinel(
             if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
             val distro = extractJsonString(trimmed, "distro") ?: return null
             val version = extractJsonString(trimmed, "version") ?: return null
+            val desktop = extractJsonString(trimmed, "desktop") ?: DesktopEnvironment.XFCE.id
             val sha256 = extractJsonString(trimmed, "sha256") ?: ""
             val extractedAt = extractJsonLong(trimmed, "extractedAt") ?: 0L
             return RootfsReadySentinel(
                 distro = distro,
                 version = version,
                 sha256 = sha256,
-                extractedAt = extractedAt
+                extractedAt = extractedAt,
+                desktop = desktop
             )
         }
 

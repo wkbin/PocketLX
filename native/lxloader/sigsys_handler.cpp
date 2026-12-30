@@ -103,7 +103,12 @@ static long handle_execve(ScopedScratch& scratch, int dirfd, const char* guest_p
             return n;
         }
         cur_host[n] = '\0';
-        vfs_host_to_guest(cur_host, cur_guest, kPathMax);
+        if (lx_strcmp(cur_host, g_loader_path) == 0 && g_host_exec[0] != '\0' && g_guest_exec[0] != '\0') {
+            lx_strlcpy(cur_host, g_host_exec, kPathMax);
+            lx_strlcpy(cur_guest, g_guest_exec, kPathMax);
+        } else {
+            vfs_host_to_guest(cur_host, cur_guest, kPathMax);
+        }
     } else {
         bool follow = (flags & LX_AT_SYMLINK_NOFOLLOW) == 0;
         long r = vfs_resolve_path(dirfd, guest_path, cur_host, kPathMax,
@@ -1157,6 +1162,11 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
         case NR_fanotify_mark:
             return -LX_ENOSYS;
 
+        case NR_clone3:
+            // Prevent CLONE_CLEAR_SIGHAND from resetting our SIGSYS handler;
+            // glibc __clone_internal falls back cleanly to clone() + per-signal rt_sigaction.
+            return -LX_ENOSYS;
+
         case NR_chroot:
         case NR_getuid:
         case NR_geteuid:
@@ -1265,6 +1275,9 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
 
         case NR_rt_sigaction: {
             if (static_cast<int>(a0) == LX_SIGSYS) {
+                if (a2 != 0) {
+                    lx_memset(reinterpret_cast<void*>(a2), 0, sizeof(lx_sigaction));
+                }
                 return 0; // protect lxkernel SIGSYS handler
             }
             return lx_raw_syscall6(NR_rt_sigaction, (long)a0, (long)a1, (long)a2, (long)a3);

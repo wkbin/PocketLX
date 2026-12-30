@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# PocketLX Golden Rootfs Builder: Ubuntu 24.04 LTS (noble, arm64 / amd64) + Dark XFCE4 + Native Browsers
+# PocketLX Golden Rootfs Builder: Ubuntu 24.04 LTS (noble, arm64 / amd64) + XFCE4 / KDE Plasma + Native Browsers
 # Designed to run natively on arm64 (e.g. ubuntu-24.04-arm) or amd64 (e.g. ubuntu-latest) as root.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 TARGET_ARCH="${TARGET_ARCH:-arm64}"
+TARGET_DESKTOP="${TARGET_DESKTOP:-xfce}"
+case "$TARGET_DESKTOP" in
+    xfce|kde) ;;
+    *)
+        echo "ERROR: Unsupported TARGET_DESKTOP='$TARGET_DESKTOP' (expected 'xfce' or 'kde')." >&2
+        exit 1
+        ;;
+esac
 case "$TARGET_ARCH" in
     arm64)
         ARCH="arm64"
@@ -33,8 +41,8 @@ OUT_DIR="${OUT_DIR:-$REPO_ROOT/build/golden-rootfs}"
 WORK_DIR="${WORK_DIR:-/tmp/pocketlx-rootfs-build}"
 ROOTFS="$WORK_DIR/rootfs"
 UBUNTU_MIRROR="${UBUNTU_MIRROR:-$DEFAULT_MIRROR}"
-ARCHIVE_NAME="ubuntu-24.04-xfce-${TARGET_ARCH}.tar.zst"
-MANIFEST_NAME="ubuntu-24.04-xfce-${TARGET_ARCH}.manifest.json"
+ARCHIVE_NAME="ubuntu-24.04-${TARGET_DESKTOP}-${TARGET_ARCH}.tar.zst"
+MANIFEST_NAME="ubuntu-24.04-${TARGET_DESKTOP}-${TARGET_ARCH}.manifest.json"
 SUITE="noble"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -157,51 +165,74 @@ Pin: release o=LP-PPA-xtradeb-apps
 Pin-Priority: 700
 EOF
 
-echo "==> [3/8] Installing desktop, Vulkan/Mesa, CJK fonts, and native browsers"
-chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c '
+echo "==> [3/8] Installing desktop ($TARGET_DESKTOP), Vulkan/Mesa, CJK fonts, and native browsers"
+chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive TARGET_DESKTOP="$TARGET_DESKTOP" bash -euo pipefail -c '
     apt-get update
     apt-get purge -y snapd || true
-    apt-get install -y --no-install-recommends \
-        xfce4 \
-        xfce4-terminal \
-        xfce4-whiskermenu-plugin \
-        thunar \
-        xwayland \
-        dbus-x11 \
-        mesa-vulkan-drivers \
-        libgl1-mesa-dri \
-        libegl1 \
-        libegl-mesa0 \
-        libgles2 \
-        libgl1 \
-        libglx0 \
-        libglx-mesa0 \
-        mesa-utils \
-        libvulkan1 \
-        libx11-xcb1 \
-        libx11-6 \
-        libxfixes3 \
-        libxtst6 \
-        x11-utils \
-        x11-xserver-utils \
-        vulkan-tools \
-        fonts-noto-cjk \
-        fonts-wqy-zenhei \
-        fonts-wqy-microhei \
-        xclip \
-        ca-certificates \
-        curl \
-        sudo \
-        locales \
-        firefox \
-        chromium \
-        adwaita-icon-theme \
+    BASE_PKGS=(
+        xwayland
+        dbus-x11
+        mesa-vulkan-drivers
+        libgl1-mesa-dri
+        libegl1
+        libegl-mesa0
+        libgles2
+        libgl1
+        libglx0
+        libglx-mesa0
+        mesa-utils
+        libvulkan1
+        libx11-xcb1
+        libx11-6
+        libxfixes3
+        libxtst6
+        x11-utils
+        x11-xserver-utils
+        vulkan-tools
+        fonts-noto-cjk
+        fonts-wqy-zenhei
+        fonts-wqy-microhei
+        xclip
+        ca-certificates
+        curl
+        sudo
+        locales
+        firefox
+        chromium
+        adwaita-icon-theme
         papirus-icon-theme
+        librsvg2-common
+    )
+    if [ "$TARGET_DESKTOP" = "kde" ]; then
+        DESKTOP_PKGS=(
+            kde-plasma-desktop
+            plasma-workspace
+            kwin-x11
+            dolphin
+            konsole
+            breeze
+            breeze-icon-theme
+            breeze-gtk-theme
+            kde-config-gtk-style
+            qml-module-org-kde-kirigami2
+            systemsettings
+        )
+    else
+        DESKTOP_PKGS=(
+            xfce4
+            xfce4-terminal
+            xfce4-whiskermenu-plugin
+            thunar
+        )
+    fi
+    apt-get install -y --no-install-recommends "${BASE_PKGS[@]}" "${DESKTOP_PKGS[@]}"
 
-    if apt-cache show greybird-gtk-theme >/dev/null 2>&1; then
-        apt-get install -y --no-install-recommends greybird-gtk-theme
-    elif apt-cache show arc-theme >/dev/null 2>&1; then
-        apt-get install -y --no-install-recommends arc-theme
+    if [ "$TARGET_DESKTOP" = "xfce" ]; then
+        if apt-cache show greybird-gtk-theme >/dev/null 2>&1; then
+            apt-get install -y --no-install-recommends greybird-gtk-theme
+        elif apt-cache show arc-theme >/dev/null 2>&1; then
+            apt-get install -y --no-install-recommends arc-theme
+        fi
     fi
 '
 
@@ -271,29 +302,58 @@ mkdir -p "$ROOTFS/etc/fonts"
 install -m 0644 "$SCRIPT_DIR/fontconfig/local.conf" "$ROOTFS/etc/fonts/local.conf"
 chroot "$ROOTFS" fc-cache -f
 
-# Install XFCE4 dark configs globally (/etc/xdg) and for root (/root/.config)
-for xfce_base in "$ROOTFS/etc/xdg/xfce4" "$ROOTFS/root/.config/xfce4"; do
-    mkdir -p "$xfce_base/xfconf/xfce-perchannel-xml" "$xfce_base/terminal"
-    install -m 0644 "$SCRIPT_DIR/xfce4-config/xsettings.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xsettings.xml"
-    install -m 0644 "$SCRIPT_DIR/xfce4-config/xfwm4.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xfwm4.xml"
-    install -m 0644 "$SCRIPT_DIR/xfce4-config/xfce4-panel.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
-    install -m 0644 "$SCRIPT_DIR/xfce4-config/xfce4-desktop.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
-    install -m 0644 "$SCRIPT_DIR/xfce4-config/terminalrc" "$xfce_base/terminal/terminalrc"
-done
+if [ "$TARGET_DESKTOP" = "kde" ]; then
+    # Install KDE Plasma dark, non-systemd, non-compositing defaults globally (/etc/xdg) and for root (/root/.config)
+    for kde_cfg in "$ROOTFS/etc/xdg" "$ROOTFS/root/.config"; do
+        mkdir -p "$kde_cfg"
+        printf '[General]\nsystemdBoot=false\n' > "$kde_cfg/startkderc"
+        printf '[Compositing]\nEnabled=false\nOpenGLIsUnsafe=true\n\n[Windows]\nPlacement=Centered\n' > "$kde_cfg/kwinrc"
+        printf '[General]\nforceFontDPI=96\n' > "$kde_cfg/kcmfonts"
+        printf '[Theme]\nname=breeze-dark\n' > "$kde_cfg/plasmarc"
+        printf '[Daemon]\nAutolock=false\nLockOnResume=false\n' > "$kde_cfg/kscreenlockerrc"
+        cat > "$kde_cfg/kdeglobals" <<'EOF'
+[General]
+ColorScheme=BreezeDark
+font=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+fixed=Noto Sans Mono CJK SC,10,-1,5,50,0,0,0,0,0
+menuFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+smallestReadableFont=Noto Sans CJK SC,9,-1,5,50,0,0,0,0,0
+toolBarFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+BrowserApplication=firefox.desktop
 
-# Fallback theme name adjustment if greybird-gtk-theme was unavailable
-if [ ! -d "$ROOTFS/usr/share/themes/Greybird-dark" ]; then
-    FALLBACK_THEME="Adwaita-dark"
-    if [ -d "$ROOTFS/usr/share/themes/Arc-Dark" ]; then
-        FALLBACK_THEME="Arc-Dark"
-    fi
-    for xml in \
-        "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" \
-        "$ROOTFS/root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" \
-        "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" \
-        "$ROOTFS/root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"; do
-        sed -i "s/Greybird-dark/$FALLBACK_THEME/g" "$xml"
+[Icons]
+Theme=breeze-dark
+
+[KDE]
+SingleClick=false
+widgetStyle=Breeze
+EOF
     done
+else
+    # Install XFCE4 dark configs globally (/etc/xdg) and for root (/root/.config)
+    for xfce_base in "$ROOTFS/etc/xdg/xfce4" "$ROOTFS/root/.config/xfce4"; do
+        mkdir -p "$xfce_base/xfconf/xfce-perchannel-xml" "$xfce_base/terminal"
+        install -m 0644 "$SCRIPT_DIR/xfce4-config/xsettings.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xsettings.xml"
+        install -m 0644 "$SCRIPT_DIR/xfce4-config/xfwm4.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xfwm4.xml"
+        install -m 0644 "$SCRIPT_DIR/xfce4-config/xfce4-panel.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+        install -m 0644 "$SCRIPT_DIR/xfce4-config/xfce4-desktop.xml" "$xfce_base/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+        install -m 0644 "$SCRIPT_DIR/xfce4-config/terminalrc" "$xfce_base/terminal/terminalrc"
+    done
+
+    # Fallback theme name adjustment if greybird-gtk-theme was unavailable
+    if [ ! -d "$ROOTFS/usr/share/themes/Greybird-dark" ]; then
+        FALLBACK_THEME="Adwaita-dark"
+        if [ -d "$ROOTFS/usr/share/themes/Arc-Dark" ]; then
+            FALLBACK_THEME="Arc-Dark"
+        fi
+        for xml in \
+            "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" \
+            "$ROOTFS/root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" \
+            "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" \
+            "$ROOTFS/root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"; do
+            sed -i "s/Greybird-dark/$FALLBACK_THEME/g" "$xml"
+        done
+    fi
 fi
 
 # Install pocketlx-session-start launcher
@@ -404,7 +464,7 @@ echo "==> [8/8] Packing $ARCHIVE_NAME, SHA256, and $MANIFEST_NAME"
 ARCHIVE_PATH="$OUT_DIR/$ARCHIVE_NAME"
 MANIFEST_PATH="$OUT_DIR/$MANIFEST_NAME"
 rm -f "$ARCHIVE_PATH" "$ARCHIVE_PATH.sha256" "$MANIFEST_PATH"
-if [ "$TARGET_ARCH" = "arm64" ]; then
+if [ "$TARGET_ARCH" = "arm64" ] && [ "$TARGET_DESKTOP" = "xfce" ]; then
     rm -f "$OUT_DIR/manifest.json"
 fi
 
@@ -420,7 +480,15 @@ SIZE_BYTES="$(stat -c '%s' "$ARCHIVE_PATH")"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 FIREFOX_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' firefox 2>/dev/null || echo 'unknown')"
 CHROMIUM_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' chromium 2>/dev/null || echo 'unknown')"
-XFCE_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' xfce4-session 2>/dev/null || echo 'unknown')"
+if [ "$TARGET_DESKTOP" = "kde" ]; then
+    DESKTOP_META="kde"
+    DESKTOP_PKG_KEY="plasma_workspace"
+    DESKTOP_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' plasma-workspace 2>/dev/null || echo 'unknown')"
+else
+    DESKTOP_META="xfce4"
+    DESKTOP_PKG_KEY="xfce4_session"
+    DESKTOP_VER="$(chroot "$ROOTFS" dpkg-query -W -f='${Version}' xfce4-session 2>/dev/null || echo 'unknown')"
+fi
 
 cat > "$MANIFEST_PATH" <<EOF
 {
@@ -428,7 +496,7 @@ cat > "$MANIFEST_PATH" <<EOF
   "codename": "$SUITE",
   "version": "24.04",
   "arch": "$ARCH",
-  "desktop": "xfce4",
+  "desktop": "$DESKTOP_META",
   "archive": "$ARCHIVE_NAME",
   "sha256": "$SHA256_HEX",
   "size_bytes": $SIZE_BYTES,
@@ -437,12 +505,12 @@ cat > "$MANIFEST_PATH" <<EOF
   "packages": {
     "firefox": "$FIREFOX_VER",
     "chromium": "$CHROMIUM_VER",
-    "xfce4_session": "$XFCE_VER"
+    "$DESKTOP_PKG_KEY": "$DESKTOP_VER"
   }
 }
 EOF
 
-if [ "$TARGET_ARCH" = "arm64" ]; then
+if [ "$TARGET_ARCH" = "arm64" ] && [ "$TARGET_DESKTOP" = "xfce" ]; then
     cp -f "$MANIFEST_PATH" "$OUT_DIR/manifest.json"
 fi
 

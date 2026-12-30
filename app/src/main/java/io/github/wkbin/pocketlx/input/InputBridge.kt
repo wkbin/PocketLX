@@ -145,8 +145,19 @@ class InputBridge private constructor(
     private var lastTouchpadAbsX: Float? = null
     private var lastTouchpadAbsY: Float? = null
 
+    @Volatile
+    private var logicalWidth: Int = 0
+
+    @Volatile
+    private var logicalHeight: Int = 0
+
     fun setDisplayId(displayId: Int) {
         targetDisplayId = displayId
+    }
+
+    fun setLogicalSize(width: Int, height: Int) {
+        logicalWidth = if (width > 0) width else 0
+        logicalHeight = if (height > 0) height else 0
     }
 
     fun getDisplayId(): Int = targetDisplayId
@@ -562,14 +573,21 @@ class InputBridge private constructor(
     }
 
     private fun mapViewCoordsToSurface(view: View, x: Float, y: Float): Pair<Float, Float> {
-        if (view is SurfaceView) {
-            val frame = view.holder.surfaceFrame
-            val vw = view.width
-            val vh = view.height
-            if (vw > 0 && vh > 0 && frame != null && frame.width() > 0 && frame.height() > 0) {
-                val sx = x * frame.width().toFloat() / vw.toFloat()
-                val sy = y * frame.height().toFloat() / vh.toFloat()
-                return sx to sy
+        val vw = view.width
+        val vh = view.height
+        val lw = logicalWidth
+        val lh = logicalHeight
+        if (vw > 0 && vh > 0) {
+            if (lw > 0 && lh > 0) {
+                return (x * lw.toFloat() / vw.toFloat()) to (y * lh.toFloat() / vh.toFloat())
+            }
+            if (view is SurfaceView) {
+                val frame = view.holder.surfaceFrame
+                if (frame != null && frame.width() > 0 && frame.height() > 0) {
+                    val sx = x * frame.width().toFloat() / vw.toFloat()
+                    val sy = y * frame.height().toFloat() / vh.toFloat()
+                    return sx to sy
+                }
             }
         }
         return x to y

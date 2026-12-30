@@ -360,6 +360,8 @@ struct DisplayTarget {
     ANativeWindow* window = nullptr;
     int width = 0;
     int height = 0;
+    int logicalWidth = 0;
+    int logicalHeight = 0;
     int dpi = 160;
     float refreshHz = 60.0f;
     float scale = 1.0f;
@@ -1137,8 +1139,16 @@ bool GpuPresenter::Impl::createVkDisplayResources(DisplayTarget& t) {
         }
     }
 
+    VkSurfaceTransformFlagBitsKHR preTransform =
+        (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : caps.currentTransform;
+
     VkExtent2D extent{};
-    if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0) {
+    if (preTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && t.width > 0 && t.height > 0) {
+        extent.width = std::clamp(static_cast<uint32_t>(t.width), caps.minImageExtent.width, caps.maxImageExtent.width);
+        extent.height = std::clamp(static_cast<uint32_t>(t.height), caps.minImageExtent.height, caps.maxImageExtent.height);
+    } else if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0) {
         extent = caps.currentExtent;
     } else {
         extent.width = std::clamp(static_cast<uint32_t>(t.width), caps.minImageExtent.width, caps.maxImageExtent.width);
@@ -1173,18 +1183,33 @@ bool GpuPresenter::Impl::createVkDisplayResources(DisplayTarget& t) {
     scCi.imageArrayLayers = 1;
     scCi.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     scCi.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    scCi.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
-                        ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-                        : caps.currentTransform;
+    scCi.preTransform = preTransform;
     scCi.compositeAlpha = compAlpha;
     scCi.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     scCi.clipped = VK_TRUE;
     scCi.oldSwapchain = oldSwapchain;
 
     VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
-    if (pfnCreateSwapchainKHR(device, &scCi, nullptr, &newSwapchain) != VK_SUCCESS) {
+    VkResult scRes = pfnCreateSwapchainKHR(device, &scCi, nullptr, &newSwapchain);
+    if (scRes != VK_SUCCESS &&
+        caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0 &&
+        (extent.width != caps.currentExtent.width || extent.height != caps.currentExtent.height)) {
+        LOGW("Swapchain create failed (%d) for %ux%u preTransform=%u; retrying with currentExtent=%ux%u currentTransform=%u",
+             scRes, extent.width, extent.height, preTransform,
+             caps.currentExtent.width, caps.currentExtent.height, caps.currentTransform);
+        scCi.imageExtent = caps.currentExtent;
+        scCi.preTransform = caps.currentTransform;
+        extent = scCi.imageExtent;
+        scRes = pfnCreateSwapchainKHR(device, &scCi, nullptr, &newSwapchain);
+    }
+    if (scRes != VK_SUCCESS) {
+        LOGE("vkCreateSwapchainKHR failed (%d) for display %d", scRes, t.displayId);
         return false;
     }
+    LOGI("Swapchain created displayId=%d view=%dx%d logical=%dx%d extent=%ux%u capsExtent=%ux%u preTransform=%u currentTransform=%u",
+         t.displayId, t.width, t.height, t.logicalWidth, t.logicalHeight,
+         extent.width, extent.height, caps.currentExtent.width, caps.currentExtent.height,
+         scCi.preTransform, caps.currentTransform);
 
     // Cleanup old views/framebuffers/swapchain
     for (auto fb : t.framebuffers) vkDestroyFramebuffer(device, fb, nullptr);
@@ -1695,6 +1720,10 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
 
     float targetW = static_cast<float>(t.swapchainExtent.width);
     float targetH = static_cast<float>(t.swapchainExtent.height);
+    float logicalW = static_cast<float>(t.logicalWidth > 0 ? t.logicalWidth : t.width);
+    float logicalH = static_cast<float>(t.logicalHeight > 0 ? t.logicalHeight : t.height);
+    float baseScaleX = targetW / std::max(1.0f, logicalW);
+    float baseScaleY = targetH / std::max(1.0f, logicalH);
 
     for (const auto& layer : layers) {
         VkCachedTexture* tex = nullptr;
@@ -1724,10 +1753,10 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
         }
         if (!tex) continue;
 
-        float sx0 = layer.x * t.scale + t.panX;
-        float sy0 = layer.y * t.scale + t.panY;
-        float sx1 = (layer.x + layer.w) * t.scale + t.panX;
-        float sy1 = (layer.y + layer.h) * t.scale + t.panY;
+        float sx0 = (layer.x * baseScaleX) * t.scale + t.panX;
+        float sy0 = (layer.y * baseScaleY) * t.scale + t.panY;
+        float sx1 = ((layer.x + layer.w) * baseScaleX) * t.scale + t.panX;
+        float sy1 = ((layer.y + layer.h) * baseScaleY) * t.scale + t.panY;
 
         QuadPushConstants pc{};
         pc.dstRect[0] = (sx0 / targetW) * 2.0f - 1.0f;
@@ -1813,7 +1842,11 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
     pres.pImageIndices = &imgIdx;
 
     VkResult presRes = pfnQueuePresentKHR(graphicsQueue, &pres);
-    if (presRes == VK_ERROR_OUT_OF_DATE_KHR || presRes == VK_SUBOPTIMAL_KHR) {
+    if (presRes == VK_ERROR_OUT_OF_DATE_KHR) {
+        t.needsRecreate = true;
+    } else if (presRes == VK_SUBOPTIMAL_KHR &&
+               (t.swapchainExtent.width != static_cast<uint32_t>(t.width) ||
+                t.swapchainExtent.height != static_cast<uint32_t>(t.height))) {
         t.needsRecreate = true;
     }
 
@@ -2159,6 +2192,10 @@ bool GpuPresenter::Impl::compositeGles32(DisplayTarget& t, const std::vector<Com
 
     float targetW = static_cast<float>(std::max(1, t.width));
     float targetH = static_cast<float>(std::max(1, t.height));
+    float logicalW = static_cast<float>(t.logicalWidth > 0 ? t.logicalWidth : t.width);
+    float logicalH = static_cast<float>(t.logicalHeight > 0 ? t.logicalHeight : t.height);
+    float baseScaleX = targetW / std::max(1.0f, logicalW);
+    float baseScaleY = targetH / std::max(1.0f, logicalH);
 
     for (const auto& layer : layers) {
         GlCachedTexture* tex = nullptr;
@@ -2171,10 +2208,10 @@ bool GpuPresenter::Impl::compositeGles32(DisplayTarget& t, const std::vector<Com
         }
         if (!tex) continue;
 
-        float sx0 = layer.x * t.scale + t.panX;
-        float sy0 = layer.y * t.scale + t.panY;
-        float sx1 = (layer.x + layer.w) * t.scale + t.panX;
-        float sy1 = (layer.y + layer.h) * t.scale + t.panY;
+        float sx0 = (layer.x * baseScaleX) * t.scale + t.panX;
+        float sy0 = (layer.y * baseScaleY) * t.scale + t.panY;
+        float sx1 = ((layer.x + layer.w) * baseScaleX) * t.scale + t.panX;
+        float sy1 = ((layer.y + layer.h) * baseScaleY) * t.scale + t.panY;
 
         float x0 = (sx0 / targetW) * 2.0f - 1.0f;
         float y0 = 1.0f - (sy0 / targetH) * 2.0f;
@@ -2255,7 +2292,8 @@ void GpuPresenter::shutdown() {
     impl_->initialized = false;
 }
 
-bool GpuPresenter::attachSurface(int displayId, ANativeWindow* window, int width, int height, int dpi, float refreshHz) {
+bool GpuPresenter::attachSurface(int displayId, ANativeWindow* window, int width, int height, int dpi, float refreshHz,
+                                 int logicalWidth, int logicalHeight) {
     if (!impl_->initialized && !initialize()) {
         return false;
     }
@@ -2283,6 +2321,8 @@ bool GpuPresenter::attachSurface(int displayId, ANativeWindow* window, int width
     ANativeWindow_acquire(t->window);
     t->width = width;
     t->height = height;
+    t->logicalWidth = (logicalWidth > 0) ? logicalWidth : width;
+    t->logicalHeight = (logicalHeight > 0) ? logicalHeight : height;
     t->dpi = dpi > 0 ? dpi : 160;
     t->refreshHz = refreshHz > 0.0f ? refreshHz : 60.0f;
 
@@ -2302,11 +2342,14 @@ bool GpuPresenter::attachSurface(int displayId, ANativeWindow* window, int width
     }
 
     impl_->targets.emplace(displayId, std::move(t));
-    LOGI("Attached surface displayId=%d (%dx%d @ %.1fHz, %d dpi)", displayId, width, height, refreshHz, dpi);
+    LOGI("Attached surface displayId=%d (%dx%d -> logical %dx%d @ %.1fHz, %d dpi)",
+         displayId, width, height, (logicalWidth > 0 ? logicalWidth : width),
+         (logicalHeight > 0 ? logicalHeight : height), refreshHz, dpi);
     return true;
 }
 
-bool GpuPresenter::resizeSurface(int displayId, int width, int height, int dpi, float refreshHz) {
+bool GpuPresenter::resizeSurface(int displayId, int width, int height, int dpi, float refreshHz,
+                                 int logicalWidth, int logicalHeight) {
     if (impl_->backend == GpuBackendType::NONE || width <= 0 || height <= 0) return false;
     std::lock_guard<std::mutex> lk(impl_->targetsMutex);
     auto it = impl_->targets.find(displayId);
@@ -2314,6 +2357,11 @@ bool GpuPresenter::resizeSurface(int displayId, int width, int height, int dpi, 
     auto& t = *it->second;
     t.width = width;
     t.height = height;
+    t.logicalWidth = (logicalWidth > 0) ? logicalWidth : width;
+    t.logicalHeight = (logicalHeight > 0) ? logicalHeight : height;
+    t.scale = 1.0f;
+    t.panX = 0.0f;
+    t.panY = 0.0f;
     if (dpi > 0) t.dpi = dpi;
     if (refreshHz > 0.0f) t.refreshHz = refreshHz;
     if (impl_->backend == GpuBackendType::VULKAN) {
@@ -2322,6 +2370,15 @@ bool GpuPresenter::resizeSurface(int displayId, int width, int height, int dpi, 
         return impl_->createVkDisplayResources(t);
     }
     return true;
+}
+
+void GpuPresenter::setLogicalResolution(int displayId, int logicalWidth, int logicalHeight) {
+    if (logicalWidth <= 0 || logicalHeight <= 0) return;
+    std::lock_guard<std::mutex> lk(impl_->targetsMutex);
+    auto it = impl_->targets.find(displayId);
+    if (it == impl_->targets.end()) return;
+    it->second->logicalWidth = logicalWidth;
+    it->second->logicalHeight = logicalHeight;
 }
 
 void GpuPresenter::detachSurface(int displayId) {

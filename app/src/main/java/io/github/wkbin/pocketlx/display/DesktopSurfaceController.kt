@@ -36,7 +36,18 @@ class DesktopSurfaceController(
 
     private val boundSurfaces = mutableMapOf<Int, BoundSurface>()
     private val attachedDisplays = mutableSetOf<Int>()
+    private val logicalSizes = mutableMapOf<Int, Pair<Int, Int>>()
+    private val scaledResolutions = mutableMapOf<Int, ScaledResolution>()
     private var clipboardListener: PocketLxDisplayNative.ClipboardListener? = null
+
+    @Volatile
+    var onLogicalResolutionChanged: ((displayId: Int, logicalWidth: Int, logicalHeight: Int) -> Unit)? = null
+
+    fun getLogicalSize(displayId: Int = PRIMARY_DISPLAY_ID): Pair<Int, Int>? =
+        synchronized(lock) { logicalSizes[displayId] }
+
+    fun getScaledResolution(displayId: Int = PRIMARY_DISPLAY_ID): ScaledResolution? =
+        synchronized(lock) { scaledResolutions[displayId] }
 
     fun isSessionActive(): Boolean = nativeHandle != 0L
 
@@ -180,9 +191,16 @@ class DesktopSurfaceController(
     ) {
         val dpi = dpiOverride ?: resolveDisplayDpi(surfaceView)
         val refreshHz = refreshHzOverride ?: resolveRefreshRate(surfaceView)
+        val scaled = DesktopResolutionScaler.compute(
+            physicalWidth = width,
+            physicalHeight = height,
+            dpi = dpi,
+            isExternalDisplay = displayId > PRIMARY_DISPLAY_ID
+        )
 
         var readyInfo: GpuInfo? = null
         var errorInfo: GpuInfo? = null
+        var logicalChanged: Pair<Int, Int>? = null
 
         synchronized(lock) {
             val handle = nativeHandle
@@ -196,16 +214,33 @@ class DesktopSurfaceController(
             }
 
             if (attachedDisplays.contains(displayId)) {
-                PocketLxDisplayNative.nativeResizeSurface(handle, displayId, width, height, dpi, refreshHz)
-                Log.i(TAG, "Resized displayId=$displayId to ${width}x${height} @ ${dpi}dpi ${refreshHz}Hz")
+                PocketLxDisplayNative.nativeResizeSurfaceScaled(
+                    handle = handle,
+                    displayId = displayId,
+                    width = width,
+                    height = height,
+                    logicalWidth = scaled.logicalWidth,
+                    logicalHeight = scaled.logicalHeight,
+                    dpi = scaled.logicalDpi,
+                    refreshHz = refreshHz
+                )
+                logicalSizes[displayId] = scaled.logicalWidth to scaled.logicalHeight
+                scaledResolutions[displayId] = scaled
+                logicalChanged = scaled.logicalWidth to scaled.logicalHeight
+                Log.i(
+                    TAG,
+                    "Resized displayId=$displayId phys=${width}x${height} -> logical=${scaled.logicalWidth}x${scaled.logicalHeight} scale=${"%.2f".format(scaled.scale)} uiScale=${scaled.uiScale}x xftDpi=${scaled.xftDpi} @ ${scaled.logicalDpi}dpi ${refreshHz}Hz"
+                )
             } else {
-                val ok = PocketLxDisplayNative.nativeAttachSurface(
+                val ok = PocketLxDisplayNative.nativeAttachSurfaceScaled(
                     handle = handle,
                     displayId = displayId,
                     surface = surface,
                     width = width,
                     height = height,
-                    dpi = dpi,
+                    logicalWidth = scaled.logicalWidth,
+                    logicalHeight = scaled.logicalHeight,
+                    dpi = scaled.logicalDpi,
                     refreshHz = refreshHz
                 )
                 val gpuInfo = queryGpuInfoLocked(handle)
@@ -216,7 +251,7 @@ class DesktopSurfaceController(
                         gpuInfo.copy(
                             active = false,
                             error = if (!ok) {
-                                "nativeAttachSurface failed for displayId=$displayId (${width}x${height})"
+                                "nativeAttachSurfaceScaled failed for displayId=$displayId (${width}x${height})"
                             } else {
                                 "Hardware GPU verification failed: ${gpuInfo.toSummary()}"
                             }
@@ -229,12 +264,19 @@ class DesktopSurfaceController(
                     errorInfo = failure
                 } else {
                     attachedDisplays.add(displayId)
-                    Log.i(TAG, "Attached displayId=$displayId ${width}x${height} @ ${dpi}dpi ${refreshHz}Hz (${gpuInfo.toSummary()})")
+                    logicalSizes[displayId] = scaled.logicalWidth to scaled.logicalHeight
+                    scaledResolutions[displayId] = scaled
+                    logicalChanged = scaled.logicalWidth to scaled.logicalHeight
+                    Log.i(
+                        TAG,
+                        "Attached displayId=$displayId phys=${width}x${height} -> logical=${scaled.logicalWidth}x${scaled.logicalHeight} scale=${"%.2f".format(scaled.scale)} uiScale=${scaled.uiScale}x xftDpi=${scaled.xftDpi} @ ${scaled.logicalDpi}dpi ${refreshHz}Hz (${gpuInfo.toSummary()})"
+                    )
                     readyInfo = gpuInfo
                 }
             }
         }
 
+        logicalChanged?.let { (lw, lh) -> onLogicalResolutionChanged?.invoke(displayId, lw, lh) }
         readyInfo?.let { onGpuReady?.invoke(it) }
         errorInfo?.let { onGpuError?.invoke(it) }
     }
@@ -248,8 +290,15 @@ class DesktopSurfaceController(
         refreshHz: Float
     ): Boolean {
         require(displayId > PRIMARY_DISPLAY_ID) { "External displayId must be > 0 (got $displayId)" }
+        val scaled = DesktopResolutionScaler.compute(
+            physicalWidth = width,
+            physicalHeight = height,
+            dpi = dpi,
+            isExternalDisplay = true
+        )
         var readyInfo: GpuInfo? = null
         var errorInfo: GpuInfo? = null
+        var logicalChanged: Pair<Int, Int>? = null
         val success: Boolean
 
         synchronized(lock) {
@@ -257,13 +306,15 @@ class DesktopSurfaceController(
             if (handle == 0L || !surface.isValid || width <= 0 || height <= 0) {
                 return false
             }
-            val ok = PocketLxDisplayNative.nativeAttachSurface(
+            val ok = PocketLxDisplayNative.nativeAttachSurfaceScaled(
                 handle = handle,
                 displayId = displayId,
                 surface = surface,
                 width = width,
                 height = height,
-                dpi = dpi,
+                logicalWidth = scaled.logicalWidth,
+                logicalHeight = scaled.logicalHeight,
+                dpi = scaled.logicalDpi,
                 refreshHz = refreshHz
             )
             val gpuInfo = queryGpuInfoLocked(handle)
@@ -282,11 +333,15 @@ class DesktopSurfaceController(
                 success = false
             } else {
                 attachedDisplays.add(displayId)
+                logicalSizes[displayId] = scaled.logicalWidth to scaled.logicalHeight
+                scaledResolutions[displayId] = scaled
+                logicalChanged = scaled.logicalWidth to scaled.logicalHeight
                 readyInfo = gpuInfo
                 success = true
             }
         }
 
+        logicalChanged?.let { (lw, lh) -> onLogicalResolutionChanged?.invoke(displayId, lw, lh) }
         readyInfo?.let { onGpuReady?.invoke(it) }
         errorInfo?.let { onGpuError?.invoke(it) }
         return success
@@ -300,12 +355,32 @@ class DesktopSurfaceController(
         refreshHz: Float
     ) {
         if (width <= 0 || height <= 0) return
+        val scaled = DesktopResolutionScaler.compute(
+            physicalWidth = width,
+            physicalHeight = height,
+            dpi = dpi,
+            isExternalDisplay = displayId > PRIMARY_DISPLAY_ID
+        )
+        var logicalChanged: Pair<Int, Int>? = null
         synchronized(lock) {
             val handle = nativeHandle
             if (handle != 0L && attachedDisplays.contains(displayId)) {
-                PocketLxDisplayNative.nativeResizeSurface(handle, displayId, width, height, dpi, refreshHz)
+                PocketLxDisplayNative.nativeResizeSurfaceScaled(
+                    handle = handle,
+                    displayId = displayId,
+                    width = width,
+                    height = height,
+                    logicalWidth = scaled.logicalWidth,
+                    logicalHeight = scaled.logicalHeight,
+                    dpi = scaled.logicalDpi,
+                    refreshHz = refreshHz
+                )
+                logicalSizes[displayId] = scaled.logicalWidth to scaled.logicalHeight
+                scaledResolutions[displayId] = scaled
+                logicalChanged = scaled.logicalWidth to scaled.logicalHeight
             }
         }
+        logicalChanged?.let { (lw, lh) -> onLogicalResolutionChanged?.invoke(displayId, lw, lh) }
     }
 
     fun detachSurface(displayId: Int = PRIMARY_DISPLAY_ID) {
@@ -316,6 +391,8 @@ class DesktopSurfaceController(
 
     private fun detachSurfaceLocked(displayId: Int) {
         val handle = nativeHandle
+        logicalSizes.remove(displayId)
+        scaledResolutions.remove(displayId)
         if (handle != 0L && attachedDisplays.remove(displayId)) {
             PocketLxDisplayNative.nativeDetachSurface(handle, displayId)
             Log.i(TAG, "Detached displayId=$displayId")

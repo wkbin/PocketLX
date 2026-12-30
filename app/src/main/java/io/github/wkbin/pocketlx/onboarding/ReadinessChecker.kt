@@ -87,7 +87,7 @@ object ReadinessChecker {
         // 1. Architecture / SoC
         items += ReadinessItem(
             id = "soc",
-            title = "Device & SoC",
+            title = "设备与芯片",
             detail = "$deviceModel · $socModel",
             status = CheckStatus.PASS
         )
@@ -99,17 +99,17 @@ object ReadinessChecker {
             else -> CheckStatus.PASS
         }
         val ramDetail = if (totalRamBytes > 0L) {
-            formatBytes(totalRamBytes) + if (ramStatus == CheckStatus.WARN) " (4 GB+ recommended for XFCE4 + browser)" else " (OK)"
+            formatBytes(totalRamBytes) + if (ramStatus == CheckStatus.WARN) "（建议 4 GB 以上以流畅运行桌面与浏览器）" else "（充足）"
         } else {
-            "Unavailable"
+            "无法读取"
         }
         items += ReadinessItem(
             id = "ram",
-            title = "Memory (RAM)",
+            title = "运行内存 (RAM)",
             detail = ramDetail,
             status = ramStatus,
             remediation = if (ramStatus == CheckStatus.WARN) {
-                "Close background apps before launching Ubuntu XFCE4, or use Alpine CLI mode."
+                "建议先清理后台应用再启动 Ubuntu 桌面，或先使用轻量命令行模式。"
             } else {
                 ""
             }
@@ -118,14 +118,14 @@ object ReadinessChecker {
         // 3. Free Storage
         val hasEnoughStorage = freeBytes >= RECOMMENDED_STORAGE_BYTES
         val storageStatus = if (hasEnoughStorage) CheckStatus.PASS else CheckStatus.WARN
-        val storageDetail = "${formatBytes(freeBytes.coerceAtLeast(0L))} free (${formatBytes(RECOMMENDED_STORAGE_BYTES)} required for Ubuntu)"
+        val storageDetail = "可用 ${formatBytes(freeBytes.coerceAtLeast(0L))}（Ubuntu 桌面需要至少 ${formatBytes(RECOMMENDED_STORAGE_BYTES)}）"
         items += ReadinessItem(
             id = "storage",
-            title = "Internal Storage",
+            title = "可用存储空间",
             detail = storageDetail,
             status = storageStatus,
             remediation = if (!hasEnoughStorage) {
-                "Free up at least 3.5 GB for Ubuntu 24.04 XFCE4, or continue directly with Alpine CLI (~15 MB)."
+                "请先释放至少 3.5 GB 空间用于安装 Ubuntu 24.04 桌面，或先体验 Alpine 命令行模式（仅约 15 MB）。"
             } else {
                 ""
             }
@@ -135,8 +135,8 @@ object ReadinessChecker {
         val pageOk = pageSizeBytes == 4096L || pageSizeBytes == 16384L
         items += ReadinessItem(
             id = "pagesize",
-            title = "Kernel Page Size",
-            detail = "${pageSizeBytes / 1024} KB (${if (pageOk) "4K/16K supported" else "non-standard"})",
+            title = "系统内存页大小",
+            detail = "${pageSizeBytes / 1024} KB（${if (pageOk) "已支持 4K/16K" else "非标准页大小"}）",
             status = if (pageOk) CheckStatus.PASS else CheckStatus.WARN
         )
 
@@ -148,15 +148,15 @@ object ReadinessChecker {
             val driverPart = if (gpuInfo.driver.isNotBlank()) " · ${gpuInfo.driver}" else ""
             "${gpuInfo.backend.uppercase(Locale.US)} · ${gpuInfo.vendor} ${gpuInfo.device}$driverPart".trim()
         } else {
-            gpuValidation.exceptionOrNull()?.message ?: "Hardware GPU probe failed"
+            gpuValidation.exceptionOrNull()?.message ?: "硬件图形加速检测未通过"
         }
         items += ReadinessItem(
             id = "gpu",
-            title = "Hardware GPU (Vulkan / GLES 3.2)",
+            title = "硬件图形加速 (GPU)",
             detail = gpuDetail,
             status = gpuStatus,
             remediation = if (!hasGpu) {
-                "PocketLX requires hardware Vulkan/GLES 3.2 (zero CPU display fallback). You can export diagnostics or still use Alpine CLI."
+                "PocketLX 桌面需要硬件 Vulkan / GLES 3.2 支持（不使用 CPU 软渲染）。可导出诊断报告或先使用命令行模式。"
             } else {
                 ""
             }
@@ -164,10 +164,10 @@ object ReadinessChecker {
 
         val ubuntuReady = hasGpu && hasEnoughStorage
         val summary = when {
-            ubuntuReady -> "All checks passed. Ready for Ubuntu 24.04 XFCE4 Desktop."
-            !hasEnoughStorage && hasGpu -> "Storage below 3.5 GB for Ubuntu Desktop. Free space or continue to Alpine CLI."
-            hasEnoughStorage && !hasGpu -> "Hardware GPU probe failed. Export diagnostics or continue to Alpine CLI."
-            else -> "Storage < 3.5 GB and GPU check failed. You can still use Alpine CLI mode."
+            ubuntuReady -> "设备与 GPU 已就绪，可流畅运行 Ubuntu 24.04 桌面。"
+            !hasEnoughStorage && hasGpu -> "可用空间不足 3.5 GB，请清理空间后安装桌面，或先使用命令行模式。"
+            hasEnoughStorage && !hasGpu -> "硬件 GPU 检测未通过，可导出诊断报告或先使用命令行模式。"
+            else -> "空间不足 3.5 GB 且 GPU 检测未通过，仍可使用轻量命令行模式。"
         }
 
         return ReadinessEvaluation(

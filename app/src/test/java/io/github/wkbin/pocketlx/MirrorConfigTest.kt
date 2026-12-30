@@ -250,4 +250,34 @@ class MirrorConfigTest {
             Thread.interrupted()
         }
     }
+
+    @Test
+    fun kdeDesktopEnvironmentUrlsAndLookupWork() {
+        assertEquals(DesktopEnvironment.XFCE, DesktopEnvironment.fromId(null))
+        assertEquals(DesktopEnvironment.XFCE, DesktopEnvironment.fromId("xfce4"))
+        assertEquals(DesktopEnvironment.KDE, DesktopEnvironment.fromId("kde"))
+        assertEquals(DesktopEnvironment.KDE, DesktopEnvironment.fromId("PLASMA"))
+        assertEquals(DesktopEnvironment.XFCE, DesktopEnvironment.fromId("unknown"))
+
+        assertEquals(
+            "ubuntu-24.04-kde-arm64.tar.zst",
+            MirrorConfig.archiveFilename(GuestArch.ARM64, DesktopEnvironment.KDE)
+        )
+        assertEquals(
+            "ubuntu-24.04-kde-amd64.tar.zst",
+            MirrorConfig.archiveFilename(GuestArch.AMD64, DesktopEnvironment.KDE)
+        )
+        assertEquals(
+            "https://github.com/wkbin/PocketLX/releases/download/golden-latest/ubuntu-24.04-kde-arm64.tar.zst",
+            MirrorConfig.buildArchiveUrl(MirrorConfig.PRESET_GITHUB_DIRECT, GuestArch.ARM64, DesktopEnvironment.KDE)
+        )
+        assertEquals(
+            "https://github.com/wkbin/PocketLX/releases/download/golden-latest/ubuntu-24.04-kde-amd64.tar.zst.sha256",
+            MirrorConfig.buildSha256Url(MirrorConfig.PRESET_GITHUB_DIRECT, GuestArch.AMD64, DesktopEnvironment.KDE)
+        )
+        assertEquals(
+            "https://gh-proxy.com/https://github.com/wkbin/PocketLX/releases/download/golden-latest/ubuntu-24.04-kde-arm64.manifest.json",
+            MirrorConfig.buildManifestUrl(MirrorConfig.PRESET_GH_PROXY, GuestArch.ARM64, DesktopEnvironment.KDE)
+        )
+    }
 }

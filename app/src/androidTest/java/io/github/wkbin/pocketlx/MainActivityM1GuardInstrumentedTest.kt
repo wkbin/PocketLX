@@ -57,23 +57,34 @@ class MainActivityM1GuardInstrumentedTest {
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            assertViewShown(scenario, R.id.btnSelfTest, "btnSelfTest")
-            assertViewShown(scenario, R.id.btnTabTerminal, "btnTabTerminal")
-            assertViewShown(scenario, R.id.btnTabDesktop, "btnTabDesktop")
-
+            var isDesktopFullscreen = false
             scenario.onActivity { activity ->
-                val tabTerminal = activity.findViewById<View>(R.id.btnTabTerminal)
-                assertTrue("btnTabTerminal must be clickable", tabTerminal.isEnabled)
-                tabTerminal.performClick()
+                val desktop = activity.findViewById<View>(R.id.panelDesktop)
+                isDesktopFullscreen = desktop != null && desktop.visibility == View.VISIBLE && desktop.isShown
             }
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            if (isDesktopFullscreen) {
+                // Ubuntu is installed: desktop opens in pure fullscreen mode (toolbar intentionally hidden)
+                assertViewShown(scenario, R.id.surfaceDesktop, "surfaceDesktop")
+                assertViewShown(scenario, R.id.trackpadOverlay, "trackpadOverlay")
+            } else {
+                assertViewShown(scenario, R.id.btnSelfTest, "btnSelfTest")
+                assertViewShown(scenario, R.id.btnTabTerminal, "btnTabTerminal")
+                assertViewShown(scenario, R.id.btnTabDesktop, "btnTabDesktop")
 
-            var etCommandOk = false
-            scenario.onActivity { activity ->
-                val et = activity.findViewById<EditText>(R.id.etCommand)
-                etCommandOk = et != null && et.visibility == View.VISIBLE && et.isShown
+                scenario.onActivity { activity ->
+                    val tabTerminal = activity.findViewById<View>(R.id.btnTabTerminal)
+                    assertTrue("btnTabTerminal must be clickable", tabTerminal.isEnabled)
+                    tabTerminal.performClick()
+                }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+                var etCommandOk = false
+                scenario.onActivity { activity ->
+                    val et = activity.findViewById<EditText>(R.id.etCommand)
+                    etCommandOk = et != null && et.visibility == View.VISIBLE && et.isShown
+                }
+                assertTrue("Expected etCommand to be visible after clicking Terminal tab", etCommandOk)
             }
-            assertTrue("Expected etCommand to be visible after clicking Terminal tab", etCommandOk)
         }
     }
 

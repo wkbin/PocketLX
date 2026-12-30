@@ -163,21 +163,45 @@ class OnboardingFlowInstrumentedTest {
     }
 
     @Test
-    fun fiveStepOnboardingAndErrorRecoveryAreReachableWithoutDeadEnds() {
+    fun threeStepChineseUbuntuOnboardingAndErrorRecoveryWork() {
         ActivityScenario.launch(OnboardingActivity::class.java).use { scenario ->
-            // Step 1: Readiness Check renders all 5 checks and advances to Step 2
-            assertTextViewContains(scenario, R.id.tvStepIndicator, "Step 1 of 5")
+            // Step 1: Readiness Check (Chinese-first Ubuntu hero + collapsible details)
+            assertTextViewContains(scenario, R.id.tvStepIndicator, "第 1 / 3 步")
             waitForCondition(scenario) { activity ->
                 val list = activity.findViewById<LinearLayout>(R.id.llReadinessItems)
                 val progress = activity.findViewById<View>(R.id.progressReadiness)
                 list.childCount >= 5 && progress.visibility == View.GONE
             }
-            assertHierarchyContainsText(scenario, R.id.llReadinessItems, "Device & SoC")
-            assertHierarchyContainsText(scenario, R.id.llReadinessItems, "Hardware GPU")
+            // Ensure details list is expanded (it auto-collapses when all checks pass)
+            scenario.onActivity { activity ->
+                val list = activity.findViewById<View>(R.id.llReadinessItems)
+                if (list.visibility != View.VISIBLE) {
+                    activity.findViewById<View>(R.id.btnToggleReadinessDetails).performClick()
+                }
+            }
+            assertHierarchyContainsText(scenario, R.id.llReadinessItems, "设备与芯片")
+            assertHierarchyContainsText(scenario, R.id.llReadinessItems, "硬件图形加速")
             clickView(scenario, R.id.btnStep1Continue, "btnStep1Continue")
 
-            // Step 2: Mirror & APT selection renders and allows custom URL
-            assertTextViewContains(scenario, R.id.tvStepIndicator, "Step 2 of 5")
+            // If Ubuntu is already installed on the device, Step 1 jumps to Step 3; navigate back to Step 2
+            var jumpedToStep3 = false
+            scenario.onActivity { activity ->
+                val ind = activity.findViewById<TextView>(R.id.tvStepIndicator).text?.toString().orEmpty()
+                jumpedToStep3 = ind.contains("第 3 / 3 步")
+            }
+            if (jumpedToStep3) {
+                clickView(scenario, R.id.btnStep5Back, "btnStep5Back")
+            }
+
+            // Step 2: Install screen with dual desktop selector & collapsible Mirror/Offline drawer
+            assertTextViewContains(scenario, R.id.tvStepIndicator, "第 2 / 3 步")
+            assertViewShown(scenario, R.id.cardDesktopXfce, "cardDesktopXfce")
+            assertViewShown(scenario, R.id.cardDesktopKde, "cardDesktopKde")
+            clickView(scenario, R.id.cardDesktopKde, "cardDesktopKde")
+            assertTextViewContains(scenario, R.id.btnStartInstall, "KDE Plasma")
+            clickView(scenario, R.id.cardDesktopXfce, "cardDesktopXfce")
+            assertTextViewContains(scenario, R.id.btnStartInstall, "XFCE")
+            clickView(scenario, R.id.btnToggleMirrorOptions, "btnToggleMirrorOptions")
             assertViewShown(scenario, R.id.rbMirrorGhProxy, "rbMirrorGhProxy")
             assertViewShown(scenario, R.id.rbMirrorGithub, "rbMirrorGithub")
             assertViewShown(scenario, R.id.btnCopyDownloadLink, "btnCopyDownloadLink")
@@ -195,13 +219,9 @@ class OnboardingFlowInstrumentedTest {
                 }
             }
             assertTrue("Expected etCustomMirrorUrl to be visible and editable", customUrlSet)
-            clickView(scenario, R.id.btnStep2Next, "btnStep2Next")
-
-            // Step 3: Trigger unreachable URL -> verify non-dead-end error recovery actions
-            assertTextViewContains(scenario, R.id.tvStepIndicator, "Step 3 of 5")
-            assertTextViewContains(scenario, R.id.tvInstallSourceInfo, "http://127.0.0.1:1/bad.tar.zst")
             clickView(scenario, R.id.btnStartInstall, "btnStartInstall")
 
+            // Verify non-dead-end Chinese error recovery options
             waitForCondition(scenario, timeoutMs = 10_000L) { activity ->
                 activity.findViewById<View>(R.id.cardInstallError).visibility == View.VISIBLE
             }
@@ -211,19 +231,12 @@ class OnboardingFlowInstrumentedTest {
             assertViewShown(scenario, R.id.btnErrorExportDiag, "btnErrorExportDiag")
             assertViewShown(scenario, R.id.btnErrorUseAlpine, "btnErrorUseAlpine")
 
-            // Skip to Step 4 (Controls Quick-Start Guide)
+            // Skip to Step 3 (Ready to Launch + concise 3-tip quick guide)
             clickView(scenario, R.id.btnSkipToAlpine, "btnSkipToAlpine")
-
-            // Step 4: Controls guide renders PointerCapture, Trackpad, DP Alt Mode, Chinese IME
-            assertTextViewContains(scenario, R.id.tvStepIndicator, "Step 4 of 5")
-            assertHierarchyContainsText(scenario, R.id.step4Container, "PointerCapture")
-            assertHierarchyContainsText(scenario, R.id.step4Container, "Virtual Trackpad")
-            assertHierarchyContainsText(scenario, R.id.step4Container, "DP Alt Mode External Display")
-            assertHierarchyContainsText(scenario, R.id.step4Container, "Chinese IME")
-            clickView(scenario, R.id.btnStep4Next, "btnStep4Next")
-
-            // Step 5: Ready to Launch (Ubuntu Desktop + Alpine CLI + Export Diagnostics)
-            assertTextViewContains(scenario, R.id.tvStepIndicator, "Step 5 of 5")
+            assertTextViewContains(scenario, R.id.tvStepIndicator, "第 3 / 3 步")
+            assertHierarchyContainsText(scenario, R.id.cardQuickTips, "触控")
+            assertHierarchyContainsText(scenario, R.id.cardQuickTips, "键鼠")
+            assertHierarchyContainsText(scenario, R.id.cardQuickTips, "中文输入法")
             assertViewShown(scenario, R.id.btnLaunchUbuntu, "btnLaunchUbuntu")
             assertViewShown(scenario, R.id.btnLaunchAlpine, "btnLaunchAlpine")
             assertViewShown(scenario, R.id.btnStep5Diagnostics, "btnStep5Diagnostics")

@@ -27,11 +27,34 @@ object PocketLxDisplayNative {
         refreshHz: Float
     ): Boolean
 
+    external fun nativeAttachSurfaceScaled(
+        handle: Long,
+        displayId: Int,
+        surface: Surface,
+        width: Int,
+        height: Int,
+        logicalWidth: Int,
+        logicalHeight: Int,
+        dpi: Int,
+        refreshHz: Float
+    ): Boolean
+
     external fun nativeResizeSurface(
         handle: Long,
         displayId: Int,
         width: Int,
         height: Int,
+        dpi: Int,
+        refreshHz: Float
+    )
+
+    external fun nativeResizeSurfaceScaled(
+        handle: Long,
+        displayId: Int,
+        width: Int,
+        height: Int,
+        logicalWidth: Int,
+        logicalHeight: Int,
         dpi: Int,
         refreshHz: Float
     )

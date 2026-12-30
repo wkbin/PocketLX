@@ -34,6 +34,15 @@ class DesktopSessionEnvTest {
         assertEquals("@im=pocketlx", env["XMODIFIERS"])
         assertEquals("xim", env["GTK_IM_MODULE"])
         assertEquals("xim", env["QT_IM_MODULE"])
+        assertEquals("0", env["MOZ_ENABLE_WAYLAND"])
+        assertEquals("1", env["MOZ_DISABLE_CONTENT_SANDBOX"])
+        assertEquals("1", env["MOZ_DISABLE_RDD_SANDBOX"])
+        assertEquals("1", env["MOZ_DISABLE_GMP_SANDBOX"])
+        assertEquals("1", env["MOZ_DISABLE_UTILITY_SANDBOX"])
+        assertEquals("1", env["MOZ_DISABLE_GPU_SANDBOX"])
+        assertEquals("1", env["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"])
+        assertEquals("1", env["MOZ_FAKE_NO_SANDBOX"])
+        assertEquals("system", env["MOZ_GTK_TITLEBAR_DECORATION"])
         assertFalse(
             "LIBGL_ALWAYS_SOFTWARE must never be present",
             env.containsKey("LIBGL_ALWAYS_SOFTWARE")
@@ -68,5 +77,42 @@ class DesktopSessionEnvTest {
 
         assertEquals("/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json", armEnv["VK_ICD_FILENAMES"])
         assertEquals("/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json", amdEnv["VK_ICD_FILENAMES"])
+    }
+
+    @Test
+    fun buildUbuntuDesktopEnvAppliesIntegerUiScaleWhenGreaterThanOne() {
+        val session = PocketLxSession("/data/app/liblxloader.so", "/data/user/0/pkg/files/rootfs_ubuntu")
+        val defaultEnv = toEnvMap(session.buildUbuntuDesktopEnv())
+        assertFalse(defaultEnv.containsKey("GDK_SCALE"))
+        assertFalse(defaultEnv.containsKey("QT_SCALE_FACTOR"))
+
+        val hidpiEnv = toEnvMap(session.buildUbuntuDesktopEnv(DesktopLaunchConfig(uiScale = 2)))
+        assertEquals("2", hidpiEnv["GDK_SCALE"])
+        assertEquals("1", hidpiEnv["GDK_DPI_SCALE"])
+        assertEquals("2", hidpiEnv["QT_SCALE_FACTOR"])
+        assertEquals("2", hidpiEnv["ELM_SCALE"])
+    }
+
+    @Test
+    fun buildUbuntuDesktopEnvConfiguresKdePlasmaAndNoCompositor() {
+        val session = PocketLxSession("/data/app/liblxloader.so", "/data/user/0/pkg/files/rootfs_ubuntu")
+        val env = toEnvMap(
+            session.buildUbuntuDesktopEnv(
+                DesktopLaunchConfig(
+                    desktop = io.github.wkbin.pocketlx.rootfs.DesktopEnvironment.KDE,
+                    uiScale = 2
+                )
+            )
+        )
+        assertEquals("kde", env["POCKETLX_DESKTOP"])
+        assertEquals("KDE", env["XDG_CURRENT_DESKTOP"])
+        assertEquals("plasma", env["DESKTOP_SESSION"])
+        assertEquals("5", env["KDE_SESSION_VERSION"])
+        assertEquals("true", env["KDE_FULL_SESSION"])
+        assertEquals("1", env["PLASMA_USE_QT_SCALING"])
+        assertEquals("0", env["QT_AUTO_SCREEN_SCALE_FACTOR"])
+        assertEquals("N", env["KWIN_COMPOSE"])
+        assertEquals("2", env["QT_SCALE_FACTOR"])
+        assertEquals("2", env["GDK_SCALE"])
     }
 }

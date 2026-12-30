@@ -3,6 +3,7 @@ package io.github.wkbin.pocketlx.onboarding
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.wkbin.pocketlx.rootfs.AptMirrorPreset
+import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.rootfs.MirrorPreset
 import java.net.URL
@@ -14,6 +15,7 @@ object OnboardingPrefs {
     private const val KEY_IMAGE_MIRROR_ID = "selected_image_mirror_id"
     private const val KEY_APT_MIRROR_ID = "selected_apt_mirror_id"
     private const val KEY_CUSTOM_MIRROR_URL = "custom_mirror_url"
+    private const val KEY_DESKTOP_ENV = "selected_desktop_env"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -23,6 +25,15 @@ object OnboardingPrefs {
 
     fun setCompleted(context: Context, completed: Boolean) {
         prefs(context).edit().putBoolean(KEY_COMPLETED, completed).apply()
+    }
+
+    fun getSelectedDesktop(context: Context): DesktopEnvironment {
+        val raw = prefs(context).getString(KEY_DESKTOP_ENV, null)
+        return DesktopEnvironment.fromId(raw)
+    }
+
+    fun setSelectedDesktop(context: Context, desktop: DesktopEnvironment) {
+        prefs(context).edit().putString(KEY_DESKTOP_ENV, desktop.id).apply()
     }
 
     fun getSelectedImageMirrorId(context: Context): String {

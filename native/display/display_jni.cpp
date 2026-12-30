@@ -252,6 +252,44 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeAttachSurface(
     return JNI_TRUE;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeAttachSurfaceScaled(
+        JNIEnv* env,
+        jobject /*thiz*/,
+        jlong handle,
+        jint displayId,
+        jobject jSurface,
+        jint width,
+        jint height,
+        jint logicalWidth,
+        jint logicalHeight,
+        jint dpi,
+        jfloat refreshHz) {
+    auto* eng = fromHandle(handle);
+    if (!eng || !eng->gpuReady || !jSurface || width <= 0 || height <= 0) {
+        return JNI_FALSE;
+    }
+
+    ANativeWindow* win = ANativeWindow_fromSurface(env, jSurface);
+    if (!win) {
+        LOGE("ANativeWindow_fromSurface returned null for displayId=%d", displayId);
+        return JNI_FALSE;
+    }
+
+    int effW = (logicalWidth > 0) ? logicalWidth : width;
+    int effH = (logicalHeight > 0) ? logicalHeight : height;
+    bool ok = eng->presenter.attachSurface(displayId, win, width, height, dpi, refreshHz, effW, effH);
+    ANativeWindow_release(win); // GpuPresenter::attachSurface acquires its own reference
+    if (!ok) {
+        return JNI_FALSE;
+    }
+
+    if (eng->compositor) {
+        eng->compositor->onDisplayAttached(displayId, effW, effH, dpi, refreshHz);
+    }
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeResizeSurface(
         JNIEnv* /*env*/,
@@ -268,6 +306,30 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeResizeSurface(
     if (eng->presenter.resizeSurface(displayId, width, height, dpi, refreshHz)) {
         if (eng->compositor) {
             eng->compositor->onDisplayResized(displayId, width, height, dpi, refreshHz);
+        }
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeResizeSurfaceScaled(
+        JNIEnv* /*env*/,
+        jobject /*thiz*/,
+        jlong handle,
+        jint displayId,
+        jint width,
+        jint height,
+        jint logicalWidth,
+        jint logicalHeight,
+        jint dpi,
+        jfloat refreshHz) {
+    auto* eng = fromHandle(handle);
+    if (!eng || !eng->gpuReady || width <= 0 || height <= 0) return;
+
+    int effW = (logicalWidth > 0) ? logicalWidth : width;
+    int effH = (logicalHeight > 0) ? logicalHeight : height;
+    if (eng->presenter.resizeSurface(displayId, width, height, dpi, refreshHz, effW, effH)) {
+        if (eng->compositor) {
+            eng->compositor->onDisplayResized(displayId, effW, effH, dpi, refreshHz);
         }
     }
 }

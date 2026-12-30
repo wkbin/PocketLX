@@ -1,21 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_root">#0B0F14</color>
-    <color name="bg_surface">#111720</color>
-    <color name="bg_elevated">#18212E</color>
-    <color name="bg_card">#D9141B25</color>
-    <color name="bg_pill">#1E293B</color>
-    <color name="border_subtle">#263244</color>
-    <color name="border_active">#38BDF8</color>
-    <color name="text_primary">#E6EDF3</color>
-    <color name="text_secondary">#8B949E</color>
-    <color name="text_on_accent">#07111A</color>
-    <color name="accent_cyan">#38BDF8</color>
-    <color name="accent_green">#34D399</color>
-    <color name="accent_amber">#FBBF24</color>
-    <color name="accent_red">#F87171</color>
-    <color name="badge_ok_bg">#1B3B2F</color>
-    <color name="badge_warn_bg">#3B2E16</color>
-    <color name="badge_err_bg">#3D1B22</color>
-    <color name="badge_neutral_bg">#1D2635</color>
+    <!-- Ubuntu 24.04 Yaru Dark + Aubergine + Ubuntu Orange -->
+    <color name="bg_root">#141418</color>
+    <color name="bg_surface">#1E1E24</color>
+    <color name="bg_elevated">#282830</color>
+    <color name="bg_card">#E61E1E24</color>
+    <color name="bg_pill">#2A2A34</color>
+    <color name="border_subtle">#343440</color>
+    <color name="border_active">#E95420</color>
+
+    <color name="ubuntu_orange">#E95420</color>
+    <color name="ubuntu_orange_dark">#C74315</color>
+    <color name="ubuntu_aubergine_start">#3D1237</color>
+    <color name="ubuntu_aubergine_end">#1B1924</color>
+
+    <color name="text_primary">#F5F5F7</color>
+    <color name="text_secondary">#A1A1AA</color>
+    <color name="text_on_accent">#FFFFFF</color>
+
+    <!-- Primary accent maps to Ubuntu Orange across existing Material controls -->
+    <color name="accent_cyan">#E95420</color>
+    <color name="accent_blue">#58A6FF</color>
+    <color name="accent_green">#3FB950</color>
+    <color name="accent_amber">#F0B429</color>
+    <color name="accent_red">#F85149</color>
+
+    <color name="badge_ok_bg">#183422</color>
+    <color name="badge_warn_bg">#382B14</color>
+    <color name="badge_err_bg">#3B1B1E</color>
+    <color name="badge_neutral_bg">#272730</color>
 </resources>

@@ -102,6 +102,7 @@ long install_seccomp_filter() {
         NR_capget,
         NR_capset,
         NR_fanotify_mark,
+        NR_clone3,
         NR_close_range,
 #if defined(__x86_64__)
         NR_open,

@@ -1,20 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/onboardingRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/bg_root"
     android:orientation="vertical">
 
-    <!-- Top Wizard Header -->
+    <!-- Clean Ubuntu-style Installer Header -->
     <LinearLayout
+        android:id="@+id/onboardingHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/bg_surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
+        android:paddingHorizontal="20dp"
         android:paddingTop="14dp"
-        android:paddingBottom="10dp">
+        android:paddingBottom="12dp">
+
+        <ImageView
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginEnd="10dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_pocketlx_ubuntu" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -27,44 +37,43 @@
                 android:layout_height="wrap_content"
                 android:text="@string/onboarding_title"
                 android:textColor="@color/text_primary"
-                android:textSize="18sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvStepIndicator"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="1dp"
                 android:text="@string/onboarding_step_default"
-                android:textColor="@color/accent_cyan"
-                android:textSize="13sp"
+                android:textColor="@color/ubuntu_orange"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnHeaderDiagnostics"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
+            android:layout_height="36dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:text="@string/onboarding_diagnostics_btn"
             android:textColor="@color/text_secondary"
-            android:textSize="12sp"
-            app:strokeColor="@color/border_subtle" />
+            android:textSize="12sp" />
     </LinearLayout>
 
     <com.google.android.material.progressindicator.LinearProgressIndicator
         android:id="@+id/progressWizard"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:max="5"
+        android:max="3"
         android:progress="1"
-        app:indicatorColor="@color/accent_cyan"
+        app:indicatorColor="@color/ubuntu_orange"
         app:trackColor="@color/border_subtle"
-        app:trackThickness="4dp" />
+        app:trackThickness="3dp" />
 
     <ScrollView
         android:id="@+id/scrollOnboarding"
@@ -76,7 +85,9 @@
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:padding="16dp">
+            android:paddingHorizontal="20dp"
+            android:paddingTop="20dp"
+            android:paddingBottom="28dp">
 
             <include
                 android:id="@+id/step1Container"
@@ -85,21 +96,11 @@
 
             <include
                 android:id="@+id/step2Container"
-                layout="@layout/step_2_mirrors"
-                android:visibility="gone" />
-
-            <include
-                android:id="@+id/step3Container"
                 layout="@layout/step_3_install"
                 android:visibility="gone" />
 
             <include
-                android:id="@+id/step4Container"
-                layout="@layout/step_4_controls"
-                android:visibility="gone" />
-
-            <include
-                android:id="@+id/step5Container"
+                android:id="@+id/step3Container"
                 layout="@layout/step_5_launch"
                 android:visibility="gone" />
 

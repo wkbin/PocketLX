@@ -32,6 +32,23 @@ long vfs_init_scratch_arena() {
     return 0;
 }
 
+static bool is_proc_self_exe(const char* guest_path) {
+    if (lx_strcmp(guest_path, "/proc/self/exe") == 0 ||
+        lx_strcmp(guest_path, "/proc/thread-self/exe") == 0) {
+        return true;
+    }
+    if (lx_starts_with(guest_path, "/proc/")) {
+        char pid_exe[48];
+        lx_strlcpy(pid_exe, "/proc/", sizeof(pid_exe));
+        char pid_num[24];
+        lx_fmt_uint(pid_num, sizeof(pid_num), static_cast<uint64_t>(lx_sys_getpid()));
+        lx_strlcat(pid_exe, pid_num, sizeof(pid_exe));
+        lx_strlcat(pid_exe, "/exe", sizeof(pid_exe));
+        return lx_strcmp(guest_path, pid_exe) == 0;
+    }
+    return false;
+}
+
 ScratchLease vfs_acquire_scratch() {
     uint64_t arena_u64 = lx_atomic_load_acq64(&g_arena_base_u64);
     if (arena_u64 != 0) {
@@ -277,6 +294,21 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
 
             vfs_normalize_guest(temp_b, temp_a, kPathMax);
             if (vfs_is_passthrough_guest(temp_a)) {
+                if (follow_last && is_proc_self_exe(temp_a) && g_guest_exec[0] != '\0') {
+                    if (++symlink_depth > kMaxSymlinks) {
+                        release_local();
+                        return -LX_ELOOP;
+                    }
+                    res_len = 1;
+                    resolved[0] = '/';
+                    resolved[1] = '\0';
+                    if (lx_strlcpy(pending, g_guest_exec, kPathMax) >= kPathMax) {
+                        release_local();
+                        return -LX_ENAMETOOLONG;
+                    }
+                    p = pending;
+                    continue;
+                }
                 lx_strlcpy(resolved, temp_a, kPathMax);
                 break;
             }

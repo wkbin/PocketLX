@@ -553,12 +553,14 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         const val KEY_TOUCH_MODE = "input_touch_mode"
         const val KEY_DOCK_EXPANDED = "quick_dock_expanded"
 
-        private const val COLOR_DOCK_BG = 0xD9131922.toInt()
-        private const val COLOR_BTN_IDLE = 0xFF1B2431.toInt()
-        private const val COLOR_BTN_ACTIVE = 0xFF38BDF8.toInt()
-        private const val COLOR_TEXT_IDLE = 0xFFE6EDF3.toInt()
-        private const val COLOR_TEXT_ACTIVE = 0xFF07111A.toInt()
-        private const val COLOR_BORDER = 0xFF263244.toInt()
+        private const val COLOR_DOCK_BG = 0xE81E1E24.toInt()
+        private const val COLOR_PILL_BG = 0x7A1E1E24.toInt()
+        private const val COLOR_BTN_IDLE = 0xFF282830.toInt()
+        private const val COLOR_BTN_ACTIVE = 0xFFE95420.toInt()
+        private const val COLOR_TEXT_IDLE = 0xFFF5F5F7.toInt()
+        private const val COLOR_TEXT_ACTIVE = 0xFFFFFFFF.toInt()
+        private const val COLOR_BORDER = 0xFF3E3E4D.toInt()
+        private const val COLOR_PILL_BORDER = 0x55FFFFFF.toInt()
     }
 
     private val prefs: SharedPreferences =
@@ -571,15 +573,24 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
     var onTouchModeChanged: ((InputTouchMode) -> Unit)? = null
     var onImeToggleRequested: (() -> Unit)? = null
+    var onKeyModeToggleRequested: (() -> Unit)? = null
+    var onResetZoomRequested: (() -> Unit)? = null
+    var onExternalDisplayClickRequested: (() -> Unit)? = null
+    var onSwitchToTerminalRequested: (() -> Unit)? = null
+    var onOpenSetupRequested: (() -> Unit)? = null
+    var onExportDiagnosticsRequested: (() -> Unit)? = null
 
     private var stickyCtrl = false
     private var stickyAlt = false
     private var stickySuper = false
 
-    private var dockExpanded: Boolean = prefs.getBoolean(KEY_DOCK_EXPANDED, true)
-    private lateinit var dockRowScroll: HorizontalScrollView
+    // Default collapsed so fullscreen Linux desktop opens 100% unobstructed (PocketNT-style)
+    private var dockExpanded: Boolean = prefs.getBoolean(KEY_DOCK_EXPANDED, false)
+    private lateinit var hudPanel: LinearLayout
     private lateinit var toggleDockBtn: TextView
     private lateinit var modeToggleBtn: TextView
+    private lateinit var keyModeBtn: TextView
+    private lateinit var extDisplayBtn: TextView
     private lateinit var btnCtrl: TextView
     private lateinit var btnAlt: TextView
     private lateinit var btnSuper: TextView
@@ -792,74 +803,144 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         }
     }
 
+    fun updateHudKeyMode(raw: Boolean) {
+        if (!::keyModeBtn.isInitialized) return
+        keyModeBtn.text = if (raw) "按键:直通" else "按键:输入法"
+        styleChip(keyModeBtn, raw)
+    }
+
+    fun updateHudExternalDisplay(label: String, connected: Boolean) {
+        if (!::extDisplayBtn.isInitialized) return
+        extDisplayBtn.text = label
+        extDisplayBtn.setTextColor(if (connected) 0xFF3FB950.toInt() else COLOR_TEXT_IDLE)
+        extDisplayBtn.background = roundedBg(
+            if (connected) 0xFF183422.toInt() else COLOR_BTN_IDLE,
+            dp(8).toFloat(),
+            if (connected) 0xFF3FB950.toInt() else COLOR_BORDER
+        )
+    }
+
+    private fun setDockExpanded(expanded: Boolean) {
+        dockExpanded = expanded
+        prefs.edit { putBoolean(KEY_DOCK_EXPANDED, dockExpanded) }
+        hudPanel.visibility = if (dockExpanded) View.VISIBLE else View.GONE
+        toggleDockBtn.visibility = if (dockExpanded) View.GONE else View.VISIBLE
+    }
+
     private fun buildQuickDockUi() {
         val dockWrapper = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
         }
 
-        val headerRow = LinearLayout(context).apply {
+        // Unobtrusive top-right floating pill handle (never blocks bottom XFCE panel)
+        toggleDockBtn = TextView(context).apply {
+            text = "● 控制"
+            setTextColor(0xFFFFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            background = roundedBg(COLOR_PILL_BG, dp(20).toFloat(), COLOR_PILL_BORDER)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            isClickable = true
+            isFocusable = false
+            visibility = if (dockExpanded) View.GONE else View.VISIBLE
+            setOnClickListener { setDockExpanded(true) }
+        }
+
+        hudPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(COLOR_DOCK_BG, dp(16).toFloat(), COLOR_BORDER)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            visibility = if (dockExpanded) View.VISIBLE else View.GONE
+        }
+
+        // Row 1: Mode & Display Controls
+        val row1 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-
-        modeToggleBtn = createChipButton("") {
-            toggleTouchMode()
-        }
+        modeToggleBtn = createChipButton("") { toggleTouchMode() }
         updateModeToggleUi()
+        keyModeBtn = createChipButton("按键:输入法") { onKeyModeToggleRequested?.invoke() }
+        extDisplayBtn = createChipButton("外接屏") { onExternalDisplayClickRequested?.invoke() }
 
-        toggleDockBtn = createChipButton(if (dockExpanded) "▾ Keys" else "▴ Keys") {
-            dockExpanded = !dockExpanded
-            prefs.edit { putBoolean(KEY_DOCK_EXPANDED, dockExpanded) }
-            dockRowScroll.visibility = if (dockExpanded) View.VISIBLE else View.GONE
-            toggleDockBtn.text = if (dockExpanded) "▾ Keys" else "▴ Keys"
+        row1.addView(modeToggleBtn, marginEndLp(dp(6)))
+        row1.addView(createChipButton("输入法") {
+            setDockExpanded(false)
+            onImeToggleRequested?.invoke()
+        }, marginEndLp(dp(6)))
+        row1.addView(keyModeBtn, marginEndLp(dp(6)))
+        row1.addView(createChipButton("1:1") { onResetZoomRequested?.invoke() }, marginEndLp(dp(6)))
+        row1.addView(extDisplayBtn)
+
+        val row1Scroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row1)
         }
 
-        headerRow.addView(modeToggleBtn, marginEndLp(dp(6)))
-        headerRow.addView(toggleDockBtn)
-
-        val keysRow = LinearLayout(context).apply {
+        // Row 2: Virtual Mouse & Modifier Keys (keep ASCII Ctrl/Alt/Super for unit tests)
+        val row2 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg(COLOR_DOCK_BG, dp(10).toFloat(), COLOR_BORDER)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
-
-        keysRow.addView(createChipButton("Left") { sendMouseClick(InputBridge.BUTTON_PRIMARY) }, marginEndLp(dp(5)))
-        keysRow.addView(createChipButton("Right") { sendMouseClick(InputBridge.BUTTON_SECONDARY) }, marginEndLp(dp(5)))
-        keysRow.addView(createChipButton("Middle") { sendMouseClick(InputBridge.BUTTON_TERTIARY) }, marginEndLp(dp(5)))
-        keysRow.addView(createChipButton("Esc") { sendTapKey(KeycodeMap.KEY_ESC) }, marginEndLp(dp(5)))
-        keysRow.addView(createChipButton("Tab") { sendTapKey(KeycodeMap.KEY_TAB) }, marginEndLp(dp(5)))
-
+        row2.addView(createChipButton("左键") { sendMouseClick(InputBridge.BUTTON_PRIMARY) }, marginEndLp(dp(5)))
+        row2.addView(createChipButton("右键") { sendMouseClick(InputBridge.BUTTON_SECONDARY) }, marginEndLp(dp(5)))
+        row2.addView(createChipButton("中键") { sendMouseClick(InputBridge.BUTTON_TERTIARY) }, marginEndLp(dp(5)))
+        row2.addView(createChipButton("Esc") { sendTapKey(KeycodeMap.KEY_ESC) }, marginEndLp(dp(5)))
+        row2.addView(createChipButton("Tab") { sendTapKey(KeycodeMap.KEY_TAB) }, marginEndLp(dp(5)))
         btnCtrl = createChipButton("Ctrl") { toggleStickyCtrl() }
         btnAlt = createChipButton("Alt") { toggleStickyAlt() }
         btnSuper = createChipButton("Super") { toggleStickySuper() }
+        row2.addView(btnCtrl, marginEndLp(dp(5)))
+        row2.addView(btnAlt, marginEndLp(dp(5)))
+        row2.addView(btnSuper)
 
-        keysRow.addView(btnCtrl, marginEndLp(dp(5)))
-        keysRow.addView(btnAlt, marginEndLp(dp(5)))
-        keysRow.addView(btnSuper, marginEndLp(dp(5)))
-        keysRow.addView(createChipButton("IME") { onImeToggleRequested?.invoke() })
-
-        dockRowScroll = HorizontalScrollView(context).apply {
+        val row2Scroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
-            visibility = if (dockExpanded) View.VISIBLE else View.GONE
-            addView(keysRow)
+            addView(row2)
         }
 
-        val scrollLp = LinearLayout.LayoutParams(
+        // Row 3: Quick Workstation Actions
+        val row3 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        row3.addView(createChipButton("终端") {
+            setDockExpanded(false)
+            onSwitchToTerminalRequested?.invoke()
+        }, marginEndLp(dp(6)))
+        row3.addView(createChipButton("设置") {
+            setDockExpanded(false)
+            onOpenSetupRequested?.invoke()
+        }, marginEndLp(dp(6)))
+        row3.addView(createChipButton("诊断") {
+            setDockExpanded(false)
+            onExportDiagnosticsRequested?.invoke()
+        }, marginEndLp(dp(6)))
+        val btnCollapse = createChipButton("收起") { setDockExpanded(false) }
+        row3.addView(btnCollapse)
+
+        val rowLp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
-            topMargin = dp(6)
+            topMargin = dp(8)
         }
-        dockWrapper.addView(headerRow)
-        dockWrapper.addView(dockRowScroll, scrollLp)
+        hudPanel.addView(row1Scroll)
+        hudPanel.addView(row2Scroll, rowLp)
+        hudPanel.addView(row3, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
+        dockWrapper.addView(toggleDockBtn)
+        dockWrapper.addView(hudPanel)
 
         val overlayLp = LayoutParams(
             LayoutParams.WRAP_CONTENT,
             LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
+            Gravity.TOP or Gravity.END
         )
         addView(dockWrapper, overlayLp)
         updateModifierButtonsUi()
@@ -933,7 +1014,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
     private fun updateModeToggleUi() {
         val isTrackpad = gestureProcessor.touchMode == InputTouchMode.TRACKPAD
-        modeToggleBtn.text = if (isTrackpad) "Trackpad" else "Touch"
+        modeToggleBtn.text = if (isTrackpad) "触控板" else "直触"
         styleChip(modeToggleBtn, isTrackpad)
     }
 

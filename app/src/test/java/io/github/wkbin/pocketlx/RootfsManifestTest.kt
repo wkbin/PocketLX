@@ -122,4 +122,29 @@ class RootfsManifestTest {
         assertNull(Distro.fromId("unknown-distro"))
         assertNull(Distro.fromId(null))
     }
+
+    @Test
+    fun desktopFieldRoundtripsAndDefaultsToXfceForLegacyJson() {
+        val kde = RootfsReadySentinel(
+            distro = Distro.UBUNTU_NOBLE.id,
+            version = "24.04",
+            sha256 = "b".repeat(64),
+            extractedAt = 123456L,
+            desktop = DesktopEnvironment.KDE.id
+        )
+        assertEquals(kde, RootfsReadySentinel.fromJson(kde.toJson()))
+        assertTrue(kde.toJson().contains("\"desktop\": \"kde\""))
+
+        val legacyJson = """
+            {
+              "distro": "ubuntu-noble",
+              "version": "24.04",
+              "sha256": "${"c".repeat(64)}",
+              "extractedAt": 999
+            }
+        """.trimIndent()
+        val parsed = RootfsReadySentinel.fromJson(legacyJson)
+        assertNotNull(parsed)
+        assertEquals(DesktopEnvironment.XFCE.id, parsed?.desktop)
+    }
 }

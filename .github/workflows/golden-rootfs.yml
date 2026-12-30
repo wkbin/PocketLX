@@ -1,4 +1,4 @@
-name: Golden Rootfs (Ubuntu 24.04 Multi-Arch XFCE)
+name: Golden Rootfs (Ubuntu 24.04 Multi-Arch XFCE & KDE)
 
 on:
   workflow_dispatch:
@@ -26,14 +26,22 @@ concurrency:
 
 jobs:
   build-golden-rootfs:
-    name: Build Ubuntu 24.04 ${{ matrix.arch }} Golden Rootfs
+    name: Build Ubuntu 24.04 ${{ matrix.desktop }} (${{ matrix.arch }}) Golden Rootfs
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
+            desktop: xfce
             runner: ubuntu-24.04-arm
           - arch: amd64
+            desktop: xfce
+            runner: ubuntu-latest
+          - arch: arm64
+            desktop: kde
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            desktop: kde
             runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -68,40 +76,42 @@ jobs:
             libxcb1-dev \
             libwayland-dev
 
-      - name: Build Ubuntu 24.04 XFCE (${{ matrix.arch }}) rootfs
+      - name: Build Ubuntu 24.04 ${{ matrix.desktop }} (${{ matrix.arch }}) rootfs
         env:
           OUT_DIR: ${{ github.workspace }}/build/golden-rootfs
           GIT_SHA: ${{ github.sha }}
           TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_DESKTOP: ${{ matrix.desktop }}
         run: |
           set -euo pipefail
           mkdir -p "$OUT_DIR"
-          sudo --preserve-env=OUT_DIR,GIT_SHA,TARGET_ARCH bash rootfs/ubuntu-noble/build_golden_rootfs.sh
+          sudo --preserve-env=OUT_DIR,GIT_SHA,TARGET_ARCH,TARGET_DESKTOP bash rootfs/ubuntu-noble/build_golden_rootfs.sh
 
       - name: Verify archive, checksum, and manifest integrity
         working-directory: ${{ github.workspace }}/build/golden-rootfs
         run: |
           set -euo pipefail
           ARCH="${{ matrix.arch }}"
+          DESKTOP="${{ matrix.desktop }}"
           ls -lh
-          test -s "ubuntu-24.04-xfce-${ARCH}.tar.zst"
-          test -s "ubuntu-24.04-xfce-${ARCH}.tar.zst.sha256"
-          test -s "ubuntu-24.04-xfce-${ARCH}.manifest.json"
-          if [ "$ARCH" = "arm64" ]; then
+          test -s "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst"
+          test -s "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst.sha256"
+          test -s "ubuntu-24.04-${DESKTOP}-${ARCH}.manifest.json"
+          if [ "$ARCH" = "arm64" ] && [ "$DESKTOP" = "xfce" ]; then
             test -s manifest.json
             jq . manifest.json
           fi
-          zstd -t "ubuntu-24.04-xfce-${ARCH}.tar.zst"
-          sha256sum -c "ubuntu-24.04-xfce-${ARCH}.tar.zst.sha256"
-          jq . "ubuntu-24.04-xfce-${ARCH}.manifest.json"
+          zstd -t "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst"
+          sha256sum -c "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst.sha256"
+          jq . "ubuntu-24.04-${DESKTOP}-${ARCH}.manifest.json"
 
       - name: Upload Golden Rootfs workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-24.04-xfce-${{ matrix.arch }}
+          name: ubuntu-24.04-${{ matrix.desktop }}-${{ matrix.arch }}
           path: |
-            build/golden-rootfs/ubuntu-24.04-xfce-${{ matrix.arch }}.tar.zst
-            build/golden-rootfs/ubuntu-24.04-xfce-${{ matrix.arch }}.tar.zst.sha256
+            build/golden-rootfs/ubuntu-24.04-${{ matrix.desktop }}-${{ matrix.arch }}.tar.zst
+            build/golden-rootfs/ubuntu-24.04-${{ matrix.desktop }}-${{ matrix.arch }}.tar.zst.sha256
             build/golden-rootfs/*manifest.json
           if-no-files-found: error
           retention-days: 30
@@ -117,7 +127,7 @@ jobs:
       - name: Download Golden Rootfs artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: ubuntu-24.04-xfce-*
+          pattern: ubuntu-24.04-*
           path: release-assets
           merge-multiple: true
 
@@ -126,11 +136,13 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh
-          for arch in arm64 amd64; do
-            test -s "ubuntu-24.04-xfce-${arch}.tar.zst"
-            test -s "ubuntu-24.04-xfce-${arch}.tar.zst.sha256"
-            test -s "ubuntu-24.04-xfce-${arch}.manifest.json"
-            sha256sum -c "ubuntu-24.04-xfce-${arch}.tar.zst.sha256"
+          for desktop in xfce kde; do
+            for arch in arm64 amd64; do
+              test -s "ubuntu-24.04-${desktop}-${arch}.tar.zst"
+              test -s "ubuntu-24.04-${desktop}-${arch}.tar.zst.sha256"
+              test -s "ubuntu-24.04-${desktop}-${arch}.manifest.json"
+              sha256sum -c "ubuntu-24.04-${desktop}-${arch}.tar.zst.sha256"
+            done
           done
           test -s manifest.json
 
@@ -149,6 +161,12 @@ jobs:
             release-assets/ubuntu-24.04-xfce-amd64.tar.zst
             release-assets/ubuntu-24.04-xfce-amd64.tar.zst.sha256
             release-assets/ubuntu-24.04-xfce-amd64.manifest.json
+            release-assets/ubuntu-24.04-kde-arm64.tar.zst
+            release-assets/ubuntu-24.04-kde-arm64.tar.zst.sha256
+            release-assets/ubuntu-24.04-kde-arm64.manifest.json
+            release-assets/ubuntu-24.04-kde-amd64.tar.zst
+            release-assets/ubuntu-24.04-kde-amd64.tar.zst.sha256
+            release-assets/ubuntu-24.04-kde-amd64.manifest.json
             release-assets/manifest.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

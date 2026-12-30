@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Ubuntu-inspired circular badge -->
+    <path
+        android:fillColor="#E95420"
+        android:pathData="M24,2A22,22 0 1,1 23.99,2Z" />
+    <!-- Inner ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,13A11,11 0 1,1 23.99,13Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2" />
+    <!-- Three node cutouts / dots echoing Linux desktop harmony -->
+    <path
+        android:fillColor="#E95420"
+        android:pathData="M11,24m-4.6,0a4.6,4.6 0,1 1,9.2 0a4.6,4.6 0,1 1,-9.2 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M11,24m-2.7,0a2.7,2.7 0,1 1,5.4 0a2.7,2.7 0,1 1,-5.4 0" />
+
+    <path
+        android:fillColor="#E95420"
+        android:pathData="M30.5,12.7m-4.6,0a4.6,4.6 0,1 1,9.2 0a4.6,4.6 0,1 1,-9.2 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.5,12.7m-2.7,0a2.7,2.7 0,1 1,5.4 0a2.7,2.7 0,1 1,-5.4 0" />
+
+    <path
+        android:fillColor="#E95420"
+        android:pathData="M30.5,35.3m-4.6,0a4.6,4.6 0,1 1,9.2 0a4.6,4.6 0,1 1,-9.2 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.5,35.3m-2.7,0a2.7,2.7 0,1 1,5.4 0a2.7,2.7 0,1 1,-5.4 0" />
+</vector>

@@ -1,5 +1,6 @@
 package io.github.wkbin.pocketlx
 
+import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.GuestArch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -9,6 +10,8 @@ data class DesktopLaunchConfig(
     val xdgRuntimeDir: String = "/tmp",
     val locale: String = "zh_CN.UTF-8",
     val sessionStartCommand: String = "/usr/local/bin/pocketlx-session-start",
+    val uiScale: Int = 1,
+    val desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
     val extraEnv: Map<String, String> = emptyMap()
 )
 
@@ -145,13 +148,39 @@ class PocketLxSession(
             "LIBGL_KOPPER_DRI2" to "1",
             "GDK_BACKEND" to "x11",
             "QT_QPA_PLATFORM" to "xcb",
-            "MOZ_ENABLE_WAYLAND" to "1",
+            "MOZ_ENABLE_WAYLAND" to "0",
+            "MOZ_DISABLE_CONTENT_SANDBOX" to "1",
+            "MOZ_DISABLE_RDD_SANDBOX" to "1",
+            "MOZ_DISABLE_GMP_SANDBOX" to "1",
+            "MOZ_DISABLE_UTILITY_SANDBOX" to "1",
+            "MOZ_DISABLE_GPU_SANDBOX" to "1",
+            "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX" to "1",
+            "MOZ_FAKE_NO_SANDBOX" to "1",
+            "MOZ_GTK_TITLEBAR_DECORATION" to "system",
             "XMODIFIERS" to "@im=pocketlx",
             "GTK_IM_MODULE" to "xim",
             "QT_IM_MODULE" to "xim",
-            "XDG_CURRENT_DESKTOP" to "XFCE",
+            "POCKETLX_DESKTOP" to config.desktop.id,
+            "XDG_CURRENT_DESKTOP" to if (config.desktop == DesktopEnvironment.KDE) "KDE" else "XFCE",
             "XDG_SESSION_TYPE" to "x11"
         )
+
+        if (config.desktop == DesktopEnvironment.KDE) {
+            envMap["DESKTOP_SESSION"] = "plasma"
+            envMap["KDE_SESSION_VERSION"] = "5"
+            envMap["KDE_FULL_SESSION"] = "true"
+            envMap["PLASMA_USE_QT_SCALING"] = "1"
+            envMap["QT_AUTO_SCREEN_SCALE_FACTOR"] = "0"
+            envMap["KWIN_COMPOSE"] = "N"
+        }
+
+        if (config.uiScale > 1) {
+            val scaleStr = config.uiScale.toString()
+            envMap["GDK_SCALE"] = scaleStr
+            envMap["GDK_DPI_SCALE"] = "1"
+            envMap["QT_SCALE_FACTOR"] = scaleStr
+            envMap["ELM_SCALE"] = scaleStr
+        }
 
         for ((rawKey, rawVal) in config.extraEnv) {
             val key = rawKey.trim()
@@ -171,7 +200,8 @@ class PocketLxSession(
 
     fun runCommandBlocking(
         command: String,
-        debugLog: Boolean = false
+        debugLog: Boolean = false,
+        timeoutMs: Long = WAIT_PID_TIMEOUT_MS
     ): Pair<Int, String> {
         val pair = PocketLxNative.nativeSpawn(
             loaderPath = loaderPath,
@@ -208,7 +238,7 @@ class PocketLxSession(
                     }
                 }
             }
-            waitForPidWithTimeout(pid)
+            waitForPidWithTimeout(pid, timeoutMs)
         } finally {
             PocketLxNative.nativeClose(fd)
         }

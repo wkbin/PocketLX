@@ -48,15 +48,42 @@ export LIBGL_KOPPER_DRI2="${LIBGL_KOPPER_DRI2:-1}"
 
 export GDK_BACKEND="${GDK_BACKEND:-x11}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
-export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
+export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-0}"
+export MOZ_DISABLE_CONTENT_SANDBOX="${MOZ_DISABLE_CONTENT_SANDBOX:-1}"
+export MOZ_DISABLE_RDD_SANDBOX="${MOZ_DISABLE_RDD_SANDBOX:-1}"
+export MOZ_DISABLE_GMP_SANDBOX="${MOZ_DISABLE_GMP_SANDBOX:-1}"
+export MOZ_DISABLE_UTILITY_SANDBOX="${MOZ_DISABLE_UTILITY_SANDBOX:-1}"
+export MOZ_DISABLE_GPU_SANDBOX="${MOZ_DISABLE_GPU_SANDBOX:-1}"
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX="${MOZ_DISABLE_SOCKET_PROCESS_SANDBOX:-1}"
+export MOZ_FAKE_NO_SANDBOX="${MOZ_FAKE_NO_SANDBOX:-1}"
+export MOZ_GTK_TITLEBAR_DECORATION="${MOZ_GTK_TITLEBAR_DECORATION:-system}"
 
 # Chinese IME (XIM -> pocketlx-ime-bridge)
 export XMODIFIERS="${XMODIFIERS:-@im=pocketlx}"
 export GTK_IM_MODULE="${GTK_IM_MODULE:-xim}"
 export QT_IM_MODULE="${QT_IM_MODULE:-xim}"
 
-export XDG_CURRENT_DESKTOP="XFCE"
-export DESKTOP_SESSION="xfce"
+SESSION_DESKTOP="${POCKETLX_DESKTOP:-}"
+if [ -z "$SESSION_DESKTOP" ]; then
+    if command -v startplasma-x11 >/dev/null 2>&1 && ! command -v startxfce4 >/dev/null 2>&1; then
+        SESSION_DESKTOP="kde"
+    else
+        SESSION_DESKTOP="xfce"
+    fi
+fi
+
+if [ "$SESSION_DESKTOP" = "kde" ]; then
+    export XDG_CURRENT_DESKTOP="KDE"
+    export DESKTOP_SESSION="plasma"
+    export KDE_SESSION_VERSION="5"
+    export KDE_FULL_SESSION="true"
+    export PLASMA_USE_QT_SCALING="1"
+    export QT_AUTO_SCREEN_SCALE_FACTOR="0"
+    export KWIN_COMPOSE="N"
+else
+    export XDG_CURRENT_DESKTOP="XFCE"
+    export DESKTOP_SESSION="xfce"
+fi
 export XDG_SESSION_TYPE="x11"
 export NO_AT_BRIDGE=1
 export ICEAUTHORITY="/tmp/.ICEauthority"
@@ -75,11 +102,19 @@ rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 /tmp/.ICE-unix/* "$ICEAUTHORITY" "$XAUTHOR
 : > "$XAUTHORITY"
 chmod 0600 "$ICEAUTHORITY" "$XAUTHORITY" || true
 
-# Ensure xfce4-session never stalls on a first-run chooser/save dialog
-XFCONF_DIR="$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml"
-mkdir -p "$XFCONF_DIR"
-if [ ! -f "$XFCONF_DIR/xfce4-session.xml" ]; then
-    cat > "$XFCONF_DIR/xfce4-session.xml" <<'EOF'
+# Ensure desktop session never stalls on systemd --user / first-run dialogs
+if [ "$SESSION_DESKTOP" = "kde" ]; then
+    if [ ! -f "$XDG_CONFIG_HOME/startkderc" ]; then
+        printf '[General]\nsystemdBoot=false\n' > "$XDG_CONFIG_HOME/startkderc"
+    fi
+    if [ ! -f "$XDG_CONFIG_HOME/kwinrc" ]; then
+        printf '[Compositing]\nEnabled=false\nOpenGLIsUnsafe=true\n\n[Windows]\nPlacement=Centered\n' > "$XDG_CONFIG_HOME/kwinrc"
+    fi
+else
+    XFCONF_DIR="$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml"
+    mkdir -p "$XFCONF_DIR"
+    if [ ! -f "$XFCONF_DIR/xfce4-session.xml" ]; then
+        cat > "$XFCONF_DIR/xfce4-session.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfce4-session" version="1.0">
   <property name="general" type="empty">
@@ -93,6 +128,7 @@ if [ ! -f "$XFCONF_DIR/xfce4-session.xml" ]; then
   </property>
 </channel>
 EOF
+    fi
 fi
 
 CHILD_PIDS=()
@@ -164,7 +200,7 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
         CHILD_PIDS+=("$DBUS_PID")
     fi
     log_msg "D-Bus session started (pid=$DBUS_PID)"
-    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XMODIFIERS GTK_IM_MODULE QT_IM_MODULE ICEAUTHORITY XAUTHORITY DESKTOP_SESSION NO_AT_BRIDGE 2>/dev/null || true
+    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XMODIFIERS GTK_IM_MODULE QT_IM_MODULE GDK_SCALE GDK_DPI_SCALE QT_SCALE_FACTOR PLASMA_USE_QT_SCALING QT_AUTO_SCREEN_SCALE_FACTOR KWIN_COMPOSE XDG_CURRENT_DESKTOP KDE_SESSION_VERSION KDE_FULL_SESSION MOZ_ENABLE_WAYLAND MOZ_DISABLE_CONTENT_SANDBOX MOZ_DISABLE_RDD_SANDBOX MOZ_DISABLE_GMP_SANDBOX MOZ_DISABLE_UTILITY_SANDBOX MOZ_DISABLE_GPU_SANDBOX MOZ_DISABLE_SOCKET_PROCESS_SANDBOX MOZ_FAKE_NO_SANDBOX MOZ_GTK_TITLEBAR_DECORATION ICEAUTHORITY XAUTHORITY DESKTOP_SESSION NO_AT_BRIDGE 2>/dev/null || true
 fi
 
 # Start rootless Xwayland attached to PocketLX WaylandCompositor
@@ -208,9 +244,14 @@ fi
 sleep 0.1
 sync_runtime_symlinks
 
-# Launch XFCE4 desktop session
-log_msg "Launching startxfce4..."
-startxfce4 >>"$LOG_FILE" 2>&1 &
-XFCE_PID=$!
-CHILD_PIDS+=("$XFCE_PID")
-wait "$XFCE_PID"
+# Launch selected desktop session (XFCE4 default or KDE Plasma X11)
+if [ "$SESSION_DESKTOP" = "kde" ]; then
+    log_msg "Launching startplasma-x11..."
+    startplasma-x11 >>"$LOG_FILE" 2>&1 &
+else
+    log_msg "Launching startxfce4..."
+    startxfce4 >>"$LOG_FILE" 2>&1 &
+fi
+DESKTOP_PID=$!
+CHILD_PIDS+=("$DESKTOP_PID")
+wait "$DESKTOP_PID"

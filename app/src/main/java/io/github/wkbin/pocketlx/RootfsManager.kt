@@ -6,6 +6,7 @@ import android.os.StatFs
 import android.system.Os
 import android.util.Log
 import io.github.wkbin.pocketlx.rootfs.AptMirrorPreset
+import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.Distro
 import io.github.wkbin.pocketlx.rootfs.GuestArch
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
@@ -74,6 +75,27 @@ class RootfsManager(private val context: Context) {
             ready.distro.equals(Distro.UBUNTU_NOBLE.id, ignoreCase = true)
     }
 
+    fun getInstalledUbuntuDesktop(): DesktopEnvironment {
+        val ready = RootfsManifest.readFrom(ubuntuRootfsDir)
+        if (ready != null && ready.desktop.isNotBlank()) {
+            return detectDesktopInDir(ubuntuRootfsDir, DesktopEnvironment.fromId(ready.desktop))
+        }
+        return detectDesktopInDir(ubuntuRootfsDir, DesktopEnvironment.XFCE)
+    }
+
+    private fun detectDesktopInDir(
+        dir: File,
+        fallback: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): DesktopEnvironment {
+        val hasPlasma = File(dir, "usr/bin/startplasma-x11").exists()
+        val hasXfce = File(dir, "usr/bin/startxfce4").exists()
+        return when {
+            hasPlasma && !hasXfce -> DesktopEnvironment.KDE
+            hasXfce && !hasPlasma -> DesktopEnvironment.XFCE
+            else -> fallback
+        }
+    }
+
     private fun hasUbuntuDynamicLinker(dir: File, arch: GuestArch = GuestArch.host()): Boolean {
         if (File(dir, arch.ldLinuxPath).exists()) return true
         if (arch == GuestArch.AMD64) {
@@ -132,8 +154,12 @@ class RootfsManager(private val context: Context) {
         Log.i(TAG, "Alpine $ALPINE_VERSION installed at ${rootfsDir.absolutePath}")
     }
 
-    fun fetchUbuntuSha256(mirror: MirrorPreset, arch: GuestArch = GuestArch.host()): String? {
-        val shaUrl = MirrorConfig.buildSha256Url(mirror, arch)
+    fun fetchUbuntuSha256(
+        mirror: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String? {
+        val shaUrl = MirrorConfig.buildSha256Url(mirror, arch, desktop)
         if (shaUrl.isBlank()) return null
         var conn: HttpURLConnection? = null
         return try {
@@ -149,7 +175,7 @@ class RootfsManager(private val context: Context) {
                 return null
             }
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            RootfsManifest.parseSha256Manifest(text, MirrorConfig.archiveFilename(arch))
+            RootfsManifest.parseSha256Manifest(text, MirrorConfig.archiveFilename(arch, desktop))
         } catch (t: Throwable) {
             Log.w(TAG, "Error fetching SHA-256 from $shaUrl: ${t.message}")
             null
@@ -163,37 +189,38 @@ class RootfsManager(private val context: Context) {
         aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
         expectedSha256: String? = null,
         requireManifestSha256: Boolean = true,
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
         isCancelled: () -> Boolean = { false },
         onProgress: (TransferProgress) -> Unit
     ) {
         val hostArch = GuestArch.host()
-        val archiveUrl = MirrorConfig.buildArchiveUrl(mirror, hostArch)
+        val archiveUrl = MirrorConfig.buildArchiveUrl(mirror, hostArch, desktop)
         if (archiveUrl.isBlank()) {
             throw IllegalArgumentException("Invalid mirror URL: ${mirror.baseUrl}")
         }
 
         val cacheDir = File(context.cacheDir, "ubuntu_downloads").apply { mkdirs() }
-        val archiveFile = File(cacheDir, MirrorConfig.archiveFilename(hostArch))
+        val archiveFile = File(cacheDir, MirrorConfig.archiveFilename(hostArch, desktop))
         val hasCachedCandidate = archiveFile.exists() && archiveFile.length() > 1_000_000L
         val preflightRequiredBytes =
-            if (hasCachedCandidate) UBUNTU_MIN_FREE_BYTES else UBUNTU_DOWNLOAD_MIN_FREE_BYTES
+            if (hasCachedCandidate) desktop.minFreeBytes else desktop.downloadMinFreeBytes
 
         if (!hasEnoughSpaceForUbuntu(preflightRequiredBytes)) {
             cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
             val availMb = getAvailableStorageBytes() / (1024L * 1024L)
             val reqMb = preflightRequiredBytes / (1024L * 1024L)
             throw IllegalStateException(
-                "Insufficient storage for Ubuntu 24.04: ${availMb} MB available, at least ${reqMb} MB required"
+                "Insufficient storage for Ubuntu 24.04 ${desktop.shortName}: ${availMb} MB available, at least ${reqMb} MB required"
             )
         }
 
         onProgress(TransferProgress("Fetching SHA-256 manifest...", 0))
         val resolvedSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
-            ?: fetchUbuntuSha256(mirror, hostArch)
+            ?: fetchUbuntuSha256(mirror, hostArch, desktop)
 
         if (requireManifestSha256 && resolvedSha256.isNullOrBlank()) {
             throw IllegalStateException(
-                "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildSha256Url(mirror, hostArch)}"
+                "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildSha256Url(mirror, hostArch, desktop)}"
             )
         }
 
@@ -261,6 +288,7 @@ class RootfsManager(private val context: Context) {
             expectedSha256 = resolvedSha256,
             skipSha256Verify = !resolvedSha256.isNullOrBlank(),
             aptMirror = aptMirror,
+            expectedDesktop = desktop,
             onProgress = onProgress
         )
 
@@ -365,6 +393,7 @@ class RootfsManager(private val context: Context) {
         expectedSha256: String?,
         skipSha256Verify: Boolean,
         aptMirror: AptMirrorPreset,
+        expectedDesktop: DesktopEnvironment = DesktopEnvironment.XFCE,
         onProgress: (TransferProgress) -> Unit
     ) {
         if (!archiveFile.exists() || !archiveFile.isFile) {
@@ -452,6 +481,7 @@ class RootfsManager(private val context: Context) {
             }
 
             onProgress(TransferProgress("Configuring Ubuntu $UBUNTU_VERSION...", 97))
+            val detectedDesktop = detectDesktopInDir(stagingDir, expectedDesktop)
             ensureUbuntuConfigInternal(stagingDir, aptMirror)
 
             RootfsManifest.writeReadySentinel(
@@ -460,7 +490,8 @@ class RootfsManager(private val context: Context) {
                     distro = Distro.UBUNTU_NOBLE.id,
                     version = UBUNTU_VERSION,
                     sha256 = verifiedSha256,
-                    extractedAt = System.currentTimeMillis()
+                    extractedAt = System.currentTimeMillis(),
+                    desktop = detectedDesktop.id
                 )
             )
 
@@ -503,12 +534,29 @@ class RootfsManager(private val context: Context) {
         }
     }
 
-    fun ensureUbuntuConfig(aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR) {
-        if (!ubuntuRootfsDir.exists()) return
-        ensureUbuntuConfigInternal(ubuntuRootfsDir, aptMirror)
+    fun hasSvgPixbufLoader(): Boolean {
+        val candidates = listOf(
+            "usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so",
+            "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
+        )
+        return candidates.any { File(ubuntuRootfsDir, it).exists() }
     }
 
-    private fun ensureUbuntuConfigInternal(targetDir: File, aptMirror: AptMirrorPreset) {
+    fun ensureUbuntuConfig(
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        uiScale: Int = 1,
+        xftDpi: Int = 96
+    ) {
+        if (!ubuntuRootfsDir.exists()) return
+        ensureUbuntuConfigInternal(ubuntuRootfsDir, aptMirror, uiScale, xftDpi)
+    }
+
+    private fun ensureUbuntuConfigInternal(
+        targetDir: File,
+        aptMirror: AptMirrorPreset,
+        uiScale: Int = 1,
+        xftDpi: Int = 96
+    ) {
         val dirs = listOf(
             "tmp",
             "root",
@@ -549,6 +597,307 @@ class RootfsManager(private val context: Context) {
         }
 
         RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror, GuestArch.host())
+        val desktop = detectDesktopInDir(targetDir, DesktopEnvironment.XFCE)
+        if (desktop == DesktopEnvironment.KDE) {
+            applyKdeDisplaySettings(targetDir, uiScale.coerceIn(1, 3), xftDpi.coerceIn(96, 240))
+        } else {
+            applyXfceDisplaySettings(targetDir, uiScale.coerceIn(1, 3), xftDpi.coerceIn(96, 240))
+        }
+        applyBrowserConfig(targetDir, uiScale.coerceIn(1, 3))
+        applyGtk3CsdFix(targetDir)
+    }
+
+    private fun applyGtk3CsdFix(targetDir: File) {
+        // Remove invisible GTK3 CSD shadow margins so maximized windows never overflow screen edges or taskbar.
+        val gtk3Css = """
+            decoration,
+            window.csd decoration,
+            window.csd > decoration {
+                box-shadow: none;
+                margin: 0;
+            }
+        """.trimIndent() + "\n"
+        val userGtk3Dir = File(targetDir, "root/.config/gtk-3.0")
+        if (!userGtk3Dir.exists()) userGtk3Dir.mkdirs()
+        File(userGtk3Dir, "gtk.css").writeText(gtk3Css, Charsets.UTF_8)
+    }
+
+    private fun applyKdeDisplaySettings(targetDir: File, uiScale: Int, xftDpi: Int) {
+        val configDir = File(targetDir, "root/.config")
+        if (!configDir.exists()) configDir.mkdirs()
+
+        File(configDir, "startkderc").writeText(
+            "[General]\nsystemdBoot=false\n",
+            Charsets.UTF_8
+        )
+        File(configDir, "kwinrc").writeText(
+            "[Compositing]\nEnabled=false\nOpenGLIsUnsafe=true\n\n[Windows]\nPlacement=Centered\n",
+            Charsets.UTF_8
+        )
+        val dpi = if (uiScale >= 2) 96 else xftDpi
+        File(configDir, "kcmfonts").writeText(
+            "[General]\nforceFontDPI=$dpi\n",
+            Charsets.UTF_8
+        )
+        File(configDir, "plasmarc").writeText(
+            "[Theme]\nname=breeze-dark\n",
+            Charsets.UTF_8
+        )
+        File(configDir, "kscreenlockerrc").writeText(
+            "[Daemon]\nAutolock=false\nLockOnResume=false\n",
+            Charsets.UTF_8
+        )
+        File(configDir, "kdeglobals").writeText(
+            """
+            [General]
+            ColorScheme=BreezeDark
+            font=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+            fixed=Noto Sans Mono CJK SC,10,-1,5,50,0,0,0,0,0
+            menuFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+            smallestReadableFont=Noto Sans CJK SC,9,-1,5,50,0,0,0,0,0
+            toolBarFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+            BrowserApplication=firefox.desktop
+
+            [Icons]
+            Theme=breeze-dark
+
+            [KDE]
+            SingleClick=false
+            widgetStyle=Breeze
+
+            [KScreen]
+            ScaleFactor=$uiScale
+            """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+    }
+
+    private fun applyBrowserConfig(targetDir: File, uiScale: Int) {
+        val chromiumDir = File(targetDir, "etc/chromium.d")
+        if (!chromiumDir.exists()) chromiumDir.mkdirs()
+        val chromiumFlags = """
+            # PocketLX rootless Android runtime flags for Chromium
+            export CHROMIUM_FLAGS="${'$'}CHROMIUM_FLAGS --no-sandbox --no-zygote --disable-seccomp-filter-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --no-first-run --test-type --force-device-scale-factor=$uiScale"
+        """.trimIndent() + "\n"
+        File(chromiumDir, "99-pocketlx").writeText(chromiumFlags, Charsets.UTF_8)
+
+        val helpersRc = """
+            WebBrowser=firefox
+            TerminalEmulator=debian-x-terminal-emulator
+            FileManager=thunar
+        """.trimIndent() + "\n"
+        val userXfceDir = File(targetDir, "root/.config/xfce4")
+        if (!userXfceDir.exists()) userXfceDir.mkdirs()
+        File(userXfceDir, "helpers.rc").writeText(helpersRc, Charsets.UTF_8)
+
+        val etcXfceDir = File(targetDir, "etc/xdg/xfce4")
+        if (etcXfceDir.exists()) {
+            File(etcXfceDir, "helpers.rc").writeText(helpersRc, Charsets.UTF_8)
+        }
+    }
+
+    private fun applyXfceDisplaySettings(targetDir: File, uiScale: Int, xftDpi: Int) {
+        val xsettingsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xsettings" version="1.0">
+              <property name="Net" type="empty">
+                <property name="ThemeName" type="string" value="Greybird-dark"/>
+                <property name="IconThemeName" type="string" value="Papirus-Dark"/>
+                <property name="DoubleClickTime" type="int" value="400"/>
+                <property name="DoubleClickDistance" type="int" value="5"/>
+                <property name="DndDragThreshold" type="int" value="8"/>
+                <property name="CursorThemeName" type="string" value="Adwaita"/>
+                <property name="CursorThemeSize" type="int" value="24"/>
+                <property name="EnableEventSounds" type="bool" value="false"/>
+                <property name="EnableInputFeedbackSounds" type="bool" value="false"/>
+              </property>
+              <property name="Gdk" type="empty">
+                <property name="WindowScalingFactor" type="int" value="$uiScale"/>
+              </property>
+              <property name="Xft" type="empty">
+                <property name="DPI" type="int" value="$xftDpi"/>
+                <property name="Antialias" type="int" value="1"/>
+                <property name="Hinting" type="int" value="1"/>
+                <property name="HintStyle" type="string" value="hintslight"/>
+                <property name="RGBA" type="string" value="rgb"/>
+              </property>
+              <property name="Gtk" type="empty">
+                <property name="FontName" type="string" value="Noto Sans CJK SC 10"/>
+                <property name="MonospaceFontName" type="string" value="Noto Sans Mono CJK SC 10"/>
+                <property name="CursorThemeName" type="string" value="Adwaita"/>
+                <property name="CursorThemeSize" type="int" value="24"/>
+                <property name="DecorationLayout" type="string" value="menu:minimize,maximize,close"/>
+              </property>
+            </channel>
+        """.trimIndent() + "\n"
+
+        val desktopXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfce4-desktop" version="1.0">
+              <property name="backdrop" type="empty">
+                <property name="screen0" type="empty">
+                  <property name="monitor0" type="empty">
+                    <property name="workspace0" type="empty">
+                      <property name="color-style" type="int" value="1"/>
+                      <property name="image-style" type="int" value="0"/>
+                      <property name="rgba1" type="array">
+                        <value type="double" value="0.066667"/>
+                        <value type="double" value="0.094118"/>
+                        <value type="double" value="0.152941"/>
+                        <value type="double" value="1.000000"/>
+                      </property>
+                      <property name="rgba2" type="array">
+                        <value type="double" value="0.117647"/>
+                        <value type="double" value="0.160784"/>
+                        <value type="double" value="0.231373"/>
+                        <value type="double" value="1.000000"/>
+                      </property>
+                    </property>
+                  </property>
+                  <property name="monitorXWAYLAND0" type="empty">
+                    <property name="workspace0" type="empty">
+                      <property name="color-style" type="int" value="1"/>
+                      <property name="image-style" type="int" value="0"/>
+                      <property name="rgba1" type="array">
+                        <value type="double" value="0.066667"/>
+                        <value type="double" value="0.094118"/>
+                        <value type="double" value="0.152941"/>
+                        <value type="double" value="1.000000"/>
+                      </property>
+                      <property name="rgba2" type="array">
+                        <value type="double" value="0.117647"/>
+                        <value type="double" value="0.160784"/>
+                        <value type="double" value="0.231373"/>
+                        <value type="double" value="1.000000"/>
+                      </property>
+                    </property>
+                  </property>
+                </property>
+              </property>
+              <property name="desktop-icons" type="empty">
+                <property name="style" type="int" value="2"/>
+                <property name="icon-size" type="uint" value="44"/>
+              </property>
+            </channel>
+        """.trimIndent() + "\n"
+
+        val panelXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfce4-panel" version="1.0">
+              <property name="configver" type="int" value="2"/>
+              <property name="panels" type="array">
+                <value type="int" value="1"/>
+                <property name="dark-mode" type="bool" value="true"/>
+                <property name="panel-1" type="empty">
+                  <property name="position" type="string" value="p=8;x=0;y=0"/>
+                  <property name="length" type="uint" value="100"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="icon-size" type="uint" value="22"/>
+                  <property name="size" type="uint" value="34"/>
+                  <property name="background-style" type="uint" value="0"/>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="1"/>
+                    <value type="int" value="2"/>
+                    <value type="int" value="3"/>
+                    <value type="int" value="4"/>
+                    <value type="int" value="5"/>
+                    <value type="int" value="6"/>
+                  </property>
+                </property>
+              </property>
+              <property name="plugins" type="empty">
+                <property name="plugin-1" type="string" value="whiskermenu"/>
+                <property name="plugin-2" type="string" value="tasklist">
+                  <property name="grouping" type="uint" value="1"/>
+                  <property name="show-labels" type="bool" value="true"/>
+                  <property name="flat-buttons" type="bool" value="true"/>
+                </property>
+                <property name="plugin-3" type="string" value="separator">
+                  <property name="expand" type="bool" value="true"/>
+                  <property name="style" type="uint" value="0"/>
+                </property>
+                <property name="plugin-4" type="string" value="systray">
+                  <property name="square-icons" type="bool" value="true"/>
+                </property>
+                <property name="plugin-5" type="string" value="clock">
+                  <property name="digital-layout" type="uint" value="3"/>
+                  <property name="digital-time-format" type="string" value="%H:%M"/>
+                </property>
+                <property name="plugin-6" type="string" value="actions">
+                  <property name="appearance" type="uint" value="0"/>
+                </property>
+              </property>
+            </channel>
+        """.trimIndent() + "\n"
+
+        val xfwmTheme = if (uiScale >= 2) {
+            val themeName = io.github.wkbin.pocketlx.display.HiDpiXfwmThemeGenerator.THEME_NAME
+            io.github.wkbin.pocketlx.display.HiDpiXfwmThemeGenerator.installTheme(
+                File(targetDir, "root/.local/share/themes/$themeName/xfwm4")
+            )
+            val sysThemesDir = File(targetDir, "usr/share/themes")
+            if (sysThemesDir.exists()) {
+                io.github.wkbin.pocketlx.display.HiDpiXfwmThemeGenerator.installTheme(
+                    File(sysThemesDir, "$themeName/xfwm4")
+                )
+            }
+            themeName
+        } else {
+            "Greybird-dark"
+        }
+        val xfwmXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfwm4" version="1.0">
+              <property name="general" type="empty">
+                <property name="theme" type="string" value="$xfwmTheme"/>
+                <property name="title_font" type="string" value="Noto Sans CJK SC Bold 10"/>
+                <property name="button_layout" type="string" value="O|HMC"/>
+                <property name="use_compositing" type="bool" value="true"/>
+                <property name="vblank_mode" type="string" value="off"/>
+                <property name="frame_opacity" type="int" value="100"/>
+                <property name="inactive_opacity" type="int" value="100"/>
+                <property name="show_frame_shadow" type="bool" value="true"/>
+                <property name="show_popup_shadow" type="bool" value="false"/>
+                <property name="workspace_count" type="int" value="2"/>
+                <property name="snap_to_border" type="bool" value="true"/>
+                <property name="snap_to_windows" type="bool" value="true"/>
+                <property name="tile_on_move" type="bool" value="true"/>
+                <property name="box_move" type="bool" value="false"/>
+                <property name="box_resize" type="bool" value="false"/>
+                <property name="titleless_maximize" type="bool" value="false"/>
+                <property name="full_width_title" type="bool" value="true"/>
+                <property name="placement_mode" type="string" value="center"/>
+              </property>
+            </channel>
+        """.trimIndent() + "\n"
+
+        val userXfconfDir = File(targetDir, "root/.config/xfce4/xfconf/xfce-perchannel-xml")
+        if (!userXfconfDir.exists()) userXfconfDir.mkdirs()
+        File(userXfconfDir, "xsettings.xml").writeText(xsettingsXml, Charsets.UTF_8)
+        File(userXfconfDir, "xfce4-desktop.xml").writeText(desktopXml, Charsets.UTF_8)
+        File(userXfconfDir, "xfce4-panel.xml").writeText(panelXml, Charsets.UTF_8)
+        File(userXfconfDir, "xfwm4.xml").writeText(xfwmXml, Charsets.UTF_8)
+
+        val etcXfconfDir = File(targetDir, "etc/xdg/xfce4/xfconf/xfce-perchannel-xml")
+        if (etcXfconfDir.exists()) {
+            File(etcXfconfDir, "xsettings.xml").writeText(xsettingsXml, Charsets.UTF_8)
+            File(etcXfconfDir, "xfce4-desktop.xml").writeText(desktopXml, Charsets.UTF_8)
+            File(etcXfconfDir, "xfce4-panel.xml").writeText(panelXml, Charsets.UTF_8)
+            File(etcXfconfDir, "xfwm4.xml").writeText(xfwmXml, Charsets.UTF_8)
+        }
+
+        // Remove invisible GTK3 CSD shadow margins so maximized windows never overflow screen edges or taskbar.
+        val gtk3Css = """
+            decoration,
+            window.csd decoration,
+            window.csd > decoration {
+                box-shadow: none;
+                margin: 0;
+            }
+        """.trimIndent() + "\n"
+        val userGtk3Dir = File(targetDir, "root/.config/gtk-3.0")
+        if (!userGtk3Dir.exists()) userGtk3Dir.mkdirs()
+        File(userGtk3Dir, "gtk.css").writeText(gtk3Css, Charsets.UTF_8)
     }
 
     private fun atomicSwapRootfs(stagingDir: File, targetDir: File) {

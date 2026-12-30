@@ -2,6 +2,8 @@ package io.github.wkbin.pocketlx
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -9,8 +11,10 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.KeyEvent
+import android.view.RoundedCorner
 import android.view.SurfaceView
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -31,6 +35,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import io.github.wkbin.pocketlx.clipboard.ClipboardSyncManager
+import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
 import io.github.wkbin.pocketlx.display.GpuInfo
 import io.github.wkbin.pocketlx.display.PocketLxDisplayNative
@@ -77,6 +82,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarHeader: LinearLayout
+    private lateinit var toolbarDivider: View
     private lateinit var tvStatus: TextView
     private lateinit var tvGpuBadge: TextView
     private lateinit var tvExtDisplayPill: TextView
@@ -113,6 +119,7 @@ class MainActivity : AppCompatActivity() {
     private var currentTab: Tab = Tab.TERMINAL
     private var desktopSurfaceBound: Boolean = false
     private var ubuntuSessionStarting: Boolean = false
+    private var svgLoaderRepairAttempted: Boolean = false
     private var bannerDismissedByUser: Boolean = false
     private var lastGpuInfo: GpuInfo? = null
     private var lastGpuError: GpuInfo? = null
@@ -218,6 +225,7 @@ class MainActivity : AppCompatActivity() {
     private fun bindViews() {
         rootContainer = findViewById(R.id.rootContainer)
         toolbarHeader = findViewById(R.id.toolbarHeader)
+        toolbarDivider = findViewById(R.id.toolbarDivider)
         tvStatus = findViewById(R.id.tvStatus)
         tvGpuBadge = findViewById(R.id.tvGpuBadge)
         tvExtDisplayPill = findViewById(R.id.tvExtDisplayPill)
@@ -251,6 +259,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyEdgeToEdgeInsets() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         WindowInsetsControllerCompat(window, rootContainer).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -263,6 +277,15 @@ class MainActivity : AppCompatActivity() {
         val baseTerminalBottom = panelTerminal.paddingBottom
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+            if (currentTab == Tab.DESKTOP) {
+                // Keep OLED bezel pure black and pad desktop canvas strictly inside cutout/rounded corners
+                v.setPadding(0, 0, 0, 0)
+                val safe = computeDesktopSafeInsets(insets)
+                panelDesktop.setPadding(safe[0], safe[1], safe[2], safe[3])
+                return@setOnApplyWindowInsetsListener insets
+            }
+
+            panelDesktop.setPadding(0, 0, 0, 0)
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
@@ -292,6 +315,56 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(rootContainer)
     }
 
+    private fun computeDesktopSafeInsets(insets: WindowInsetsCompat): IntArray {
+        val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+        var safeLeft = cutout.left
+        var safeTop = cutout.top
+        var safeRight = cutout.right
+        var safeBottom = cutout.bottom
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val platformInsets = insets.toWindowInsets()
+            val rTL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+            val rTR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+            val rBL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+            val rBR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
+
+            val factor = 0.34f
+            val roundTop = (maxOf(rTL, rTR) * factor).toInt()
+            val roundBottom = (maxOf(rBL, rBR) * factor).toInt()
+            val roundLeft = (maxOf(rTL, rBL) * factor).toInt()
+            val roundRight = (maxOf(rTR, rBR) * factor).toInt()
+
+            safeLeft = maxOf(safeLeft, roundLeft)
+            safeTop = maxOf(safeTop, roundTop)
+            safeRight = maxOf(safeRight, roundRight)
+            safeBottom = maxOf(safeBottom, roundBottom)
+        } else if (resources.configuration.smallestScreenWidthDp < 600) {
+            val density = resources.displayMetrics.density
+            val padTB = (10f * density).toInt()
+            val padLR = (4f * density).toInt()
+            safeLeft = maxOf(safeLeft, padLR)
+            safeTop = maxOf(safeTop, padTB)
+            safeRight = maxOf(safeRight, padLR)
+            safeBottom = maxOf(safeBottom, padTB)
+        }
+
+        return intArrayOf(safeLeft, safeTop, safeRight, safeBottom)
+    }
+
+    private fun applySystemBarsForCurrentTab() {
+        val controller = WindowInsetsControllerCompat(window, rootContainer)
+        if (currentTab == Tab.DESKTOP) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            rootContainer.setPadding(0, 0, 0, 0)
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun initSubsystems() {
         desktopController = DesktopSurfaceController(
@@ -302,7 +375,19 @@ class MainActivity : AppCompatActivity() {
             onGpuError = { gpuInfo ->
                 runOnUiThread { onDesktopGpuError(gpuInfo) }
             }
-        )
+        ).apply {
+            onLogicalResolutionChanged = { displayId, logicalW, logicalH ->
+                runOnUiThread {
+                    if (displayId == inputBridge.getDisplayId()) {
+                        trackpadOverlay.setSurfaceSize(logicalW, logicalH)
+                        inputBridge.setLogicalSize(logicalW, logicalH)
+                        if (displayId == DesktopSurfaceController.PRIMARY_DISPLAY_ID) {
+                            trackpadOverlay.resetZoom()
+                        }
+                    }
+                }
+            }
+        }
 
         inputBridge = InputBridge(desktopController).apply {
             isComposingProvider = { lxImeView.isComposing() }
@@ -315,7 +400,14 @@ class MainActivity : AppCompatActivity() {
             val w = right - left
             val h = bottom - top
             if (w > 0 && h > 0) {
-                trackpadOverlay.setSurfaceSize(w, h)
+                val activeDisplayId = inputBridge.getDisplayId()
+                val logical = desktopController.getLogicalSize(activeDisplayId)
+                if (logical != null) {
+                    trackpadOverlay.setSurfaceSize(logical.first, logical.second)
+                    inputBridge.setLogicalSize(logical.first, logical.second)
+                } else if (activeDisplayId == DesktopSurfaceController.PRIMARY_DISPLAY_ID) {
+                    trackpadOverlay.setSurfaceSize(w, h)
+                }
             }
         }
 
@@ -326,6 +418,36 @@ class MainActivity : AppCompatActivity() {
         }
         trackpadOverlay.onImeToggleRequested = {
             openDesktopIme()
+        }
+        trackpadOverlay.onKeyModeToggleRequested = {
+            inputBridge.keyRoutingMode = if (inputBridge.keyRoutingMode == KeyRoutingMode.IME_MODE) {
+                KeyRoutingMode.RAW_DIRECT_MODE
+            } else {
+                KeyRoutingMode.IME_MODE
+            }
+            updateKeyModeButton()
+        }
+        trackpadOverlay.onResetZoomRequested = {
+            trackpadOverlay.resetZoom()
+        }
+        trackpadOverlay.onExternalDisplayClickRequested = {
+            if (externalDisplayManager.hasExternalDisplay()) {
+                externalDisplayManager.toggleExternalDisplayMode()
+            } else {
+                Toast.makeText(this, "连接 USB-C / DP 外接显示器后可自动扩展桌面", Toast.LENGTH_SHORT).show()
+            }
+        }
+        trackpadOverlay.onSwitchToTerminalRequested = {
+            selectTab(Tab.TERMINAL)
+            if (rootfsManager.isInstalled() && !alpineSession.isRunning()) {
+                startInteractiveShell(debugLoader = false)
+            }
+        }
+        trackpadOverlay.onOpenSetupRequested = {
+            launchOnboarding()
+        }
+        trackpadOverlay.onExportDiagnosticsRequested = {
+            exportAndShowDiagnostics()
         }
 
         clipboardSyncManager = ClipboardSyncManager(this, desktopController)
@@ -340,6 +462,10 @@ class MainActivity : AppCompatActivity() {
                         val extId = display.displayId
                         inputBridge.setDisplayId(extId)
                         trackpadOverlay.bind(desktopController, inputBridge, extId)
+                        desktopController.getLogicalSize(extId)?.let { (lw, lh) ->
+                            trackpadOverlay.setSurfaceSize(lw, lh)
+                            inputBridge.setLogicalSize(lw, lh)
+                        }
                         updateExternalDisplayPill(connected = true, displayName = display.name)
                         updateDesktopBanner()
                     }
@@ -347,12 +473,13 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onExternalDisplayDisconnected(displayId: Int) {
                     runOnUiThread {
-                        inputBridge.setDisplayId(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
-                        trackpadOverlay.bind(
-                            desktopController,
-                            inputBridge,
-                            DesktopSurfaceController.PRIMARY_DISPLAY_ID
-                        )
+                        val primaryId = DesktopSurfaceController.PRIMARY_DISPLAY_ID
+                        inputBridge.setDisplayId(primaryId)
+                        trackpadOverlay.bind(desktopController, inputBridge, primaryId)
+                        desktopController.getLogicalSize(primaryId)?.let { (lw, lh) ->
+                            trackpadOverlay.setSurfaceSize(lw, lh)
+                            inputBridge.setLogicalSize(lw, lh)
+                        }
                         externalTouchpadControllerActive = false
                         updateExternalDisplayPill(connected = false)
                         updateDesktopBanner()
@@ -491,12 +618,23 @@ class MainActivity : AppCompatActivity() {
     private fun selectTab(tab: Tab) {
         currentTab = tab
         val isDesktop = (tab == Tab.DESKTOP)
+        toolbarHeader.visibility = if (isDesktop) View.GONE else View.VISIBLE
+        toolbarDivider.visibility = if (isDesktop) View.GONE else View.VISIBLE
         panelDesktop.visibility = if (isDesktop) View.VISIBLE else View.GONE
         panelTerminal.visibility = if (isDesktop) View.GONE else View.VISIBLE
         scrollDesktopControls.visibility = if (isDesktop) View.VISIBLE else View.GONE
 
+        if (isDesktop) {
+            rootContainer.setBackgroundColor(Color.BLACK)
+            panelDesktop.setBackgroundColor(Color.BLACK)
+        } else {
+            rootContainer.setBackgroundColor(ContextCompat.getColor(this, R.color.bg_root))
+            panelDesktop.setPadding(0, 0, 0, 0)
+        }
+
         styleTabButton(btnTabDesktop, active = isDesktop)
         styleTabButton(btnTabTerminal, active = !isDesktop)
+        applySystemBarsForCurrentTab()
 
         if (!isDesktop) {
             inputBridge.releaseAllPressedKeys()
@@ -664,7 +802,12 @@ class MainActivity : AppCompatActivity() {
             bgColorRes = R.color.badge_ok_bg
         )
 
-        if (surfaceDesktop.width > 0 && surfaceDesktop.height > 0) {
+        val activeDisplayId = inputBridge.getDisplayId()
+        val logical = desktopController.getLogicalSize(activeDisplayId)
+        if (logical != null) {
+            trackpadOverlay.setSurfaceSize(logical.first, logical.second)
+            inputBridge.setLogicalSize(logical.first, logical.second)
+        } else if (surfaceDesktop.width > 0 && surfaceDesktop.height > 0) {
             trackpadOverlay.setSurfaceSize(surfaceDesktop.width, surfaceDesktop.height)
         }
 
@@ -708,18 +851,51 @@ class MainActivity : AppCompatActivity() {
         val selectedAptId = OnboardingPrefs.getSelectedAptMirrorId(this)
         val aptMirror = MirrorConfig.DEFAULT_APT_MIRRORS.firstOrNull { it.id == selectedAptId }
             ?: MirrorConfig.DEFAULT_APT_MIRROR
+        val scaled = desktopController.getScaledResolution(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+            ?: DesktopResolutionScaler.compute(
+                physicalWidth = surfaceDesktop.width.coerceAtLeast(1080),
+                physicalHeight = surfaceDesktop.height.coerceAtLeast(1920),
+                dpi = resources.displayMetrics.densityDpi
+            )
 
         executor.execute {
             try {
-                rootfsManager.ensureUbuntuConfig(aptMirror)
+                rootfsManager.ensureUbuntuConfig(
+                    aptMirror = aptMirror,
+                    uiScale = scaled.uiScale,
+                    xftDpi = scaled.xftDpi
+                )
             } catch (t: Throwable) {
                 Log.w(TAG, "ensureUbuntuConfig warning: ${t.message}")
             }
 
+            if (!svgLoaderRepairAttempted && !rootfsManager.hasSvgPixbufLoader()) {
+                svgLoaderRepairAttempted = true
+                Log.i(TAG, "SVG pixbuf loader missing in Ubuntu rootfs; installing librsvg2-common...")
+                try {
+                    val repairCmd =
+                        "DEBIAN_FRONTEND=noninteractive apt-get update -qq -o APT::Sandbox::User=root -o Acquire::http::Timeout=8 -o Acquire::Retries=1 && " +
+                            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o APT::Sandbox::User=root -o Acquire::http::Timeout=10 -o Acquire::Retries=1 librsvg2-common && " +
+                            "(for ql in /usr/lib/*/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders; do [ -x \"\$ql\" ] && \"\$ql\" --update-cache; done)"
+                    val (rc, out) = ubuntuSession.runCommandBlocking(repairCmd, timeoutMs = 35_000L)
+                    Log.i(
+                        TAG,
+                        "librsvg2-common repair finished rc=$rc hasSvgLoader=${rootfsManager.hasSvgPixbufLoader()} out=${out.takeLast(240)}"
+                    )
+                } catch (t: Throwable) {
+                    Log.w(TAG, "librsvg2-common repair failed: ${t.message}")
+                }
+            }
+
             runOnUiThread {
                 if (sessionGen != ubuntuSessionGeneration) return@runOnUiThread
+                val installedDesktop = rootfsManager.getInstalledUbuntuDesktop()
                 val ok = ubuntuSession.startUbuntuDesktopSession(
                     ubuntuRootfsPath = rootfsManager.ubuntuRootfsDir.absolutePath,
+                    config = DesktopLaunchConfig(
+                        uiScale = scaled.uiScale,
+                        desktop = installedDesktop
+                    ),
                     onOutput = { chunk ->
                         val trimmed = chunk.trim()
                         if (trimmed.isNotEmpty()) {
@@ -815,23 +991,25 @@ class MainActivity : AppCompatActivity() {
         val gpu = lastGpuInfo
 
         if (currentTab == Tab.DESKTOP) {
+            val desktopName = rootfsManager.getInstalledUbuntuDesktop().shortName
             tvStatus.text = when {
-                lastGpuError != null -> "GPU init error · export diagnostics"
+                lastGpuError != null -> "GPU 初始化失败 · 请导出诊断"
                 ubuntuOk && ubuntuSession.isRunning() && gpu != null ->
-                    "Ubuntu 24.04 XFCE4 · ${gpu.backend.uppercase()} (${gpu.vendor.ifBlank { gpu.device }})"
+                    "Ubuntu 24.04 $desktopName · ${gpu.backend.uppercase()} (${gpu.vendor.ifBlank { gpu.device }})"
                 ubuntuOk && gpu != null ->
-                    "Ubuntu 24.04 ready · ${gpu.backend.uppercase()}"
+                    "Ubuntu 24.04 $desktopName 就绪 · ${gpu.backend.uppercase()}"
                 ubuntuOk ->
-                    "Ubuntu 24.04 installed · attaching surface"
+                    "Ubuntu 24.04 $desktopName 已安装 · 正在连接桌面"
                 else ->
-                    "Ubuntu Desktop not provisioned · tap Setup"
+                    "尚未安装 Ubuntu 桌面 · 点击设置开始安装"
             }
         } else {
+            val desktopName = rootfsManager.getInstalledUbuntuDesktop().shortName
             tvStatus.text = when {
-                alpineOk && ubuntuOk -> "Alpine ${RootfsManager.ALPINE_VERSION} + Ubuntu 24.04 ready"
-                alpineOk -> "Alpine ${RootfsManager.ALPINE_VERSION} ready · seccomp-bpf + SIGSYS"
-                ubuntuOk -> "Ubuntu 24.04 ready · tap Self-Test for Alpine CLI"
-                else -> "Rootfs not installed · tap Setup"
+                alpineOk && ubuntuOk -> "Alpine ${RootfsManager.ALPINE_VERSION} · Ubuntu 24.04 $desktopName 已就绪"
+                alpineOk -> "Alpine ${RootfsManager.ALPINE_VERSION} 已就绪"
+                ubuntuOk -> "Ubuntu 24.04 $desktopName 已就绪 · 点击自检安装 Alpine"
+                else -> "尚未安装系统 · 点击设置开始"
             }
         }
 
@@ -864,6 +1042,7 @@ class MainActivity : AppCompatActivity() {
         btnToggleKeyMode.setTextColor(
             ContextCompat.getColor(this, if (isIme) R.color.text_primary else R.color.accent_amber)
         )
+        trackpadOverlay.updateHudKeyMode(raw = !isIme)
     }
 
     private fun updateExternalDisplayPill(
@@ -872,21 +1051,24 @@ class MainActivity : AppCompatActivity() {
         mode: ExternalDisplayMode = externalDisplayManager.externalDisplayMode
     ) {
         if (!connected) {
+            val label = getString(R.string.ws_ext_display_off)
             applyBadgeStyle(
                 tvExtDisplayPill,
-                text = getString(R.string.ws_ext_display_off),
+                text = label,
                 textColorRes = R.color.text_secondary,
                 bgColorRes = R.color.badge_neutral_bg
             )
+            trackpadOverlay.updateHudExternalDisplay(label, connected = false)
         } else {
-            val shortMode = if (mode == ExternalDisplayMode.TOUCHPAD_CONTROLLER) "Touchpad" else "Mirror"
-            val label = if (!displayName.isNullOrBlank()) "DP: $shortMode" else "DP: $shortMode"
+            val shortMode = if (mode == ExternalDisplayMode.TOUCHPAD_CONTROLLER) "触控板" else "镜像"
+            val label = "外接:$shortMode"
             applyBadgeStyle(
                 tvExtDisplayPill,
                 text = label,
                 textColorRes = R.color.accent_green,
                 bgColorRes = R.color.badge_ok_bg
             )
+            trackpadOverlay.updateHudExternalDisplay(label, connected = true)
         }
     }
 
@@ -1146,10 +1328,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) {
             inputBridge.releaseAllPressedKeys()
+        } else {
+            applySystemBarsForCurrentTab()
         }
         clipboardSyncManager.onHostWindowFocusChanged(hasFocus)
     }

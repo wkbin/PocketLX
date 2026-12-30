@@ -20,6 +20,24 @@
           </property>
         </property>
       </property>
+      <property name="monitorXWAYLAND0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="1"/>
+          <property name="image-style" type="int" value="0"/>
+          <property name="rgba1" type="array">
+            <value type="double" value="0.066667"/>
+            <value type="double" value="0.094118"/>
+            <value type="double" value="0.152941"/>
+            <value type="double" value="1.000000"/>
+          </property>
+          <property name="rgba2" type="array">
+            <value type="double" value="0.117647"/>
+            <value type="double" value="0.160784"/>
+            <value type="double" value="0.231373"/>
+            <value type="double" value="1.000000"/>
+          </property>
+        </property>
+      </property>
     </property>
   </property>
   <property name="desktop-icons" type="empty">
