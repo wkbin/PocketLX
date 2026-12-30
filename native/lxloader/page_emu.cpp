@@ -254,11 +254,12 @@ static long pread_into_guest(int fd, void* dst, size_t count, long off) {
 }
 
 static long apply_host_prot(uint64_t h_start, uint64_t h_len, int prot) {
-    if (prot & LX_PROT_EXEC) {
+    long mr = lx_raw_syscall6(NR_mprotect, static_cast<long>(h_start), static_cast<long>(h_len), prot);
+    if (mr == 0 && (prot & LX_PROT_EXEC)) {
         lx_clear_icache(reinterpret_cast<void*>(h_start),
                         reinterpret_cast<void*>(h_start + h_len));
     }
-    return lx_raw_syscall6(NR_mprotect, static_cast<long>(h_start), static_cast<long>(h_len), prot);
+    return mr;
 }
 
 } // namespace
@@ -341,6 +342,10 @@ long page_emu_mmap(uint64_t addr, size_t len, int prot, int flags, int fd, long 
         // General 4KB-on-16KB MAP_FIXED / MAP_FIXED_NOREPLACE path.
         uint64_t host_start = align_down_u64(req_start, H);
         uint64_t host_end = align_up_u64(req_end, H);
+        if (host_end < req_end) {
+            lx_spin_unlock(&g_page_lock);
+            return -LX_ENOMEM;
+        }
 
         for (uint64_t h = host_start; h < host_end; h += H) {
             bool any_mapped = false;
@@ -525,6 +530,10 @@ long page_emu_mprotect(uint64_t addr, size_t len, int prot) {
     lx_spin_lock(&g_page_lock);
     uint64_t host_start = align_down_u64(req_start, H);
     uint64_t host_end = align_up_u64(req_end, H);
+    if (host_end < req_end) {
+        lx_spin_unlock(&g_page_lock);
+        return -LX_ENOMEM;
+    }
 
     // If completely outside tracked VMAs (e.g., kernel brk() heap), delegate to host kernel.
     if (!vma_overlaps(host_start, host_end)) {
@@ -567,6 +576,10 @@ long page_emu_munmap(uint64_t addr, size_t len) {
     lx_spin_lock(&g_page_lock);
     uint64_t host_start = align_down_u64(req_start, H);
     uint64_t host_end = align_up_u64(req_end, H);
+    if (host_end < req_end) {
+        lx_spin_unlock(&g_page_lock);
+        return -LX_EINVAL;
+    }
 
     if (!vma_overlaps(host_start, host_end)) {
         lx_spin_unlock(&g_page_lock);
