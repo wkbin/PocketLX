@@ -83,6 +83,8 @@ constexpr long NR_connect       = 203;
 constexpr long NR_getsockname   = 204;
 constexpr long NR_getpeername   = 205;
 constexpr long NR_getsockopt    = 209;
+constexpr long NR_sendmsg       = 211;
+constexpr long NR_recvmsg       = 212;
 constexpr long NR_munmap        = 215;
 constexpr long NR_execve        = 221;
 constexpr long NR_mmap          = 222;
@@ -168,6 +170,7 @@ constexpr uint32_t LX_SECCOMP_RET_ALLOW  = 0x7FFF0000U;
 // socket & inotify & statx & SysV IPC constants
 constexpr uint16_t LX_AF_UNIX     = 1;
 constexpr int      LX_SOL_SOCKET  = 1;
+constexpr int      LX_SCM_CREDENTIALS = 2;
 constexpr int      LX_SO_PEERCRED = 17;
 constexpr uint32_t LX_IN_DONT_FOLLOW = 0x02000000U;
 constexpr int      LX_F_OK        = 0;
@@ -191,6 +194,27 @@ struct lx_ucred {
     uint32_t uid;
     uint32_t gid;
 };
+
+struct lx_msghdr {
+    void*    msg_name;
+    int32_t  msg_namelen;
+    int32_t  _pad0;
+    void*    msg_iov;
+    size_t   msg_iovlen;
+    void*    msg_control;
+    size_t   msg_controllen;
+    int32_t  msg_flags;
+    int32_t  _pad1;
+};
+
+struct lx_cmsghdr {
+    size_t   cmsg_len;
+    int32_t  cmsg_level;
+    int32_t  cmsg_type;
+};
+
+static_assert(sizeof(lx_msghdr) == 56, "lx_msghdr size mismatch");
+static_assert(sizeof(lx_cmsghdr) == 16, "lx_cmsghdr size mismatch");
 
 struct lx_stat {
     uint64_t st_dev;

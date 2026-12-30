@@ -79,6 +79,8 @@ long install_seccomp_filter() {
         NR_getsockname,
         NR_getpeername,
         NR_getsockopt,
+        NR_sendmsg,
+        NR_recvmsg,
         NR_getuid,
         NR_geteuid,
         NR_getgid,

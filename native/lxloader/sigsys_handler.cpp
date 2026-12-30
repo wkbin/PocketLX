@@ -1040,6 +1040,48 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             return lx_raw_syscall6(NR_accept4, static_cast<long>(a0),
                                    static_cast<long>(a1), static_cast<long>(a2), 0);
 
+        case NR_recvmsg: {
+            auto* msg = reinterpret_cast<lx_msghdr*>(a1);
+            long res = lx_raw_syscall6(NR_recvmsg, static_cast<long>(a0),
+                                       static_cast<long>(a1), static_cast<long>(a2));
+            if (res >= 0 && msg != nullptr && msg->msg_control != nullptr &&
+                msg->msg_controllen >= sizeof(lx_cmsghdr)) {
+                auto* ctrl = reinterpret_cast<uint8_t*>(msg->msg_control);
+                size_t ctrl_len = msg->msg_controllen;
+                size_t off = 0;
+                while (off + sizeof(lx_cmsghdr) <= ctrl_len) {
+                    auto* cmsg = reinterpret_cast<lx_cmsghdr*>(ctrl + off);
+                    if (cmsg->cmsg_len < sizeof(lx_cmsghdr) || cmsg->cmsg_len > ctrl_len - off) {
+                        break;
+                    }
+                    if (cmsg->cmsg_level == LX_SOL_SOCKET &&
+                        cmsg->cmsg_type == LX_SCM_CREDENTIALS &&
+                        cmsg->cmsg_len >= sizeof(lx_cmsghdr) + sizeof(lx_ucred)) {
+                        auto* cred = reinterpret_cast<lx_ucred*>(ctrl + off + sizeof(lx_cmsghdr));
+                        cred->uid = 0;
+                        cred->gid = 0;
+                    }
+                    size_t step = (cmsg->cmsg_len + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1);
+                    if (step < sizeof(lx_cmsghdr) || step > ctrl_len - off) {
+                        break;
+                    }
+                    off += step;
+                }
+            }
+            return res;
+        }
+
+        case NR_sendmsg: {
+            const auto* msg = reinterpret_cast<const lx_msghdr*>(a1);
+            if (!msg || !msg->msg_control ||
+                msg->msg_controllen < sizeof(lx_cmsghdr) ||
+                msg->msg_controllen > kPathMax) {
+                return lx_raw_syscall6(NR_sendmsg, static_cast<long>(a0),
+                                       static_cast<long>(a1), static_cast<long>(a2));
+            }
+            break;
+        }
+
         case NR_rt_sigaction: {
             if (static_cast<int>(a0) == LX_SIGSYS) {
                 return 0; // protect lxkernel SIGSYS handler
@@ -1575,6 +1617,37 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                                  static_cast<int>(a4));
 
         // ---- AF_UNIX sockets ----
+        case NR_sendmsg: {
+            const auto* msg = reinterpret_cast<const lx_msghdr*>(a1);
+            lx_msghdr local_msg{};
+            lx_memcpy(&local_msg, msg, sizeof(local_msg));
+            size_t ctrl_len = local_msg.msg_controllen;
+            lx_memcpy(p1, local_msg.msg_control, ctrl_len);
+            local_msg.msg_control = p1;
+
+            size_t off = 0;
+            while (off + sizeof(lx_cmsghdr) <= ctrl_len) {
+                auto* cmsg = reinterpret_cast<lx_cmsghdr*>(p1 + off);
+                if (cmsg->cmsg_len < sizeof(lx_cmsghdr) || cmsg->cmsg_len > ctrl_len - off) {
+                    break;
+                }
+                if (cmsg->cmsg_level == LX_SOL_SOCKET &&
+                    cmsg->cmsg_type == LX_SCM_CREDENTIALS &&
+                    cmsg->cmsg_len >= sizeof(lx_cmsghdr) + sizeof(lx_ucred)) {
+                    auto* cred = reinterpret_cast<lx_ucred*>(p1 + off + sizeof(lx_cmsghdr));
+                    cred->uid = g_host_uid;
+                    cred->gid = g_host_gid;
+                }
+                size_t step = (cmsg->cmsg_len + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1);
+                if (step < sizeof(lx_cmsghdr) || step > ctrl_len - off) {
+                    break;
+                }
+                off += step;
+            }
+            return lx_raw_syscall6(NR_sendmsg, static_cast<long>(a0),
+                                   reinterpret_cast<long>(&local_msg), static_cast<long>(a2));
+        }
+
         case NR_bind:
         case NR_connect:
             return handle_af_unix(scratch, nr, static_cast<int>(a0),

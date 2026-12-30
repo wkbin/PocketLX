@@ -927,9 +927,7 @@ static void plx_ensure_pd_props(PocketLxPhysicalDevice* pd) {
     uint32_t rb = 0;
     if (plx_gpu_rpc(OP_GET_PHYSDEV_PROPS, NULL, 0, &pd->props, sizeof(pd->props), &rb) == VK_SUCCESS &&
         rb >= sizeof(pd->props)) {
-        if (pd->props.apiVersion < VK_API_VERSION_1_1) {
-            pd->props.apiVersion = VK_API_VERSION_1_1;
-        }
+        pd->props.apiVersion = VK_API_VERSION_1_1;
         pd->cached_props = true;
     } else {
         memset(&pd->props, 0, sizeof(pd->props));
@@ -1384,6 +1382,40 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES: {
                 ((VkPhysicalDeviceShaderDrawParametersFeatures*)cur)->shaderDrawParameters = VK_TRUE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES: {
+                VkPhysicalDevice8BitStorageFeatures* s8 = (VkPhysicalDevice8BitStorageFeatures*)cur;
+                VkBool32 has8 = plx_has_ext(pd, VK_KHR_8BIT_STORAGE_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                s8->storageBuffer8BitAccess = has8;
+                s8->uniformAndStorageBuffer8BitAccess = has8;
+                s8->storagePushConstant8 = has8;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES: {
+                VkPhysicalDevice16BitStorageFeatures* s16 = (VkPhysicalDevice16BitStorageFeatures*)cur;
+                VkBool32 has16 = plx_has_ext(pd, VK_KHR_16BIT_STORAGE_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                s16->storageBuffer16BitAccess = has16;
+                s16->uniformAndStorageBuffer16BitAccess = has16;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES: {
+                ((VkPhysicalDeviceUniformBufferStandardLayoutFeatures*)cur)->uniformBufferStandardLayout =
+                    plx_has_ext(pd, VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES: {
+                ((VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures*)cur)->separateDepthStencilLayouts =
+                    plx_has_ext(pd, VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT: {
+                ((VkPhysicalDeviceIndexTypeUint8FeaturesEXT*)cur)->indexTypeUint8 =
+                    plx_has_ext(pd, VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES: {
+                ((VkPhysicalDeviceSamplerYcbcrConversionFeatures*)cur)->samplerYcbcrConversion = VK_TRUE;
                 break;
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES: {
@@ -4604,8 +4636,8 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL plx_vkGetPhysicalDeviceWaylandPresentation
     uint32_t queueFamilyIndex,
     struct wl_display* display
 ) {
-    (void)physicalDevice; (void)queueFamilyIndex;
-    return (display != NULL) ? VK_TRUE : VK_FALSE;
+    (void)queueFamilyIndex;
+    return (physicalDevice != VK_NULL_HANDLE && display != NULL) ? VK_TRUE : VK_FALSE;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateXcbSurfaceKHR(
@@ -4767,6 +4799,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkGetPhysicalDeviceSurfaceFormatsKHR(
     VkSurfaceFormatKHR* pSurfaceFormats
 ) {
     (void)physicalDevice; (void)surface;
+    if (!pSurfaceFormatCount) return VK_ERROR_OUT_OF_HOST_MEMORY;
     uint32_t total = (uint32_t)(sizeof(g_surface_formats) / sizeof(g_surface_formats[0]));
     if (!pSurfaceFormats) {
         *pSurfaceFormatCount = total;
@@ -4785,6 +4818,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkGetPhysicalDeviceSurfaceFormats2KHR(
     VkSurfaceFormat2KHR* pSurfaceFormats
 ) {
     (void)physicalDevice; (void)pSurfaceInfo;
+    if (!pSurfaceFormatCount) return VK_ERROR_OUT_OF_HOST_MEMORY;
     uint32_t total = (uint32_t)(sizeof(g_surface_formats) / sizeof(g_surface_formats[0]));
     if (!pSurfaceFormats) {
         *pSurfaceFormatCount = total;
@@ -4812,6 +4846,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkGetPhysicalDeviceSurfacePresentModes
     VkPresentModeKHR* pPresentModes
 ) {
     (void)physicalDevice; (void)surface;
+    if (!pPresentModeCount) return VK_ERROR_OUT_OF_HOST_MEMORY;
     uint32_t total = (uint32_t)(sizeof(g_present_modes) / sizeof(g_present_modes[0]));
     if (!pPresentModes) {
         *pPresentModeCount = total;
