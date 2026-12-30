@@ -34,6 +34,10 @@ struct SeatPointerUpdate {
     uint32_t changedButtons = 0;
     int32_t vscrollFixed = 0;
     int32_t hscrollFixed = 0;
+    int32_t vscrollValue120 = 0;
+    int32_t hscrollValue120 = 0;
+    int32_t vscrollDiscrete = 0;
+    int32_t hscrollDiscrete = 0;
     bool hasVscroll = false;
     bool hasHscroll = false;
 };
@@ -73,6 +77,10 @@ private:
 
     double vscrollAccum_ = 0.0;
     double hscrollAccum_ = 0.0;
+    double vscroll120Accum_ = 0.0;
+    double hscroll120Accum_ = 0.0;
+    int32_t vscrollDiscreteAccum_ = 0;
+    int32_t hscrollDiscreteAccum_ = 0;
 
     bool leftShiftDown_ = false;
     bool rightShiftDown_ = false;

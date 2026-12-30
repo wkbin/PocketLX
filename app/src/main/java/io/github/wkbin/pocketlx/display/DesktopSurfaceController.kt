@@ -9,6 +9,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
+import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import java.io.File
 
 class DesktopSurfaceController(
@@ -195,7 +196,12 @@ class DesktopSurfaceController(
             physicalWidth = width,
             physicalHeight = height,
             dpi = dpi,
-            isExternalDisplay = displayId > PRIMARY_DISPLAY_ID
+            isExternalDisplay = displayId > PRIMARY_DISPLAY_ID,
+            uiScaleOverride = if (displayId == PRIMARY_DISPLAY_ID) {
+                PocketLxSettings.getUiScaleMode(context).scaleOverride
+            } else {
+                null
+            }
         )
 
         var readyInfo: GpuInfo? = null
@@ -359,7 +365,12 @@ class DesktopSurfaceController(
             physicalWidth = width,
             physicalHeight = height,
             dpi = dpi,
-            isExternalDisplay = displayId > PRIMARY_DISPLAY_ID
+            isExternalDisplay = displayId > PRIMARY_DISPLAY_ID,
+            uiScaleOverride = if (displayId == PRIMARY_DISPLAY_ID) {
+                PocketLxSettings.getUiScaleMode(context).scaleOverride
+            } else {
+                null
+            }
         )
         var logicalChanged: Pair<Int, Int>? = null
         synchronized(lock) {

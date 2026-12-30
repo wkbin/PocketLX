@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_settings_short">设置</string>
+    <string name="shortcut_settings_long">PocketLX 设置与日志</string>
+
+    <string name="settings_title">PocketLX 设置</string>
+    <string name="settings_subtitle_isolated">独立应急设置 · 闪退时也可打开</string>
+    <string name="settings_subtitle_main">图形模式、显示与日志排查</string>
+
+    <string name="settings_section_gpu">图形与显示</string>
+    <string name="settings_gpu_zink_title">硬件 Vulkan</string>
+    <string name="settings_gpu_zink_desc">原生 Vulkan + Mesa Zink 硬件加速</string>
+    <string name="settings_gpu_zink_badge">推荐</string>
+
+    <string name="settings_gpu_safe_title">Vulkan 同步兼容</string>
+    <string name="settings_gpu_safe_desc">同步提交，禁用着色器缓存以排查花屏</string>
+    <string name="settings_gpu_safe_badge">兼容</string>
+
+    <string name="settings_gpu_sw_title">软件渲染应急（CPU）</string>
+    <string name="settings_gpu_sw_desc">绕过 GPU 驱动使用 LLVMpipe，闪退时保底进入</string>
+    <string name="settings_gpu_sw_badge">应急</string>
+
+    <string name="settings_ui_scale_label">界面缩放</string>
+    <string name="settings_ui_scale_auto">自动适配</string>
+    <string name="settings_ui_scale_1x">1x 紧凑</string>
+    <string name="settings_ui_scale_2x">2x 高清</string>
+
+    <string name="settings_verbose_log_title">详细启动日志</string>
+    <string name="settings_verbose_log_desc">记录更多 lxloader 调试信息</string>
+
+    <string name="settings_restart_notice">配置已保存，重启桌面后生效</string>
+    <string name="settings_btn_restart_now">立即重启桌面</string>
+    <string name="settings_btn_start_now">启动桌面</string>
+
+    <string name="settings_section_logs">日志与崩溃排查</string>
+    <string name="settings_btn_share_logs">分享诊断日志</string>
+    <string name="settings_btn_preview_logs">查看与复制</string>
+    <string name="settings_btn_clear_logs">清理旧日志</string>
+    <string name="settings_btn_report_issue">反馈问题</string>
+
+    <string name="settings_section_env">桌面与环境</string>
+    <string name="settings_btn_switch_desktop">切换桌面 / 重装</string>
+    <string name="settings_btn_repair_config">修复桌面配置</string>
+
+    <string name="settings_btn_enter_desktop">进入桌面</string>
+</resources>

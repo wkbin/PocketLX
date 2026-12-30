@@ -173,4 +173,49 @@ class LxLoaderRuntimeInstrumentedTest {
         assertTrue("Expected FORK_RECLAIM_72_OK in: $out", out.contains("FORK_RECLAIM_72_OK"))
         assertTrue("Expected NESTED_SPAWN_OK in: $out", out.contains("NESTED_SPAWN_OK"))
     }
+
+    @Test
+    fun linkatFollowSymlinkCreatesRegularFileNotDanglingSymlink() {
+        assumeTrue("Ubuntu rootfs with python3 required", rootfsManager.isUbuntuInstalled())
+        val ubuntuSession = PocketLxSession(
+            loaderPath = rootfsManager.loaderFile.absolutePath,
+            rootfsPath = rootfsManager.ubuntuRootfsDir.absolutePath
+        )
+        val script = """
+            import ctypes, os, stat
+            dest = '/tmp/pocketlx_linkat_follow_test'
+            if os.path.lexists(dest):
+                os.unlink(dest)
+            o_tmpfile = getattr(os, 'O_TMPFILE', 0o20200000)
+            try:
+                fd = os.open('/tmp', o_tmpfile | os.O_RDWR, 0o600)
+            except OSError:
+                tmp_path = dest + '.src'
+                fd = os.open(tmp_path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o600)
+                os.unlink(tmp_path)
+            try:
+                payload = b'LINKAT_FOLLOW_OK'
+                os.write(fd, payload)
+                libc = ctypes.CDLL(None, use_errno=True)
+                rc = libc.linkat(-100, f'/proc/self/fd/{fd}'.encode(), -100, dest.encode(), 0x400)
+                if rc != 0:
+                    err = ctypes.get_errno()
+                    raise RuntimeError(f'linkat failed rc={rc} errno={err} ({os.strerror(err)})')
+            finally:
+                os.close(fd)
+            st = os.lstat(dest)
+            assert stat.S_ISREG(st.st_mode), f'expected regular file, mode={oct(st.st_mode)}'
+            assert not stat.S_ISLNK(st.st_mode), 'must not create a symlink'
+            with open(dest, 'rb') as f:
+                data = f.read()
+            os.unlink(dest)
+            assert data == b'LINKAT_FOLLOW_OK', f'unexpected content: {data!r}'
+            print('LINKAT_FOLLOW_REGULAR_OK')
+        """.trimIndent()
+        val (code, out) = ubuntuSession.runCommandBlocking(
+            "python3 -c ${"'" + script.replace("'", "'\"'\"'") + "'"}"
+        )
+        assertEquals("linkat(AT_SYMLINK_FOLLOW) failed (exit=$code): $out", 0, code)
+        assertTrue("Expected LINKAT_FOLLOW_REGULAR_OK in: $out", out.contains("LINKAT_FOLLOW_REGULAR_OK"))
+    }
 }

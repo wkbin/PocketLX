@@ -95,4 +95,61 @@ class DesktopResolutionScalerTest {
         assertEquals(1, res.uiScale)
         assertEquals(96, res.xftDpi)
     }
+
+    @Test
+    fun safeInsets_landscapePhone_fillsShortAxisCompletely() {
+        val safe = DesktopResolutionScaler.computeSafeInsets(
+            isLandscape = true,
+            cutoutLeft = 107,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            cutoutBottom = 0,
+            radiusTopLeft = 115,
+            radiusTopRight = 115,
+            radiusBottomLeft = 115,
+            radiusBottomRight = 115
+        )
+        assertEquals(107, safe.left)
+        assertEquals(82, safe.right)
+        assertEquals(0, safe.top)
+        assertEquals(0, safe.bottom)
+    }
+
+    @Test
+    fun safeInsets_portraitPhone_fillsWidthAxisCompletely() {
+        val safe = DesktopResolutionScaler.computeSafeInsets(
+            isLandscape = false,
+            cutoutLeft = 0,
+            cutoutTop = 107,
+            cutoutRight = 0,
+            cutoutBottom = 0,
+            radiusTopLeft = 115,
+            radiusTopRight = 115,
+            radiusBottomLeft = 115,
+            radiusBottomRight = 115
+        )
+        assertEquals(0, safe.left)
+        assertEquals(0, safe.right)
+        assertEquals(107, safe.top)
+        assertEquals(82, safe.bottom)
+    }
+
+    @Test
+    fun safeInsets_rectangularTablet_hasZeroPadding() {
+        val safe = DesktopResolutionScaler.computeSafeInsets(
+            isLandscape = true,
+            cutoutLeft = 0,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            cutoutBottom = 0,
+            radiusTopLeft = 0,
+            radiusTopRight = 0,
+            radiusBottomLeft = 0,
+            radiusBottomRight = 0
+        )
+        assertEquals(0, safe.left)
+        assertEquals(0, safe.right)
+        assertEquals(0, safe.top)
+        assertEquals(0, safe.bottom)
+    }
 }

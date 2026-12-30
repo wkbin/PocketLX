@@ -300,13 +300,23 @@ typedef struct plx_xcb_api {
     pthread_once_t once;
     bool loaded;
     void* xcb_handle;
+    void* xcb_shm_handle;
     void* x11xcb_handle;
     plx_xcb_void_cookie (*get_geometry)(xcb_connection_t*, uint32_t);
     plx_xcb_get_geometry_reply* (*get_geometry_reply)(xcb_connection_t*, plx_xcb_void_cookie, plx_xcb_generic_error**);
     uint32_t (*generate_id)(xcb_connection_t*);
     plx_xcb_void_cookie (*create_gc)(xcb_connection_t*, uint32_t, uint32_t, uint32_t, const void*);
     plx_xcb_void_cookie (*free_gc)(xcb_connection_t*, uint32_t);
+    plx_xcb_void_cookie (*create_pixmap)(xcb_connection_t*, uint8_t, uint32_t, uint32_t, uint16_t, uint16_t);
+    plx_xcb_void_cookie (*free_pixmap)(xcb_connection_t*, uint32_t);
+    plx_xcb_void_cookie (*copy_area)(xcb_connection_t*, uint32_t, uint32_t, uint32_t, int16_t, int16_t, int16_t, int16_t, uint16_t, uint16_t);
+    plx_xcb_void_cookie (*get_input_focus)(xcb_connection_t*);
+    void* (*get_input_focus_reply)(xcb_connection_t*, plx_xcb_void_cookie, plx_xcb_generic_error**);
+    plx_xcb_generic_error* (*request_check)(xcb_connection_t*, plx_xcb_void_cookie);
     plx_xcb_void_cookie (*put_image)(xcb_connection_t*, uint8_t, uint32_t, uint32_t, uint16_t, uint16_t, int16_t, int16_t, uint8_t, uint8_t, uint32_t, const uint8_t*);
+    plx_xcb_void_cookie (*shm_attach_fd_checked)(xcb_connection_t*, uint32_t, int32_t, uint8_t);
+    plx_xcb_void_cookie (*shm_detach)(xcb_connection_t*, uint32_t);
+    plx_xcb_void_cookie (*shm_put_image)(xcb_connection_t*, uint32_t, uint32_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, int16_t, int16_t, uint8_t, uint8_t, uint8_t, uint32_t, uint32_t);
     int (*flush)(xcb_connection_t*);
     uint32_t (*get_max_request_length)(xcb_connection_t*);
     xcb_connection_t* (*xget_xcb_connection)(Display*);
@@ -327,12 +337,34 @@ static void plx_load_xcb_once(void) {
         dlsym(g_xcb.xcb_handle, "xcb_create_gc");
     g_xcb.free_gc = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint32_t))
         dlsym(g_xcb.xcb_handle, "xcb_free_gc");
+    g_xcb.create_pixmap = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint8_t, uint32_t, uint32_t, uint16_t, uint16_t))
+        dlsym(g_xcb.xcb_handle, "xcb_create_pixmap");
+    g_xcb.free_pixmap = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint32_t))
+        dlsym(g_xcb.xcb_handle, "xcb_free_pixmap");
+    g_xcb.copy_area = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint32_t, uint32_t, uint32_t, int16_t, int16_t, int16_t, int16_t, uint16_t, uint16_t))
+        dlsym(g_xcb.xcb_handle, "xcb_copy_area");
+    g_xcb.get_input_focus = (plx_xcb_void_cookie (*)(xcb_connection_t*))
+        dlsym(g_xcb.xcb_handle, "xcb_get_input_focus");
+    g_xcb.get_input_focus_reply = (void* (*)(xcb_connection_t*, plx_xcb_void_cookie, plx_xcb_generic_error**))
+        dlsym(g_xcb.xcb_handle, "xcb_get_input_focus_reply");
+    g_xcb.request_check = (plx_xcb_generic_error* (*)(xcb_connection_t*, plx_xcb_void_cookie))
+        dlsym(g_xcb.xcb_handle, "xcb_request_check");
     g_xcb.put_image = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint8_t, uint32_t, uint32_t, uint16_t, uint16_t, int16_t, int16_t, uint8_t, uint8_t, uint32_t, const uint8_t*))
         dlsym(g_xcb.xcb_handle, "xcb_put_image");
     g_xcb.flush = (int (*)(xcb_connection_t*))
         dlsym(g_xcb.xcb_handle, "xcb_flush");
     g_xcb.get_max_request_length = (uint32_t (*)(xcb_connection_t*))
         dlsym(g_xcb.xcb_handle, "xcb_get_maximum_request_length");
+
+    g_xcb.xcb_shm_handle = dlopen("libxcb-shm.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (g_xcb.xcb_shm_handle) {
+        g_xcb.shm_attach_fd_checked = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint32_t, int32_t, uint8_t))
+            dlsym(g_xcb.xcb_shm_handle, "xcb_shm_attach_fd_checked");
+        g_xcb.shm_detach = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint32_t))
+            dlsym(g_xcb.xcb_shm_handle, "xcb_shm_detach");
+        g_xcb.shm_put_image = (plx_xcb_void_cookie (*)(xcb_connection_t*, uint32_t, uint32_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, int16_t, int16_t, uint8_t, uint8_t, uint8_t, uint32_t, uint32_t))
+            dlsym(g_xcb.xcb_shm_handle, "xcb_shm_put_image");
+    }
 
     g_xcb.x11xcb_handle = dlopen("libX11-xcb.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (g_xcb.x11xcb_handle) {
@@ -705,6 +737,7 @@ typedef struct PocketLxMemory {
     uint64_t mapped_offset;
     uint64_t mapped_size;
     bool     is_mapped;
+    bool     is_internal_readback;
     struct PocketLxMemory* prev;
     struct PocketLxMemory* next;
 } PocketLxMemory;
@@ -756,6 +789,7 @@ typedef struct PocketLxSurface {
     bool                registered;
     xcb_connection_t*   xcb_conn;
     xcb_window_t        xcb_window;
+    uint8_t             xcb_depth;
     Display*            xlib_dpy;
     Window              xlib_window;
 } PocketLxSurface;
@@ -772,6 +806,12 @@ typedef struct PocketLxSwapchain {
     struct wl_proxy* wl_buffers[PLX_MAX_SWAPCHAIN_IMAGES];
     /* X11 staging readback resources (when surface is XCB/Xlib) */
     uint32_t         xcb_gc;
+    uint32_t         xcb_pixmap;
+    uint32_t         xcb_shm_seg;
+    int              xcb_shm_fd;
+    uint8_t*         xcb_shm_ptr;
+    size_t           xcb_shm_size;
+    bool             xcb_shm_ok;
     uint64_t         x11_stage_buf;
     PocketLxMemory*  x11_stage_mem;
     void*            x11_stage_ptr;
@@ -799,12 +839,12 @@ static void plx_flush_mapped_memories(PocketLxDevice* dev) {
 
     pthread_mutex_lock(&dev->mem_mutex);
     for (PocketLxMemory* m = dev->mem_head; m != NULL; m = m->next) {
-        if (m->is_host_visible && m->is_mapped && m->mapped_size > 0) count++;
+        if (m->is_host_visible && m->is_mapped && !m->is_internal_readback && m->mapped_size > 0) count++;
     }
     if (count > 0) {
         plx_bb_append(&bb, &count, sizeof(uint32_t));
         for (PocketLxMemory* m = dev->mem_head; m != NULL; m = m->next) {
-            if (m->is_host_visible && m->is_mapped && m->mapped_size > 0) {
+            if (m->is_host_visible && m->is_mapped && !m->is_internal_readback && m->mapped_size > 0) {
                 GpuMemRange rng = {
                     .memory_handle = m->handle_id,
                     .offset = m->mapped_offset,
@@ -2960,15 +3000,34 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkUpdateDescriptorSets(
     free(bb.data);
 }
 
+typedef struct PocketLxDescriptorUpdateTemplate {
+    uint32_t entry_count;
+    VkDescriptorUpdateTemplateEntry* entries;
+} PocketLxDescriptorUpdateTemplate;
+
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateDescriptorUpdateTemplate(
     VkDevice device,
     const VkDescriptorUpdateTemplateCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkDescriptorUpdateTemplate* pDescriptorUpdateTemplate
 ) {
-    (void)device; (void)pCreateInfo; (void)pAllocator;
-    if (!pDescriptorUpdateTemplate) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    *pDescriptorUpdateTemplate = (VkDescriptorUpdateTemplate)(uintptr_t)plx_next_nonce();
+    (void)device; (void)pAllocator;
+    if (!pCreateInfo || !pDescriptorUpdateTemplate) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    PocketLxDescriptorUpdateTemplate* tpl =
+        (PocketLxDescriptorUpdateTemplate*)calloc(1, sizeof(PocketLxDescriptorUpdateTemplate));
+    if (!tpl) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    uint32_t cnt = pCreateInfo->pDescriptorUpdateEntries ? pCreateInfo->descriptorUpdateEntryCount : 0u;
+    if (cnt > 0) {
+        tpl->entries = (VkDescriptorUpdateTemplateEntry*)malloc(cnt * sizeof(VkDescriptorUpdateTemplateEntry));
+        if (!tpl->entries) {
+            free(tpl);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        memcpy(tpl->entries, pCreateInfo->pDescriptorUpdateEntries,
+               cnt * sizeof(VkDescriptorUpdateTemplateEntry));
+        tpl->entry_count = cnt;
+    }
+    *pDescriptorUpdateTemplate = (VkDescriptorUpdateTemplate)(uintptr_t)tpl;
     return VK_SUCCESS;
 }
 
@@ -2977,7 +3036,12 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkDestroyDescriptorUpdateTemplate(
     VkDescriptorUpdateTemplate descriptorUpdateTemplate,
     const VkAllocationCallbacks* pAllocator
 ) {
-    (void)device; (void)descriptorUpdateTemplate; (void)pAllocator;
+    (void)device; (void)pAllocator;
+    PocketLxDescriptorUpdateTemplate* tpl =
+        (PocketLxDescriptorUpdateTemplate*)(uintptr_t)descriptorUpdateTemplate;
+    if (!tpl) return;
+    free(tpl->entries);
+    free(tpl);
 }
 
 static VKAPI_ATTR void VKAPI_CALL plx_vkUpdateDescriptorSetWithTemplate(
@@ -2986,7 +3050,95 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkUpdateDescriptorSetWithTemplate(
     VkDescriptorUpdateTemplate descriptorUpdateTemplate,
     const void* pData
 ) {
-    (void)device; (void)descriptorSet; (void)descriptorUpdateTemplate; (void)pData;
+    PocketLxDescriptorUpdateTemplate* tpl =
+        (PocketLxDescriptorUpdateTemplate*)(uintptr_t)descriptorUpdateTemplate;
+    if (!tpl || tpl->entry_count == 0 || !tpl->entries || !pData) return;
+
+    const uint8_t* base = (const uint8_t*)pData;
+    VkWriteDescriptorSet* writes =
+        (VkWriteDescriptorSet*)calloc(tpl->entry_count, sizeof(VkWriteDescriptorSet));
+    void** temp_arrays = (void**)calloc(tpl->entry_count, sizeof(void*));
+    if (!writes || !temp_arrays) {
+        free(writes);
+        free(temp_arrays);
+        return;
+    }
+
+    uint32_t write_count = 0;
+    for (uint32_t i = 0; i < tpl->entry_count; ++i) {
+        const VkDescriptorUpdateTemplateEntry* e = &tpl->entries[i];
+        if (e->descriptorCount == 0) continue;
+
+        VkWriteDescriptorSet* wr = &writes[write_count];
+        wr->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr->dstSet = descriptorSet;
+        wr->dstBinding = e->dstBinding;
+        wr->dstArrayElement = e->dstArrayElement;
+        wr->descriptorCount = e->descriptorCount;
+        wr->descriptorType = e->descriptorType;
+
+        switch (e->descriptorType) {
+            case VK_DESCRIPTOR_TYPE_SAMPLER:
+            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+            case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+            case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+            case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
+                VkDescriptorImageInfo* imgs = (VkDescriptorImageInfo*)calloc(
+                    e->descriptorCount, sizeof(VkDescriptorImageInfo));
+                if (!imgs) continue;
+                size_t stride = e->stride ? e->stride : sizeof(VkDescriptorImageInfo);
+                for (uint32_t j = 0; j < e->descriptorCount; ++j) {
+                    memcpy(&imgs[j], base + e->offset + (size_t)j * stride,
+                           sizeof(VkDescriptorImageInfo));
+                }
+                wr->pImageInfo = imgs;
+                temp_arrays[write_count] = imgs;
+                write_count++;
+                break;
+            }
+            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: {
+                VkDescriptorBufferInfo* bufs = (VkDescriptorBufferInfo*)calloc(
+                    e->descriptorCount, sizeof(VkDescriptorBufferInfo));
+                if (!bufs) continue;
+                size_t stride = e->stride ? e->stride : sizeof(VkDescriptorBufferInfo);
+                for (uint32_t j = 0; j < e->descriptorCount; ++j) {
+                    memcpy(&bufs[j], base + e->offset + (size_t)j * stride,
+                           sizeof(VkDescriptorBufferInfo));
+                }
+                wr->pBufferInfo = bufs;
+                temp_arrays[write_count] = bufs;
+                write_count++;
+                break;
+            }
+            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {
+                VkBufferView* bvs = (VkBufferView*)calloc(e->descriptorCount, sizeof(VkBufferView));
+                if (!bvs) continue;
+                size_t stride = e->stride ? e->stride : sizeof(VkBufferView);
+                for (uint32_t j = 0; j < e->descriptorCount; ++j) {
+                    memcpy(&bvs[j], base + e->offset + (size_t)j * stride, sizeof(VkBufferView));
+                }
+                wr->pTexelBufferView = bvs;
+                temp_arrays[write_count] = bvs;
+                write_count++;
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    if (write_count > 0) {
+        plx_vkUpdateDescriptorSets(device, write_count, writes, 0, NULL);
+    }
+    for (uint32_t i = 0; i < write_count; ++i) {
+        free(temp_arrays[i]);
+    }
+    free(temp_arrays);
+    free(writes);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreatePipelineCache(
@@ -3711,17 +3863,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkResetCommandBuffer(
     return VK_SUCCESS;
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL plx_vkQueueSubmit(
+static VkResult plx_queue_submit_internal(
     VkQueue queue,
     uint32_t submitCount,
     const VkSubmitInfo* pSubmits,
-    VkFence fence
+    VkFence fence,
+    bool flush_mapped
 ) {
     PocketLxQueue* q = (PocketLxQueue*)queue;
     if (!q || !q->device) return VK_ERROR_DEVICE_LOST;
 
     /* Flush guest mapped HOST_VISIBLE memfd ranges before submitting */
-    plx_flush_mapped_memories(q->device);
+    if (flush_mapped) {
+        plx_flush_mapped_memories(q->device);
+    }
 
     PlxByteBuf bb = { 0 };
     uint64_t qh = q->handle_id;
@@ -3778,6 +3933,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkQueueSubmit(
     VkResult res = plx_gpu_rpc(OP_SUBMIT_CMD_BUFS, bb.data, (uint32_t)bb.size, NULL, 0, NULL);
     free(bb.data);
     return res;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL plx_vkQueueSubmit(
+    VkQueue queue,
+    uint32_t submitCount,
+    const VkSubmitInfo* pSubmits,
+    VkFence fence
+) {
+    return plx_queue_submit_internal(queue, submitCount, pSubmits, fence, true);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL plx_vkQueueBindSparse(
@@ -4901,6 +5065,7 @@ static void plx_query_surface_extent(PocketLxSurface* surf, uint32_t* w, uint32_
         if (rep) {
             if (rep->width > 0) *w = rep->width;
             if (rep->height > 0) *h = rep->height;
+            if (rep->depth > 0) surf->xcb_depth = rep->depth;
             free(rep);
         }
     }
@@ -5052,6 +5217,9 @@ static void plx_init_x11_staging(PocketLxDevice* dev, PocketLxSwapchain* sc) {
     plx_vkBindBufferMemory((VkDevice)dev, stage_buf, dmem, 0);
     void* mapped = NULL;
     plx_vkMapMemory((VkDevice)dev, dmem, 0, sz, 0, &mapped);
+    if (dmem != VK_NULL_HANDLE) {
+        ((PocketLxMemory*)(uintptr_t)dmem)->is_internal_readback = true;
+    }
 
     VkCommandPool cp = VK_NULL_HANDLE;
     VkCommandPoolCreateInfo cpci = {
@@ -5150,9 +5318,53 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkCreateSwapchainKHR(
         sc->buffer_tokens[i] = infos[i].buffer_token;
     }
 
+    sc->xcb_shm_fd = -1;
     if (is_x11 && surf->xcb_conn && surf->xcb_window && plx_ensure_xcb_api()) {
+        if (surf->xcb_depth == 0) {
+            uint32_t qw = sc->width, qh = sc->height;
+            plx_query_surface_extent(surf, &qw, &qh);
+        }
+        uint8_t depth = surf->xcb_depth ? surf->xcb_depth : 24u;
         sc->xcb_gc = g_xcb.generate_id(surf->xcb_conn);
         g_xcb.create_gc(surf->xcb_conn, sc->xcb_gc, surf->xcb_window, 0, NULL);
+
+        size_t shm_sz = (size_t)sc->width * (size_t)sc->height * 4u;
+        if (shm_sz > 0 && g_xcb.shm_attach_fd_checked && g_xcb.shm_detach &&
+            g_xcb.shm_put_image && g_xcb.request_check) {
+            int sfd = plx_memfd_create("plx-x11-shm", MFD_CLOEXEC);
+            if (sfd >= 0) {
+                if (ftruncate(sfd, (off_t)shm_sz) == 0) {
+                    uint8_t* sptr = (uint8_t*)mmap(NULL, shm_sz, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+                    if (sptr != MAP_FAILED) {
+                        int dup_fd = fcntl(sfd, F_DUPFD_CLOEXEC, 0);
+                        if (dup_fd >= 0) {
+                            uint32_t seg = g_xcb.generate_id(surf->xcb_conn);
+                            plx_xcb_void_cookie ck = g_xcb.shm_attach_fd_checked(surf->xcb_conn, seg, dup_fd, 1);
+                            plx_xcb_generic_error* err = g_xcb.request_check(surf->xcb_conn, ck);
+                            if (!err) {
+                                sc->xcb_shm_seg = seg;
+                                sc->xcb_shm_fd = sfd;
+                                sc->xcb_shm_ptr = sptr;
+                                sc->xcb_shm_size = shm_sz;
+                                sc->xcb_shm_ok = true;
+                                sfd = -1;
+                            } else {
+                                free(err);
+                                munmap(sptr, shm_sz);
+                            }
+                        } else {
+                            munmap(sptr, shm_sz);
+                        }
+                    }
+                }
+                if (sfd >= 0) close(sfd);
+            }
+        }
+        if (!sc->xcb_shm_ok && g_xcb.create_pixmap && g_xcb.free_pixmap && g_xcb.copy_area) {
+            sc->xcb_pixmap = g_xcb.generate_id(surf->xcb_conn);
+            g_xcb.create_pixmap(surf->xcb_conn, depth, sc->xcb_pixmap, surf->xcb_window,
+                                (uint16_t)sc->width, (uint16_t)sc->height);
+        }
         g_xcb.flush(surf->xcb_conn);
         plx_init_x11_staging(dev, sc);
     }
@@ -5192,8 +5404,28 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkDestroySwapchainKHR(
             }
         }
     }
-    if (sc->xcb_gc && sc->surface && sc->surface->xcb_conn && g_xcb.loaded) {
-        g_xcb.free_gc(sc->surface->xcb_conn, sc->xcb_gc);
+    if (sc->surface && sc->surface->xcb_conn && g_xcb.loaded) {
+        if (sc->xcb_shm_ok) {
+            if (g_xcb.shm_detach && sc->xcb_shm_seg) {
+                g_xcb.shm_detach(sc->surface->xcb_conn, sc->xcb_shm_seg);
+            }
+            if (sc->xcb_shm_ptr && sc->xcb_shm_size > 0) {
+                munmap(sc->xcb_shm_ptr, sc->xcb_shm_size);
+                sc->xcb_shm_ptr = NULL;
+            }
+            if (sc->xcb_shm_fd >= 0) {
+                close(sc->xcb_shm_fd);
+                sc->xcb_shm_fd = -1;
+            }
+            sc->xcb_shm_ok = false;
+        }
+        if (sc->xcb_pixmap && g_xcb.free_pixmap) {
+            g_xcb.free_pixmap(sc->surface->xcb_conn, sc->xcb_pixmap);
+            sc->xcb_pixmap = 0;
+        }
+        if (sc->xcb_gc) {
+            g_xcb.free_gc(sc->surface->xcb_conn, sc->xcb_gc);
+        }
         g_xcb.flush(sc->surface->xcb_conn);
     }
     free(sc);
@@ -5317,14 +5549,51 @@ static void plx_present_x11_blit(PocketLxQueue* q, PocketLxSwapchain* sc, uint32
         .commandBufferCount = 1,
         .pCommandBuffers = &cb,
     };
-    if (plx_vkQueueSubmit((VkQueue)q, 1, &si, fn) != VK_SUCCESS) return;
+    if (plx_queue_submit_internal((VkQueue)q, 1, &si, fn, false) != VK_SUCCESS) return;
     if (plx_vkWaitForFences((VkDevice)q->device, 1, &fn, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return;
 
-    /* Host swapchain image may be R8G8B8A8 or B8G8R8A8; X11 ZPixmap expects B8G8R8X8 little-endian */
+    if (surf->xcb_depth == 0) {
+        uint32_t qw = w, qh = h;
+        plx_query_surface_extent(surf, &qw, &qh);
+    }
+    uint8_t depth = surf->xcb_depth ? surf->xcb_depth : 24u;
+    size_t px_count = (size_t)w * h;
+    size_t total_bytes = px_count * 4u;
     bool is_bgra = (sc->format == VK_FORMAT_B8G8R8A8_UNORM || sc->format == VK_FORMAT_B8G8R8A8_SRGB);
     const uint8_t* src = (const uint8_t*)sc->x11_stage_ptr;
+
+    if (sc->xcb_shm_ok && sc->xcb_shm_ptr && g_xcb.shm_put_image &&
+        w == sc->width && h == sc->height && sc->xcb_shm_size >= total_bytes) {
+        uint8_t* dst = sc->xcb_shm_ptr;
+        if (is_bgra) {
+            for (size_t i = 0; i < px_count; ++i) {
+                dst[i * 4 + 0] = src[i * 4 + 0];
+                dst[i * 4 + 1] = src[i * 4 + 1];
+                dst[i * 4 + 2] = src[i * 4 + 2];
+                dst[i * 4 + 3] = 0xFF;
+            }
+        } else {
+            for (size_t i = 0; i < px_count; ++i) {
+                dst[i * 4 + 0] = src[i * 4 + 2];
+                dst[i * 4 + 1] = src[i * 4 + 1];
+                dst[i * 4 + 2] = src[i * 4 + 0];
+                dst[i * 4 + 3] = 0xFF;
+            }
+        }
+        g_xcb.shm_put_image(
+            surf->xcb_conn, surf->xcb_window, sc->xcb_gc,
+            (uint16_t)w, (uint16_t)h, 0, 0, (uint16_t)w, (uint16_t)h,
+            0, 0, depth, 2, 0, sc->xcb_shm_seg, 0);
+        g_xcb.flush(surf->xcb_conn);
+        if (g_xcb.get_input_focus && g_xcb.get_input_focus_reply) {
+            plx_xcb_void_cookie fck = g_xcb.get_input_focus(surf->xcb_conn);
+            void* frep = g_xcb.get_input_focus_reply(surf->xcb_conn, fck, NULL);
+            free(frep);
+        }
+        return;
+    }
+
     uint8_t* dst = sc->x11_bgra_tmp ? sc->x11_bgra_tmp : (uint8_t*)sc->x11_stage_ptr;
-    size_t px_count = (size_t)w * h;
     if (sc->x11_bgra_tmp) {
         if (is_bgra) {
             for (size_t i = 0; i < px_count; ++i) {
@@ -5353,12 +5622,20 @@ static void plx_present_x11_blit(PocketLxQueue* q, PocketLxSwapchain* sc, uint32
     if (strip_rows == 0) strip_rows = 1;
     if (strip_rows > h) strip_rows = h;
 
+    uint32_t target = (sc->xcb_pixmap && g_xcb.copy_area && w == sc->width && h == sc->height)
+        ? sc->xcb_pixmap
+        : surf->xcb_window;
     for (uint32_t y = 0; y < h; y += strip_rows) {
         uint32_t rows = (y + strip_rows <= h) ? strip_rows : (h - y);
         g_xcb.put_image(
-            surf->xcb_conn, 2, surf->xcb_window, sc->xcb_gc,
-            (uint16_t)w, (uint16_t)rows, 0, (int16_t)y, 0, 24,
+            surf->xcb_conn, 2, target, sc->xcb_gc,
+            (uint16_t)w, (uint16_t)rows, 0, (int16_t)y, 0, depth,
             rows * row_bytes, dst + (size_t)y * row_bytes);
+    }
+    if (target == sc->xcb_pixmap) {
+        g_xcb.copy_area(
+            surf->xcb_conn, sc->xcb_pixmap, surf->xcb_window, sc->xcb_gc,
+            0, 0, 0, 0, (uint16_t)w, (uint16_t)h);
     }
     g_xcb.flush(surf->xcb_conn);
 }
@@ -5369,8 +5646,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkQueuePresentKHR(
 ) {
     PocketLxQueue* q = (PocketLxQueue*)queue;
     if (!q || !q->device || !pPresentInfo) return VK_ERROR_DEVICE_LOST;
-
-    plx_flush_mapped_memories(q->device);
 
     VkResult overall = VK_SUCCESS;
     for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {

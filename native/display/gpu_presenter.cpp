@@ -341,6 +341,8 @@ struct VkCachedTexture {
     VkDeviceMemory stagingMem = VK_NULL_HANDLE;
     void* stagingMapped = nullptr;
     size_t stagingSize = 0;
+    bool stagingCoherent = true;
+    uint64_t uploadedGeneration = 0;
     VkImageLayout currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 };
 
@@ -379,7 +381,8 @@ struct DisplayTarget {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> cmdBufs;
     VkSemaphore imageAvailableSem[kMaxFramesInFlight]{VK_NULL_HANDLE, VK_NULL_HANDLE};
-    VkSemaphore renderFinishedSem[kMaxFramesInFlight]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    std::vector<VkSemaphore> renderFinishedSem;
+    std::vector<VkFence> imagesInFlight;
     VkFence inFlightFence[kMaxFramesInFlight]{VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t currentFrame = 0;
     bool needsRecreate = false;
@@ -411,6 +414,13 @@ struct GpuPresenter::Impl {
     bool imagelessFramebufferEnabled = false;
     bool dynamicRenderingEnabled = false;
     bool synchronization2Enabled = false;
+    bool scalarBlockLayoutEnabled = false;
+    bool shaderDrawParametersEnabled = false;
+    bool storage8BitEnabled = false;
+    bool storage16BitEnabled = false;
+    bool uniformBufferStandardLayoutEnabled = false;
+    bool separateDepthStencilLayoutsEnabled = false;
+    bool samplerYcbcrConversionEnabled = false;
 
     PFN_vkCreateAndroidSurfaceKHR pfnCreateAndroidSurfaceKHR = nullptr;
     PFN_vkDestroySurfaceKHR pfnDestroySurfaceKHR = nullptr;
@@ -465,6 +475,7 @@ struct GpuPresenter::Impl {
     void destroyVkDisplayResources(DisplayTarget& t);
     bool compositeVulkan(DisplayTarget& t, const std::vector<CompositeLayer>& layers);
     VkCachedTexture* getOrUpdateVkAhbTexture(const CompositeLayer& layer);
+    bool shmLayerNeedsUpload(const CompositeLayer& layer) const;
     VkCachedTexture* getOrUpdateVkShmTexture(const CompositeLayer& layer, VkCommandBuffer cmd);
     void destroyVkCachedTexture(VkCachedTexture& tex);
     void evictVkCacheIfNeeded();
@@ -657,10 +668,27 @@ bool GpuPresenter::Impl::initVulkan() {
         VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
         VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
         VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
+        VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
+        VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME,
+        VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME,
+        VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
+        VK_KHR_8BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_RELAXED_BLOCK_LAYOUT_EXTENSION_NAME,
+        VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME,
+        VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME,
+        VK_KHR_SPIRV_1_4_EXTENSION_NAME,
+        VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
+    };
+    auto addReqExtUnique = [&reqDevExts](const char* ext) {
+        for (const char* existing : reqDevExts) {
+            if (std::strcmp(existing, ext) == 0) return;
+        }
+        reqDevExts.push_back(ext);
     };
     for (const char* ext : extraDevExts) {
         if (chosenAvailDevExts.count(ext)) {
-            reqDevExts.push_back(ext);
+            addReqExtUnique(ext);
         }
     }
 
@@ -688,6 +716,20 @@ bool GpuPresenter::Impl::initVulkan() {
     dynRenQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
     VkPhysicalDeviceSynchronization2Features sync2Query{};
     sync2Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    VkPhysicalDeviceScalarBlockLayoutFeatures scalarQuery{};
+    scalarQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES;
+    VkPhysicalDeviceShaderDrawParametersFeatures sdpQuery{};
+    sdpQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+    VkPhysicalDevice8BitStorageFeatures s8Query{};
+    s8Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES;
+    VkPhysicalDevice16BitStorageFeatures s16Query{};
+    s16Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
+    VkPhysicalDeviceUniformBufferStandardLayoutFeatures ubslQuery{};
+    ubslQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES;
+    VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures sdslQuery{};
+    sdslQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES;
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcrQuery{};
+    ycbcrQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
 
     const bool hasEdsExt = chosenAvailDevExts.count(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) > 0;
     const bool hasTlExt = chosenAvailDevExts.count(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) > 0;
@@ -696,6 +738,13 @@ bool GpuPresenter::Impl::initVulkan() {
     const bool hasIlfExt = chosenAvailDevExts.count(VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) > 0;
     const bool hasDynRenExt = chosenAvailDevExts.count(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) > 0;
     const bool hasSync2Ext = chosenAvailDevExts.count(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) > 0;
+    const bool hasScalarExt = chosenAvailDevExts.count(VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME) > 0;
+    const bool hasSdpExt = chosenAvailDevExts.count(VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME) > 0;
+    const bool hasS8Ext = chosenAvailDevExts.count(VK_KHR_8BIT_STORAGE_EXTENSION_NAME) > 0;
+    const bool hasS16Ext = chosenAvailDevExts.count(VK_KHR_16BIT_STORAGE_EXTENSION_NAME) > 0;
+    const bool hasUbslExt = chosenAvailDevExts.count(VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME) > 0;
+    const bool hasSdslExt = chosenAvailDevExts.count(VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME) > 0;
+    const bool hasYcbcrExt = chosenAvailDevExts.count(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME) > 0;
 
     if (pfnGetPhysDevFeats2) {
         VkPhysicalDeviceFeatures2 feats2{};
@@ -728,6 +777,34 @@ bool GpuPresenter::Impl::initVulkan() {
         if (hasSync2Ext || chosenProps.apiVersion >= VK_API_VERSION_1_3) {
             *pNextTail = &sync2Query;
             pNextTail = &sync2Query.pNext;
+        }
+        if (hasScalarExt || chosenProps.apiVersion >= VK_API_VERSION_1_2) {
+            *pNextTail = &scalarQuery;
+            pNextTail = &scalarQuery.pNext;
+        }
+        if (hasSdpExt || chosenProps.apiVersion >= VK_API_VERSION_1_1) {
+            *pNextTail = &sdpQuery;
+            pNextTail = &sdpQuery.pNext;
+        }
+        if (hasS8Ext || chosenProps.apiVersion >= VK_API_VERSION_1_2) {
+            *pNextTail = &s8Query;
+            pNextTail = &s8Query.pNext;
+        }
+        if (hasS16Ext || chosenProps.apiVersion >= VK_API_VERSION_1_1) {
+            *pNextTail = &s16Query;
+            pNextTail = &s16Query.pNext;
+        }
+        if (hasUbslExt || chosenProps.apiVersion >= VK_API_VERSION_1_2) {
+            *pNextTail = &ubslQuery;
+            pNextTail = &ubslQuery.pNext;
+        }
+        if (hasSdslExt || chosenProps.apiVersion >= VK_API_VERSION_1_2) {
+            *pNextTail = &sdslQuery;
+            pNextTail = &sdslQuery.pNext;
+        }
+        if (hasYcbcrExt || chosenProps.apiVersion >= VK_API_VERSION_1_1) {
+            *pNextTail = &ycbcrQuery;
+            pNextTail = &ycbcrQuery.pNext;
         }
         pfnGetPhysDevFeats2(physDevice, &feats2);
     }
@@ -762,29 +839,69 @@ bool GpuPresenter::Impl::initVulkan() {
     sync2Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
     sync2Enable.synchronization2 = VK_TRUE;
 
+    VkPhysicalDeviceScalarBlockLayoutFeatures scalarEnable{};
+    scalarEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES;
+    scalarEnable.scalarBlockLayout = VK_TRUE;
+
+    VkPhysicalDeviceShaderDrawParametersFeatures sdpEnable{};
+    sdpEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+    sdpEnable.shaderDrawParameters = VK_TRUE;
+
+    VkPhysicalDevice8BitStorageFeatures s8Enable{};
+    s8Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES;
+    s8Enable.storageBuffer8BitAccess = s8Query.storageBuffer8BitAccess;
+    s8Enable.uniformAndStorageBuffer8BitAccess = s8Query.uniformAndStorageBuffer8BitAccess;
+    s8Enable.storagePushConstant8 = s8Query.storagePushConstant8;
+
+    VkPhysicalDevice16BitStorageFeatures s16Enable{};
+    s16Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
+    s16Enable.storageBuffer16BitAccess = s16Query.storageBuffer16BitAccess;
+    s16Enable.uniformAndStorageBuffer16BitAccess = s16Query.uniformAndStorageBuffer16BitAccess;
+    s16Enable.storagePushConstant16 = s16Query.storagePushConstant16;
+    s16Enable.storageInputOutput16 = s16Query.storageInputOutput16;
+
+    VkPhysicalDeviceUniformBufferStandardLayoutFeatures ubslEnable{};
+    ubslEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES;
+    ubslEnable.uniformBufferStandardLayout = VK_TRUE;
+
+    VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures sdslEnable{};
+    sdslEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES;
+    sdslEnable.separateDepthStencilLayouts = VK_TRUE;
+
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcrEnable{};
+    ycbcrEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
+    ycbcrEnable.samplerYcbcrConversion = VK_TRUE;
+
     imagelessFramebufferEnabled = false;
     dynamicRenderingEnabled = false;
     synchronization2Enabled = false;
+    scalarBlockLayoutEnabled = false;
+    shaderDrawParametersEnabled = false;
+    storage8BitEnabled = false;
+    storage16BitEnabled = false;
+    uniformBufferStandardLayoutEnabled = false;
+    separateDepthStencilLayoutsEnabled = false;
+    samplerYcbcrConversionEnabled = false;
 
     void* devPNext = nullptr;
     void** devPNextTail = &devPNext;
     if (edsQuery.extendedDynamicState == VK_TRUE) {
-        if (hasEdsExt) reqDevExts.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+        if (hasEdsExt) addReqExtUnique(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
         *devPNextTail = &edsEnable;
         devPNextTail = &edsEnable.pNext;
     }
     if (tlQuery.timelineSemaphore == VK_TRUE) {
-        if (hasTlExt) reqDevExts.push_back(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+        if (hasTlExt) addReqExtUnique(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
         *devPNextTail = &tlEnable;
         devPNextTail = &tlEnable.pNext;
     }
     if (hqQuery.hostQueryReset == VK_TRUE) {
-        if (hasHqExt) reqDevExts.push_back(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
+        if (hasHqExt) addReqExtUnique(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
         *devPNextTail = &hqEnable;
         devPNextTail = &hqEnable.pNext;
     }
     if (hasRob2Ext && rob2Query.nullDescriptor == VK_TRUE) {
-        reqDevExts.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+        addReqExtUnique(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
         *devPNextTail = &rob2Enable;
         devPNextTail = &rob2Enable.pNext;
     }
@@ -802,6 +919,53 @@ bool GpuPresenter::Impl::initVulkan() {
         *devPNextTail = &sync2Enable;
         devPNextTail = &sync2Enable.pNext;
         synchronization2Enabled = true;
+    }
+    if (scalarQuery.scalarBlockLayout == VK_TRUE) {
+        if (hasScalarExt) addReqExtUnique(VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME);
+        *devPNextTail = &scalarEnable;
+        devPNextTail = &scalarEnable.pNext;
+        scalarBlockLayoutEnabled = true;
+    }
+    if (sdpQuery.shaderDrawParameters == VK_TRUE) {
+        if (hasSdpExt) addReqExtUnique(VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME);
+        *devPNextTail = &sdpEnable;
+        devPNextTail = &sdpEnable.pNext;
+        shaderDrawParametersEnabled = true;
+    }
+    if (s8Query.storageBuffer8BitAccess == VK_TRUE ||
+        s8Query.uniformAndStorageBuffer8BitAccess == VK_TRUE ||
+        s8Query.storagePushConstant8 == VK_TRUE) {
+        if (hasS8Ext) addReqExtUnique(VK_KHR_8BIT_STORAGE_EXTENSION_NAME);
+        *devPNextTail = &s8Enable;
+        devPNextTail = &s8Enable.pNext;
+        storage8BitEnabled = true;
+    }
+    if (s16Query.storageBuffer16BitAccess == VK_TRUE ||
+        s16Query.uniformAndStorageBuffer16BitAccess == VK_TRUE ||
+        s16Query.storagePushConstant16 == VK_TRUE ||
+        s16Query.storageInputOutput16 == VK_TRUE) {
+        if (hasS16Ext) addReqExtUnique(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
+        *devPNextTail = &s16Enable;
+        devPNextTail = &s16Enable.pNext;
+        storage16BitEnabled = true;
+    }
+    if (ubslQuery.uniformBufferStandardLayout == VK_TRUE) {
+        if (hasUbslExt) addReqExtUnique(VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME);
+        *devPNextTail = &ubslEnable;
+        devPNextTail = &ubslEnable.pNext;
+        uniformBufferStandardLayoutEnabled = true;
+    }
+    if (sdslQuery.separateDepthStencilLayouts == VK_TRUE) {
+        if (hasSdslExt) addReqExtUnique(VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME);
+        *devPNextTail = &sdslEnable;
+        devPNextTail = &sdslEnable.pNext;
+        separateDepthStencilLayoutsEnabled = true;
+    }
+    if (ycbcrQuery.samplerYcbcrConversion == VK_TRUE) {
+        if (hasYcbcrExt) addReqExtUnique(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME);
+        *devPNextTail = &ycbcrEnable;
+        devPNextTail = &ycbcrEnable.pNext;
+        samplerYcbcrConversionEnabled = true;
     }
 
     float queuePrio = 1.0f;
@@ -829,6 +993,18 @@ bool GpuPresenter::Impl::initVulkan() {
 
     enabledDeviceExts.clear();
     for (const char* ext : reqDevExts) enabledDeviceExts.emplace_back(ext);
+    LOGI("Enabled Vulkan host features: ilf=%d dynRen=%d sync2=%d scalar=%d sdp=%d s8=%d s16=%d ubsl=%d sdsl=%d ycbcr=%d exts=%zu",
+         imagelessFramebufferEnabled ? 1 : 0,
+         dynamicRenderingEnabled ? 1 : 0,
+         synchronization2Enabled ? 1 : 0,
+         scalarBlockLayoutEnabled ? 1 : 0,
+         shaderDrawParametersEnabled ? 1 : 0,
+         storage8BitEnabled ? 1 : 0,
+         storage16BitEnabled ? 1 : 0,
+         uniformBufferStandardLayoutEnabled ? 1 : 0,
+         separateDepthStencilLayoutsEnabled ? 1 : 0,
+         samplerYcbcrConversionEnabled ? 1 : 0,
+         enabledDeviceExts.size());
 
     vkGetDeviceQueue(device, graphicsQueueFamily, 0, &graphicsQueue);
 
@@ -1255,6 +1431,19 @@ bool GpuPresenter::Impl::createVkDisplayResources(DisplayTarget& t) {
         }
     }
 
+    for (VkSemaphore sem : t.renderFinishedSem) {
+        if (sem != VK_NULL_HANDLE) vkDestroySemaphore(device, sem, nullptr);
+    }
+    t.renderFinishedSem.assign(scImgCount, VK_NULL_HANDLE);
+    t.imagesInFlight.assign(scImgCount, VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo rfSemCi{};
+    rfSemCi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    for (uint32_t i = 0; i < scImgCount; ++i) {
+        if (vkCreateSemaphore(device, &rfSemCi, nullptr, &t.renderFinishedSem[i]) != VK_SUCCESS) {
+            return false;
+        }
+    }
+
     if (t.cmdPool == VK_NULL_HANDLE) {
         VkCommandPoolCreateInfo cpCi{};
         cpCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -1277,7 +1466,6 @@ bool GpuPresenter::Impl::createVkDisplayResources(DisplayTarget& t) {
         fCi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
             vkCreateSemaphore(device, &sCi, nullptr, &t.imageAvailableSem[i]);
-            vkCreateSemaphore(device, &sCi, nullptr, &t.renderFinishedSem[i]);
             vkCreateFence(device, &fCi, nullptr, &t.inFlightFence[i]);
         }
     }
@@ -1293,12 +1481,15 @@ void GpuPresenter::Impl::destroyVkDisplayResources(DisplayTarget& t) {
     }
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
         if (t.inFlightFence[i] != VK_NULL_HANDLE) vkDestroyFence(device, t.inFlightFence[i], nullptr);
-        if (t.renderFinishedSem[i] != VK_NULL_HANDLE) vkDestroySemaphore(device, t.renderFinishedSem[i], nullptr);
         if (t.imageAvailableSem[i] != VK_NULL_HANDLE) vkDestroySemaphore(device, t.imageAvailableSem[i], nullptr);
         t.inFlightFence[i] = VK_NULL_HANDLE;
-        t.renderFinishedSem[i] = VK_NULL_HANDLE;
         t.imageAvailableSem[i] = VK_NULL_HANDLE;
     }
+    for (VkSemaphore sem : t.renderFinishedSem) {
+        if (sem != VK_NULL_HANDLE) vkDestroySemaphore(device, sem, nullptr);
+    }
+    t.renderFinishedSem.clear();
+    t.imagesInFlight.clear();
     if (t.cmdPool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device, t.cmdPool, nullptr);
         t.cmdPool = VK_NULL_HANDLE;
@@ -1488,6 +1679,23 @@ VkCachedTexture* GpuPresenter::Impl::getOrUpdateVkAhbTexture(const CompositeLaye
     return &insIt->second;
 }
 
+bool GpuPresenter::Impl::shmLayerNeedsUpload(const CompositeLayer& layer) const {
+    if (!layer.shmPixels || layer.shmWidth == 0 || layer.shmHeight == 0) return false;
+    uint64_t key = layer.bufferId ? layer.bufferId : (0x8000000000000000ULL | reinterpret_cast<uint64_t>(layer.shmPixels));
+    auto it = vkCache.find(key);
+    if (it == vkCache.end()) return true;
+    const VkCachedTexture& tex = it->second;
+    size_t uploadBytes = static_cast<size_t>(layer.shmWidth) * 4u * static_cast<size_t>(layer.shmHeight);
+    if (tex.isAhb || tex.width != layer.shmWidth || tex.height != layer.shmHeight ||
+        tex.stagingSize < uploadBytes || tex.currentLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        return true;
+    }
+    if (layer.shmGeneration == 0 || tex.uploadedGeneration != layer.shmGeneration) {
+        return true;
+    }
+    return false;
+}
+
 VkCachedTexture* GpuPresenter::Impl::getOrUpdateVkShmTexture(const CompositeLayer& layer, VkCommandBuffer cmd) {
     if (!layer.shmPixels || layer.shmWidth == 0 || layer.shmHeight == 0) return nullptr;
     uint64_t key = layer.bufferId ? layer.bufferId : (0x8000000000000000ULL | reinterpret_cast<uint64_t>(layer.shmPixels));
@@ -1496,6 +1704,16 @@ VkCachedTexture* GpuPresenter::Impl::getOrUpdateVkShmTexture(const CompositeLaye
 
     auto it = vkCache.find(key);
     if (it != vkCache.end()) {
+        if (!it->second.isAhb &&
+            it->second.width == layer.shmWidth &&
+            it->second.height == layer.shmHeight &&
+            it->second.stagingSize >= uploadBytes &&
+            layer.shmGeneration != 0 &&
+            it->second.uploadedGeneration == layer.shmGeneration &&
+            it->second.currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            it->second.lastUsedFrame = frameCounter;
+            return &it->second;
+        }
         if (it->second.isAhb || it->second.width != layer.shmWidth || it->second.height != layer.shmHeight ||
             it->second.stagingSize < uploadBytes) {
             vkQueueWaitIdle(graphicsQueue);
@@ -1572,6 +1790,8 @@ VkCachedTexture* GpuPresenter::Impl::getOrUpdateVkShmTexture(const CompositeLaye
         if (bufMemType == UINT32_MAX) {
             bufMemType = findMemoryType(memProps, bufReq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         }
+        tex.stagingCoherent = (bufMemType != UINT32_MAX) &&
+                              ((memProps.memoryTypes[bufMemType].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0);
         VkMemoryAllocateInfo bufAlloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, bufReq.size, bufMemType};
         if (vkAllocateMemory(device, &bufAlloc, nullptr, &tex.stagingMem) != VK_SUCCESS ||
             vkBindBufferMemory(device, tex.stagingBuf, tex.stagingMem, 0) != VK_SUCCESS ||
@@ -1618,6 +1838,10 @@ VkCachedTexture* GpuPresenter::Impl::getOrUpdateVkShmTexture(const CompositeLaye
             std::memcpy(dst + y * rowBytes, src + y * stride, rowBytes);
         }
     }
+    if (!tex.stagingCoherent && tex.stagingMem != VK_NULL_HANDLE) {
+        VkMappedMemoryRange rng{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, tex.stagingMem, 0, VK_WHOLE_SIZE};
+        vkFlushMappedMemoryRanges(device, 1, &rng);
+    }
 
     VkImageMemoryBarrier toTransfer{};
     toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1656,6 +1880,7 @@ VkCachedTexture* GpuPresenter::Impl::getOrUpdateVkShmTexture(const CompositeLaye
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &toSample);
     tex.currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    tex.uploadedGeneration = layer.shmGeneration;
 
     return &tex;
 }
@@ -1681,6 +1906,10 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
     }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         return false;
+    }
+
+    if (imgIdx < t.imagesInFlight.size() && t.imagesInFlight[imgIdx] != VK_NULL_HANDLE) {
+        vkWaitForFences(device, 1, &t.imagesInFlight[imgIdx], VK_TRUE, UINT64_MAX);
     }
 
     auto resetAcquiredSem = [&]() {
@@ -1709,6 +1938,18 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
 
     std::lock_guard<std::mutex> qlk(queueMutex);
     ++frameCounter;
+
+    // Ensure no earlier in-flight frame is still reading shared SHM staging buffers or images
+    bool anyShmUpload = false;
+    for (const auto& layer : layers) {
+        if (!layer.ahb && layer.shmPixels && shmLayerNeedsUpload(layer)) {
+            anyShmUpload = true;
+            break;
+        }
+    }
+    if (anyShmUpload) {
+        vkWaitForFences(device, kMaxFramesInFlight, t.inFlightFence, VK_TRUE, UINT64_MAX);
+    }
 
     // Prepare layer textures & upload SHM textures before starting the render pass
     struct DrawItem {
@@ -1811,6 +2052,7 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
         return false;
     }
 
+    VkSemaphore renderFinished = (imgIdx < t.renderFinishedSem.size()) ? t.renderFinishedSem[imgIdx] : VK_NULL_HANDLE;
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo sub{};
     sub.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1819,8 +2061,8 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
     sub.pWaitDstStageMask = &waitStage;
     sub.commandBufferCount = 1;
     sub.pCommandBuffers = &cmd;
-    sub.signalSemaphoreCount = 1;
-    sub.pSignalSemaphores = &t.renderFinishedSem[fi];
+    sub.signalSemaphoreCount = renderFinished != VK_NULL_HANDLE ? 1u : 0u;
+    sub.pSignalSemaphores = renderFinished != VK_NULL_HANDLE ? &renderFinished : nullptr;
 
     VkResult subRes = vkQueueSubmit(graphicsQueue, 1, &sub, t.inFlightFence[fi]);
     if (subRes != VK_SUCCESS) {
@@ -1833,10 +2075,14 @@ bool GpuPresenter::Impl::compositeVulkan(DisplayTarget& t, const std::vector<Com
         return false;
     }
 
+    if (imgIdx < t.imagesInFlight.size()) {
+        t.imagesInFlight[imgIdx] = t.inFlightFence[fi];
+    }
+
     VkPresentInfoKHR pres{};
     pres.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    pres.waitSemaphoreCount = 1;
-    pres.pWaitSemaphores = &t.renderFinishedSem[fi];
+    pres.waitSemaphoreCount = renderFinished != VK_NULL_HANDLE ? 1u : 0u;
+    pres.pWaitSemaphores = renderFinished != VK_NULL_HANDLE ? &renderFinished : nullptr;
     pres.swapchainCount = 1;
     pres.pSwapchains = &t.swapchain;
     pres.pImageIndices = &imgIdx;
@@ -1888,6 +2134,13 @@ void GpuPresenter::Impl::shutdownVulkan() {
     imagelessFramebufferEnabled = false;
     dynamicRenderingEnabled = false;
     synchronization2Enabled = false;
+    scalarBlockLayoutEnabled = false;
+    shaderDrawParametersEnabled = false;
+    storage8BitEnabled = false;
+    storage16BitEnabled = false;
+    uniformBufferStandardLayoutEnabled = false;
+    separateDepthStencilLayoutsEnabled = false;
+    samplerYcbcrConversionEnabled = false;
     if (instance != VK_NULL_HANDLE) {
         vkDestroyInstance(instance, nullptr);
         instance = VK_NULL_HANDLE;
@@ -2508,6 +2761,13 @@ std::mutex& GpuPresenter::vkQueueMutex() { return impl_->queueMutex; }
 const std::vector<std::string>& GpuPresenter::enabledDeviceExtensions() const { return impl_->enabledDeviceExts; }
 bool GpuPresenter::hasImagelessFramebuffer() const { return impl_->imagelessFramebufferEnabled; }
 bool GpuPresenter::hasDynamicRendering() const { return impl_->dynamicRenderingEnabled; }
+bool GpuPresenter::hasScalarBlockLayout() const { return impl_->scalarBlockLayoutEnabled; }
+bool GpuPresenter::hasShaderDrawParameters() const { return impl_->shaderDrawParametersEnabled; }
+bool GpuPresenter::has8BitStorage() const { return impl_->storage8BitEnabled; }
+bool GpuPresenter::has16BitStorage() const { return impl_->storage16BitEnabled; }
+bool GpuPresenter::hasUniformBufferStandardLayout() const { return impl_->uniformBufferStandardLayoutEnabled; }
+bool GpuPresenter::hasSeparateDepthStencilLayouts() const { return impl_->separateDepthStencilLayoutsEnabled; }
+bool GpuPresenter::hasSamplerYcbcrConversion() const { return impl_->samplerYcbcrConversionEnabled; }
 PFN_vkGetAndroidHardwareBufferPropertiesANDROID GpuPresenter::vkGetAhbPropsFn() const { return impl_->pfnGetAhbProps; }
 PFN_vkGetMemoryAndroidHardwareBufferANDROID GpuPresenter::vkGetMemAhbFn() const { return impl_->pfnGetMemAhb; }
 

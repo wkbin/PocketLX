@@ -127,22 +127,40 @@ SeatPointerUpdate SeatBridge::processPointer(float x, float y, float dx, float d
     const uint32_t changed = newButtons ^ lastButtons_;
     lastButtons_ = newButtons;
 
-    if (std::isfinite(vscroll)) {
+    if (std::isfinite(vscroll) && vscroll != 0.0f) {
+        if ((vscroll > 0.0f && vscroll120Accum_ < 0.0) || (vscroll < 0.0f && vscroll120Accum_ > 0.0)) {
+            vscrollAccum_ = 0.0;
+            vscroll120Accum_ = 0.0;
+            vscrollDiscreteAccum_ = 0;
+        }
         vscrollAccum_ = std::clamp(vscrollAccum_ + static_cast<double>(vscroll),
                                    -kMaxScrollAccum, kMaxScrollAccum);
+        vscroll120Accum_ = std::clamp(vscroll120Accum_ + static_cast<double>(vscroll) * 8.0,
+                                      -kMaxScrollAccum * 8.0, kMaxScrollAccum * 8.0);
     }
-    if (std::isfinite(hscroll)) {
+    if (std::isfinite(hscroll) && hscroll != 0.0f) {
+        if ((hscroll > 0.0f && hscroll120Accum_ < 0.0) || (hscroll < 0.0f && hscroll120Accum_ > 0.0)) {
+            hscrollAccum_ = 0.0;
+            hscroll120Accum_ = 0.0;
+            hscrollDiscreteAccum_ = 0;
+        }
         hscrollAccum_ = std::clamp(hscrollAccum_ + static_cast<double>(hscroll),
                                    -kMaxScrollAccum, kMaxScrollAccum);
+        hscroll120Accum_ = std::clamp(hscroll120Accum_ + static_cast<double>(hscroll) * 8.0,
+                                      -kMaxScrollAccum * 8.0, kMaxScrollAccum * 8.0);
     }
 
-    const int32_t vf = wl::fixedFromDouble(vscrollAccum_);
-    if (vf != 0) {
-        vscrollAccum_ -= wl::fixedToDouble(vf);
+    const int32_t vSteps = static_cast<int32_t>(std::trunc(vscroll120Accum_ / 120.0));
+    if (vSteps != 0) {
+        vscroll120Accum_ -= static_cast<double>(vSteps) * 120.0;
+        vscrollAccum_ = 0.0;
+        vscrollDiscreteAccum_ = 0;
     }
-    const int32_t hf = wl::fixedFromDouble(hscrollAccum_);
-    if (hf != 0) {
-        hscrollAccum_ -= wl::fixedToDouble(hf);
+    const int32_t hSteps = static_cast<int32_t>(std::trunc(hscroll120Accum_ / 120.0));
+    if (hSteps != 0) {
+        hscroll120Accum_ -= static_cast<double>(hSteps) * 120.0;
+        hscrollAccum_ = 0.0;
+        hscrollDiscreteAccum_ = 0;
     }
 
     SeatPointerUpdate out{};
@@ -150,10 +168,14 @@ SeatPointerUpdate SeatBridge::processPointer(float x, float y, float dx, float d
     out.cursorY = cursorY_;
     out.buttons = newButtons;
     out.changedButtons = changed;
-    out.vscrollFixed = vf;
-    out.hscrollFixed = hf;
-    out.hasVscroll = (vf != 0);
-    out.hasHscroll = (hf != 0);
+    out.vscrollFixed = wl::fixedFromDouble(static_cast<double>(vSteps) * 15.0);
+    out.hscrollFixed = wl::fixedFromDouble(static_cast<double>(hSteps) * 15.0);
+    out.vscrollValue120 = vSteps * 120;
+    out.hscrollValue120 = hSteps * 120;
+    out.vscrollDiscrete = vSteps;
+    out.hscrollDiscrete = hSteps;
+    out.hasVscroll = (vSteps != 0);
+    out.hasHscroll = (hSteps != 0);
     return out;
 }
 
@@ -172,6 +194,10 @@ void SeatBridge::resetModifiers() {
 void SeatBridge::resetScrollAccumulators() {
     vscrollAccum_ = 0.0;
     hscrollAccum_ = 0.0;
+    vscroll120Accum_ = 0.0;
+    hscroll120Accum_ = 0.0;
+    vscrollDiscreteAccum_ = 0;
+    hscrollDiscreteAccum_ = 0;
 }
 
 } // namespace pocketlx

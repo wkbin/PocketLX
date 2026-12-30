@@ -119,6 +119,15 @@ struct HostMemAlloc {
     size_t shadowSize = 0;
     void* hostMapped = nullptr;
     bool hostCoherent = false;
+    std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> optimalImageBindings;
+    std::vector<std::pair<uint64_t, uint64_t>> gpuDirtyRanges;
+    std::vector<uint8_t> lastFlushed;
+};
+
+struct BufferBindingInfo {
+    uint64_t memHandle = 0;
+    uint64_t offset = 0;
+    uint64_t size = 0;
 };
 
 struct HostSwapchainImage {
@@ -151,8 +160,13 @@ struct ClientSession {
     uint64_t nextHandle = 1;
     std::unordered_map<uint64_t, HostMemAlloc> memories;
     std::unordered_map<uint64_t, VkBuffer> buffers;
+    std::unordered_map<uint64_t, uint64_t> bufferSizes;
+    std::unordered_map<uint64_t, BufferBindingInfo> bufferBindings;
+    std::unordered_map<uint64_t, bool> storageBufferHandles;
     std::unordered_map<uint64_t, VkBufferView> bufferViews;
     std::unordered_map<uint64_t, VkImage> images;
+    std::unordered_map<uint64_t, bool> optimalImages;
+    std::unordered_map<uint64_t, uint64_t> imageMemBindings;
     std::unordered_map<uint64_t, VkImageView> imageViews;
     std::unordered_map<uint64_t, VkSampler> samplers;
     std::unordered_map<uint64_t, VkShaderModule> shaderModules;
@@ -168,6 +182,7 @@ struct ClientSession {
     std::unordered_map<uint64_t, std::pair<VkCommandPool, VkCommandBuffer>> commandBuffers;
     std::unordered_map<uint64_t, VkFence> fences;
     std::unordered_map<uint64_t, VkSemaphore> semaphores;
+    std::unordered_map<uint64_t, uint64_t> timelineMaxSubmitted;
     std::unordered_map<uint64_t, VkEvent> events;
     std::unordered_map<uint64_t, VkQueryPool> queryPools;
     std::unordered_map<uint64_t, HostSwapchain> swapchains;
@@ -313,32 +328,52 @@ struct PocketLxGpuServer::Impl {
             "VK_KHR_depth_stencil_resolve",
             "VK_KHR_imageless_framebuffer",
             "VK_KHR_dynamic_rendering",
-            "VK_KHR_shader_draw_parameters",
-            "VK_KHR_storage_buffer_storage_class",
-            "VK_KHR_8bit_storage",
-            "VK_KHR_16bit_storage",
             "VK_KHR_bind_memory2",
             "VK_KHR_get_memory_requirements2",
             "VK_KHR_dedicated_allocation",
             "VK_KHR_descriptor_update_template",
             "VK_KHR_image_format_list",
-            "VK_KHR_relaxed_block_layout",
-            "VK_KHR_sampler_ycbcr_conversion",
-            "VK_KHR_uniform_buffer_standard_layout",
-            "VK_KHR_separate_depth_stencil_layouts",
-            "VK_KHR_spirv_1_4",
-            "VK_KHR_shader_float_controls",
-            "VK_EXT_scalar_block_layout",
-            "VK_EXT_shader_stencil_export",
         };
         for (const char* allowed : kAllowlist) {
             if (std::strcmp(name, allowed) == 0) return true;
+        }
+        if (std::strcmp(name, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME) == 0) {
+            return presenter.hasScalarBlockLayout();
+        }
+        if (std::strcmp(name, VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME) == 0) {
+            return presenter.hasShaderDrawParameters();
+        }
+        if (std::strcmp(name, VK_KHR_8BIT_STORAGE_EXTENSION_NAME) == 0) {
+            return presenter.has8BitStorage();
+        }
+        if (std::strcmp(name, VK_KHR_16BIT_STORAGE_EXTENSION_NAME) == 0) {
+            return presenter.has16BitStorage();
+        }
+        if (std::strcmp(name, VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME) == 0) {
+            return presenter.hasUniformBufferStandardLayout();
+        }
+        if (std::strcmp(name, VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME) == 0) {
+            return presenter.hasSeparateDepthStencilLayouts();
+        }
+        if (std::strcmp(name, VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME) == 0) {
+            return presenter.hasSamplerYcbcrConversion();
+        }
+        if (std::strcmp(name, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME) == 0 ||
+            std::strcmp(name, VK_KHR_SPIRV_1_4_EXTENSION_NAME) == 0 ||
+            std::strcmp(name, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME) == 0 ||
+            std::strcmp(name, VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME) == 0 ||
+            std::strcmp(name, VK_KHR_RELAXED_BLOCK_LAYOUT_EXTENSION_NAME) == 0) {
+            return hasEnabledDeviceExt(name);
         }
         if (std::strcmp(name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0) {
             return hasEnabledDeviceExt(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
         }
         if (std::strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) == 0) {
-            return hasEnabledDeviceExt(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+            // Do not advertise VK_EXT_extended_dynamic_state: guest ICD's
+            // plx_vkCmdBindVertexBuffers2EXT drops pSizes/pStrides, breaking
+            // VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE and collapsing all
+            // Zink draw calls to stride 0 (black screen).
+            return false;
         }
         if (std::strcmp(name, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) == 0) {
             return hasEnabledDeviceExt(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
@@ -613,33 +648,224 @@ struct PocketLxGpuServer::Impl {
         return static_cast<int>(outFds.size()) >= count;
     }
 
-    void syncShadowToHost(ClientSession& s) {
-        VkDevice dev = presenter.vkDevice();
-        if (dev == VK_NULL_HANDLE) return;
-        for (auto& [_, mem] : s.memories) {
-            if (mem.shadowPtr && mem.hostMapped) {
-                size_t copyBytes = std::min<size_t>(mem.shadowSize, static_cast<size_t>(mem.size));
-                std::memcpy(mem.hostMapped, mem.shadowPtr, copyBytes);
-                if (!mem.hostCoherent) {
-                    VkMappedMemoryRange rng{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem.mem, 0, VK_WHOLE_SIZE};
-                    vkFlushMappedMemoryRanges(dev, 1, &rng);
+    struct GuestMemoryLayout {
+        VkPhysicalDeviceMemoryProperties hostMp{};
+        VkPhysicalDeviceMemoryProperties guestMp{};
+        bool hasSyntheticDeviceLocal = false;
+        uint32_t syntheticHostIdx = 0;
+        VkDeviceSize nonCoherentAtomSize = 64;
+    };
+
+    GuestMemoryLayout getGuestMemoryLayout(VkPhysicalDevice pd) {
+        GuestMemoryLayout lay{};
+        vkGetPhysicalDeviceMemoryProperties(pd, &lay.hostMp);
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(pd, &props);
+        lay.nonCoherentAtomSize = std::max<VkDeviceSize>(1, props.limits.nonCoherentAtomSize);
+
+        bool hasPureDeviceLocal = false;
+        for (uint32_t i = 0; i < lay.hostMp.memoryTypeCount; ++i) {
+            if (lay.hostMp.memoryTypes[i].propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+                hasPureDeviceLocal = true;
+                break;
+            }
+        }
+
+        if (!hasPureDeviceLocal && lay.hostMp.memoryTypeCount < VK_MAX_MEMORY_TYPES) {
+            for (uint32_t i = 0; i < lay.hostMp.memoryTypeCount; ++i) {
+                VkMemoryPropertyFlags pf = lay.hostMp.memoryTypes[i].propertyFlags;
+                if ((pf & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0 &&
+                    (pf & (VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT | VK_MEMORY_PROPERTY_PROTECTED_BIT)) == 0) {
+                    lay.hasSyntheticDeviceLocal = true;
+                    lay.syntheticHostIdx = i;
+                    break;
                 }
             }
         }
+
+        if (lay.hasSyntheticDeviceLocal) {
+            lay.guestMp.memoryHeapCount = lay.hostMp.memoryHeapCount;
+            std::memcpy(lay.guestMp.memoryHeaps, lay.hostMp.memoryHeaps, sizeof(lay.hostMp.memoryHeaps));
+            lay.guestMp.memoryTypeCount = lay.hostMp.memoryTypeCount + 1;
+            lay.guestMp.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            lay.guestMp.memoryTypes[0].heapIndex = lay.hostMp.memoryTypes[lay.syntheticHostIdx].heapIndex;
+            for (uint32_t i = 0; i < lay.hostMp.memoryTypeCount; ++i) {
+                lay.guestMp.memoryTypes[i + 1] = lay.hostMp.memoryTypes[i];
+            }
+        } else {
+            lay.guestMp = lay.hostMp;
+        }
+        return lay;
+    }
+
+    static uint32_t remapMemTypeBitsToGuest(const GuestMemoryLayout& lay, uint32_t hostBits) {
+        if (!lay.hasSyntheticDeviceLocal) return hostBits;
+        return (hostBits << 1) | ((hostBits & (1u << lay.syntheticHostIdx)) ? 1u : 0u);
+    }
+
+    static bool remapMemTypeIndexToHost(
+        const GuestMemoryLayout& lay,
+        uint32_t guestIdx,
+        uint32_t& outHostIdx,
+        bool& outGuestHostVisible,
+        bool& outHostCoherent
+    ) {
+        if (lay.hasSyntheticDeviceLocal) {
+            if (guestIdx == 0) {
+                outHostIdx = lay.syntheticHostIdx;
+                outGuestHostVisible = false;
+                outHostCoherent = false;
+                return true;
+            }
+            if (guestIdx - 1 >= lay.hostMp.memoryTypeCount) return false;
+            outHostIdx = guestIdx - 1;
+        } else {
+            if (guestIdx >= lay.hostMp.memoryTypeCount) return false;
+            outHostIdx = guestIdx;
+        }
+        VkMemoryPropertyFlags pf = lay.hostMp.memoryTypes[outHostIdx].propertyFlags;
+        outGuestHostVisible = (pf & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+        outHostCoherent = (pf & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+        return true;
+    }
+
+    static bool buildAlignedMappedRange(
+        VkDeviceMemory mem,
+        VkDeviceSize memSize,
+        VkDeviceSize atomSize,
+        VkDeviceSize reqOffset,
+        VkDeviceSize reqSize,
+        VkMappedMemoryRange& outRange
+    ) {
+        if (reqOffset >= memSize) return false;
+        VkDeviceSize atom = std::max<VkDeviceSize>(1, atomSize);
+        VkDeviceSize alignedOff = (reqOffset / atom) * atom;
+        if (alignedOff >= memSize) return false;
+        VkDeviceSize alignedSize = VK_WHOLE_SIZE;
+        if (reqSize != VK_WHOLE_SIZE) {
+            VkDeviceSize rawEnd = (reqSize > memSize - reqOffset) ? memSize : (reqOffset + reqSize);
+            VkDeviceSize rem = rawEnd % atom;
+            VkDeviceSize alignedEnd = rem ? (rawEnd + (atom - rem)) : rawEnd;
+            if (alignedEnd >= memSize) {
+                alignedSize = VK_WHOLE_SIZE;
+            } else {
+                if (alignedEnd <= alignedOff) return false;
+                alignedSize = alignedEnd - alignedOff;
+            }
+        }
+        outRange = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem, alignedOff, alignedSize};
+        return true;
+    }
+
+    void markMemRangeGpuDirty(ClientSession& s, uint64_t memH, uint64_t start, uint64_t end) {
+        auto it = s.memories.find(memH);
+        if (it == s.memories.end()) return;
+        auto& mem = it->second;
+        if (!mem.shadowPtr || !mem.hostMapped) return;
+        uint64_t maxBytes = std::min<uint64_t>(mem.shadowSize, mem.size);
+        if (start >= maxBytes) return;
+        if (end > maxBytes) end = maxBytes;
+        if (start >= end) return;
+        mem.gpuDirtyRanges.emplace_back(start, end);
+        if (mem.gpuDirtyRanges.size() > 64) {
+            uint64_t minStart = mem.gpuDirtyRanges[0].first;
+            uint64_t maxEnd = mem.gpuDirtyRanges[0].second;
+            for (const auto& r : mem.gpuDirtyRanges) {
+                minStart = std::min(minStart, r.first);
+                maxEnd = std::max(maxEnd, r.second);
+            }
+            mem.gpuDirtyRanges.clear();
+            mem.gpuDirtyRanges.emplace_back(minStart, maxEnd);
+        }
+    }
+
+    void markBufferGpuDirty(ClientSession& s, uint64_t bufH, uint64_t relOffset, uint64_t relSize) {
+        auto it = s.bufferBindings.find(bufH);
+        if (it == s.bufferBindings.end()) return;
+        const auto& b = it->second;
+        if (relOffset > b.size) return;
+        uint64_t start = b.offset + relOffset;
+        uint64_t end = (relSize == VK_WHOLE_SIZE || relSize > b.size - relOffset)
+                           ? (b.offset + b.size)
+                           : (start + relSize);
+        markMemRangeGpuDirty(s, b.memHandle, start, end);
+    }
+
+    void markLinearImageGpuDirty(ClientSession& s, uint64_t imgH) {
+        if (s.optimalImages.find(imgH) != s.optimalImages.end()) return;
+        auto it = s.imageMemBindings.find(imgH);
+        if (it == s.imageMemBindings.end()) return;
+        markMemRangeGpuDirty(s, it->second, 0, UINT64_MAX);
+    }
+
+    void syncMemoryRangeHostToShadow(HostMemAlloc& m, uint64_t ds, uint64_t de) {
+        if (!m.shadowPtr || !m.hostMapped) return;
+        uint64_t maxBytes = std::min<uint64_t>(m.shadowSize, m.size);
+        if (ds >= maxBytes) return;
+        uint64_t segEnd = std::min<uint64_t>(de, maxBytes);
+        if (segEnd <= ds) return;
+
+        auto copySlice = [&](uint64_t s0, uint64_t s1) {
+            if (s1 <= s0) return;
+            uint8_t* shadowBase = static_cast<uint8_t*>(m.shadowPtr);
+            const uint8_t* hostBase = static_cast<const uint8_t*>(m.hostMapped);
+            if (m.lastFlushed.size() >= s1) {
+                constexpr size_t kPageSize = 4096;
+                uint64_t off = s0;
+                while (off < s1) {
+                    size_t chunk = static_cast<size_t>(std::min<uint64_t>(kPageSize, s1 - off));
+                    if (std::memcmp(shadowBase + off, m.lastFlushed.data() + off, chunk) == 0) {
+                        std::memcpy(shadowBase + off, hostBase + off, chunk);
+                        std::memcpy(m.lastFlushed.data() + off, hostBase + off, chunk);
+                    }
+                    off += chunk;
+                }
+            } else {
+                std::memcpy(shadowBase + s0, hostBase + s0, static_cast<size_t>(s1 - s0));
+            }
+        };
+
+        if (m.optimalImageBindings.empty()) {
+            copySlice(ds, segEnd);
+            return;
+        }
+        std::vector<std::pair<uint64_t, uint64_t>> excluded;
+        excluded.reserve(m.optimalImageBindings.size());
+        for (const auto& [_, rng] : m.optimalImageBindings) {
+            uint64_t os = std::max<uint64_t>(ds, rng.first);
+            uint64_t oe = std::min<uint64_t>(segEnd, rng.second);
+            if (oe > os) excluded.emplace_back(os, oe);
+        }
+        if (excluded.empty()) {
+            copySlice(ds, segEnd);
+            return;
+        }
+        std::sort(excluded.begin(), excluded.end());
+        uint64_t cur = ds;
+        for (const auto& [es, ee] : excluded) {
+            if (es > cur) copySlice(cur, es);
+            if (ee > cur) cur = ee;
+        }
+        if (cur < segEnd) copySlice(cur, segEnd);
     }
 
     void syncHostToShadow(ClientSession& s) {
         VkDevice dev = presenter.vkDevice();
         if (dev == VK_NULL_HANDLE) return;
         for (auto& [_, mem] : s.memories) {
-            if (mem.shadowPtr && mem.hostMapped) {
-                if (!mem.hostCoherent) {
-                    VkMappedMemoryRange rng{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem.mem, 0, VK_WHOLE_SIZE};
-                    vkInvalidateMappedMemoryRanges(dev, 1, &rng);
-                }
-                size_t copyBytes = std::min<size_t>(mem.shadowSize, static_cast<size_t>(mem.size));
-                std::memcpy(mem.shadowPtr, mem.hostMapped, copyBytes);
+            if (mem.gpuDirtyRanges.empty()) continue;
+            if (!mem.shadowPtr || !mem.hostMapped) {
+                mem.gpuDirtyRanges.clear();
+                continue;
             }
+            if (!mem.hostCoherent) {
+                VkMappedMemoryRange rng{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem.mem, 0, VK_WHOLE_SIZE};
+                vkInvalidateMappedMemoryRanges(dev, 1, &rng);
+            }
+            for (const auto& [ds, de] : mem.gpuDirtyRanges) {
+                syncMemoryRangeHostToShadow(mem, ds, de);
+            }
+            mem.gpuDirtyRanges.clear();
         }
     }
 
@@ -652,6 +878,7 @@ struct PocketLxGpuServer::Impl {
             for (auto& [_, sc] : s.swapchains) {
                 for (auto& img : sc.images) {
                     if (img.bufferToken) compositor.unregisterAhbBuffer(img.bufferToken);
+                    s.images.erase(img.imageHandle);
                     if (img.image != VK_NULL_HANDLE) vkDestroyImage(dev, img.image, nullptr);
                     if (img.mem != VK_NULL_HANDLE) vkFreeMemory(dev, img.mem, nullptr);
                     if (img.ahb) AHardwareBuffer_release(img.ahb);
@@ -704,11 +931,17 @@ struct PocketLxGpuServer::Impl {
         s.samplers.clear();
         s.imageViews.clear();
         s.images.clear();
+        s.optimalImages.clear();
+        s.imageMemBindings.clear();
         s.bufferViews.clear();
         s.buffers.clear();
+        s.bufferSizes.clear();
+        s.bufferBindings.clear();
+        s.storageBufferHandles.clear();
         s.queryPools.clear();
         s.events.clear();
         s.semaphores.clear();
+        s.timelineMaxSubmitted.clear();
         s.fences.clear();
         s.commandBuffers.clear();
         s.commandPools.clear();
@@ -727,6 +960,9 @@ struct PocketLxGpuServer::Impl {
         VkRenderPass activeRp = fallbackInh ? fallbackInh->renderPass : VK_NULL_HANDLE;
         uint32_t activeSubpass = fallbackInh ? fallbackInh->subpass : 0;
         VkFramebuffer activeFb = fallbackInh ? fallbackInh->framebuffer : VK_NULL_HANDLE;
+        bool hasBoundGraphicsPipeline = false;
+        bool inDynamicRendering = false;
+        bool hasBoundIndexBuffer = false;
 
         PayloadReader r(stream, streamLen);
         while (r.remaining() >= sizeof(GpuCmdStreamPacket)) {
@@ -778,6 +1014,9 @@ struct PocketLxGpuServer::Impl {
                     uint64_t pipeH = 0;
                     if (pr.readPod(bindPt) && pr.readPod(pipeH)) {
                         auto it = s.pipelines.find(pipeH);
+                        if (static_cast<VkPipelineBindPoint>(bindPt) == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+                            hasBoundGraphicsPipeline = (it != s.pipelines.end());
+                        }
                         if (it != s.pipelines.end()) {
                             vkCmdBindPipeline(cmd, static_cast<VkPipelineBindPoint>(bindPt), it->second);
                         }
@@ -869,6 +1108,7 @@ struct PocketLxGpuServer::Impl {
                     uint32_t idxType = 0;
                     if (pr.readPod(bufH) && pr.readPod(off) && pr.readPod(idxType)) {
                         auto it = s.buffers.find(bufH);
+                        hasBoundIndexBuffer = (it != s.buffers.end());
                         if (it != s.buffers.end()) {
                             vkCmdBindIndexBuffer(cmd, it->second, off, static_cast<VkIndexType>(idxType));
                         }
@@ -908,7 +1148,11 @@ struct PocketLxGpuServer::Impl {
                 case CMD_DRAW: {
                     uint32_t vc = 0, ic = 0, fv = 0, fi = 0;
                     if (pr.readPod(vc) && pr.readPod(ic) && pr.readPod(fv) && pr.readPod(fi)) {
-                        vkCmdDraw(cmd, vc, ic, fv, fi);
+                        if (hasBoundGraphicsPipeline && (isSecondary || activeRp != VK_NULL_HANDLE || inDynamicRendering)) {
+                            vkCmdDraw(cmd, vc, ic, fv, fi);
+                        } else {
+                            LOGW("Skipping CMD_DRAW without bound pipeline or active render pass");
+                        }
                     }
                     break;
                 }
@@ -916,13 +1160,23 @@ struct PocketLxGpuServer::Impl {
                     uint32_t ic = 0, inst = 0, fi = 0, fiInst = 0;
                     int32_t vo = 0;
                     if (pr.readPod(ic) && pr.readPod(inst) && pr.readPod(fi) && pr.readPod(vo) && pr.readPod(fiInst)) {
-                        vkCmdDrawIndexed(cmd, ic, inst, fi, vo, fiInst);
+                        if (hasBoundGraphicsPipeline && hasBoundIndexBuffer &&
+                            (isSecondary || activeRp != VK_NULL_HANDLE || inDynamicRendering)) {
+                            vkCmdDrawIndexed(cmd, ic, inst, fi, vo, fiInst);
+                        } else {
+                            LOGW("Skipping CMD_DRAW_INDEXED without bound pipeline/indexBuffer or active render pass");
+                        }
                     }
                     break;
                 }
                 case CMD_DISPATCH: {
                     uint32_t x = 1, y = 1, z = 1;
-                    if (pr.readPod(x) && pr.readPod(y) && pr.readPod(z)) vkCmdDispatch(cmd, x, y, z);
+                    if (pr.readPod(x) && pr.readPod(y) && pr.readPod(z)) {
+                        vkCmdDispatch(cmd, x, y, z);
+                        for (const auto& [sbh, _] : s.storageBufferHandles) {
+                            markBufferGpuDirty(s, sbh, 0, VK_WHOLE_SIZE);
+                        }
+                    }
                     break;
                 }
                 case CMD_COPY_BUFFER: {
@@ -935,6 +1189,9 @@ struct PocketLxGpuServer::Impl {
                             auto dit = s.buffers.find(dstH);
                             if (sit != s.buffers.end() && dit != s.buffers.end()) {
                                 vkCmdCopyBuffer(cmd, sit->second, dit->second, count, regs.data());
+                                for (const auto& reg : regs) {
+                                    markBufferGpuDirty(s, dstH, reg.dstOffset, reg.size);
+                                }
                             }
                         }
                     }
@@ -951,6 +1208,7 @@ struct PocketLxGpuServer::Impl {
                             if (bit != s.buffers.end() && iit != s.images.end()) {
                                 vkCmdCopyBufferToImage(cmd, bit->second, iit->second,
                                                        static_cast<VkImageLayout>(layout), count, regs.data());
+                                markLinearImageGpuDirty(s, imgH);
                             }
                         }
                     }
@@ -967,6 +1225,7 @@ struct PocketLxGpuServer::Impl {
                             if (iit != s.images.end() && bit != s.buffers.end()) {
                                 vkCmdCopyImageToBuffer(cmd, iit->second, static_cast<VkImageLayout>(layout),
                                                        bit->second, count, regs.data());
+                                markBufferGpuDirty(s, bufH, 0, VK_WHOLE_SIZE);
                             }
                         }
                     }
@@ -983,6 +1242,7 @@ struct PocketLxGpuServer::Impl {
                             if (sit != s.images.end() && dit != s.images.end()) {
                                 vkCmdCopyImage(cmd, sit->second, static_cast<VkImageLayout>(srcL),
                                                dit->second, static_cast<VkImageLayout>(dstL), count, regs.data());
+                                markLinearImageGpuDirty(s, dstH);
                             }
                         }
                     }
@@ -1001,6 +1261,7 @@ struct PocketLxGpuServer::Impl {
                                 vkCmdBlitImage(cmd, sit->second, static_cast<VkImageLayout>(srcL),
                                                dit->second, static_cast<VkImageLayout>(dstL),
                                                count, regs.data(), static_cast<VkFilter>(filter));
+                                markLinearImageGpuDirty(s, dstH);
                             }
                         }
                     }
@@ -1016,6 +1277,7 @@ struct PocketLxGpuServer::Impl {
                             auto iit = s.images.find(imgH);
                             if (iit != s.images.end()) {
                                 vkCmdClearColorImage(cmd, iit->second, static_cast<VkImageLayout>(layout), &color, count, rngs.data());
+                                markLinearImageGpuDirty(s, imgH);
                             }
                         }
                     }
@@ -1140,7 +1402,10 @@ struct PocketLxGpuServer::Impl {
                     uint32_t data = 0;
                     if (pr.readPod(bufH) && pr.readPod(offset) && pr.readPod(size) && pr.readPod(data)) {
                         auto it = s.buffers.find(bufH);
-                        if (it != s.buffers.end()) vkCmdFillBuffer(cmd, it->second, offset, size, data);
+                        if (it != s.buffers.end()) {
+                            vkCmdFillBuffer(cmd, it->second, offset, size, data);
+                            markBufferGpuDirty(s, bufH, offset, size);
+                        }
                     }
                     break;
                 }
@@ -1149,7 +1414,10 @@ struct PocketLxGpuServer::Impl {
                     if (pr.readPod(bufH) && pr.readPod(offset) && pr.readPod(size) && size <= 65536) {
                         const uint8_t* ptr = pr.ptr(static_cast<size_t>(size));
                         auto it = s.buffers.find(bufH);
-                        if (ptr && it != s.buffers.end()) vkCmdUpdateBuffer(cmd, it->second, offset, size, ptr);
+                        if (ptr && it != s.buffers.end()) {
+                            vkCmdUpdateBuffer(cmd, it->second, offset, size, ptr);
+                            markBufferGpuDirty(s, bufH, offset, size);
+                        }
                     }
                     break;
                 }
@@ -1201,6 +1469,7 @@ struct PocketLxGpuServer::Impl {
                         if (qit != s.queryPools.end() && bit != s.buffers.end()) {
                             vkCmdCopyQueryPoolResults(cmd, qit->second, first, cnt,
                                                       bit->second, dstOff, stride, flags);
+                            markBufferGpuDirty(s, dstBufH, dstOff, VK_WHOLE_SIZE);
                         }
                     }
                     break;
@@ -1211,7 +1480,11 @@ struct PocketLxGpuServer::Impl {
                     if (pr.readPod(bufH) && pr.readPod(offset) && pr.readPod(drawCnt) && pr.readPod(stride)) {
                         auto bit = s.buffers.find(bufH);
                         if (bit != s.buffers.end()) {
-                            vkCmdDrawIndirect(cmd, bit->second, offset, drawCnt, stride);
+                            if (hasBoundGraphicsPipeline && (isSecondary || activeRp != VK_NULL_HANDLE || inDynamicRendering)) {
+                                vkCmdDrawIndirect(cmd, bit->second, offset, drawCnt, stride);
+                            } else {
+                                LOGW("Skipping CMD_DRAW without bound pipeline or active render pass");
+                            }
                         }
                     }
                     break;
@@ -1222,7 +1495,12 @@ struct PocketLxGpuServer::Impl {
                     if (pr.readPod(bufH) && pr.readPod(offset) && pr.readPod(drawCnt) && pr.readPod(stride)) {
                         auto bit = s.buffers.find(bufH);
                         if (bit != s.buffers.end()) {
-                            vkCmdDrawIndexedIndirect(cmd, bit->second, offset, drawCnt, stride);
+                            if (hasBoundGraphicsPipeline && hasBoundIndexBuffer &&
+                                (isSecondary || activeRp != VK_NULL_HANDLE || inDynamicRendering)) {
+                                vkCmdDrawIndexedIndirect(cmd, bit->second, offset, drawCnt, stride);
+                            } else {
+                                LOGW("Skipping CMD_DRAW_INDEXED without bound pipeline/indexBuffer or active render pass");
+                            }
                         }
                     }
                     break;
@@ -1233,6 +1511,9 @@ struct PocketLxGpuServer::Impl {
                         auto bit = s.buffers.find(bufH);
                         if (bit != s.buffers.end()) {
                             vkCmdDispatchIndirect(cmd, bit->second, offset);
+                            for (const auto& [sbh, _] : s.storageBufferHandles) {
+                                markBufferGpuDirty(s, sbh, 0, VK_WHOLE_SIZE);
+                            }
                         }
                     }
                     break;
@@ -1282,6 +1563,7 @@ struct PocketLxGpuServer::Impl {
                                 vkCmdResolveImage(cmd, sit->second, static_cast<VkImageLayout>(srcL),
                                                   dit->second, static_cast<VkImageLayout>(dstL),
                                                   cnt, regs.data());
+                                markLinearImageGpuDirty(s, dstH);
                             }
                         }
                     }
@@ -1551,6 +1833,7 @@ struct PocketLxGpuServer::Impl {
                             ri.pDepthAttachment = hasDepth ? &depthAtt : nullptr;
                             ri.pStencilAttachment = hasStencil ? &stencilAtt : nullptr;
                             procs.cmdBeginRendering(cmd, &ri);
+                            inDynamicRendering = true;
                         }
                     }
                     break;
@@ -1559,6 +1842,7 @@ struct PocketLxGpuServer::Impl {
                     if (procs.cmdEndRendering) {
                         procs.cmdEndRendering(cmd);
                     }
+                    inDynamicRendering = false;
                     break;
                 }
                 default:
@@ -1616,14 +1900,19 @@ struct PocketLxGpuServer::Impl {
             case OP_GET_PHYSDEV_FEATURES: {
                 VkPhysicalDeviceFeatures feats{};
                 vkGetPhysicalDeviceFeatures(pd, &feats);
+                // Mesa 24.0 Zink synthesizes a provoking-vertex geometry shader with
+                // duplicate Input BuiltIn PrimitiveId variables when geometryShader is
+                // enabled without VK_EXT_provoking_vertex, causing Mali's SPIR-V
+                // compiler to abort inside vkCreateGraphicsPipelines.
+                feats.geometryShader = VK_FALSE;
+                feats.shaderTessellationAndGeometryPointSize = VK_FALSE;
                 w.writePod(feats);
                 outRespBytes = w.bytesWritten();
                 return VK_SUCCESS;
             }
             case OP_GET_PHYSDEV_MEM_PROPS: {
-                VkPhysicalDeviceMemoryProperties mp{};
-                vkGetPhysicalDeviceMemoryProperties(pd, &mp);
-                w.writePod(mp);
+                GuestMemoryLayout lay = getGuestMemoryLayout(pd);
+                w.writePod(lay.guestMp);
                 outRespBytes = w.bytesWritten();
                 return VK_SUCCESS;
             }
@@ -1758,18 +2047,17 @@ struct PocketLxGpuServer::Impl {
                 GpuAllocMemoryReq req{};
                 if (!r.readPod(req)) return VK_ERROR_VALIDATION_FAILED_EXT;
 
-                VkPhysicalDeviceMemoryProperties mp{};
-                vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+                GuestMemoryLayout lay = getGuestMemoryLayout(pd);
+                uint32_t hostIdx = 0;
                 bool hostVisible = false;
                 bool hostCoherent = false;
-                if (req.memory_type_index < mp.memoryTypeCount) {
-                    auto pf = mp.memoryTypes[req.memory_type_index].propertyFlags;
-                    hostVisible = (pf & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
-                    hostCoherent = (pf & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+                if (!remapMemTypeIndexToHost(lay, req.memory_type_index, hostIdx, hostVisible, hostCoherent)) {
+                    for (int fd : reqFds) if (fd >= 0) ::close(fd);
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
 
                 VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr,
-                                        req.allocation_size, req.memory_type_index};
+                                        req.allocation_size, hostIdx};
                 VkDeviceMemory mem = VK_NULL_HANDLE;
                 VkResult res = vkAllocateMemory(dev, &ai, nullptr, &mem);
                 if (res != VK_SUCCESS) {
@@ -1782,7 +2070,7 @@ struct PocketLxGpuServer::Impl {
                 alloc.size = req.allocation_size;
                 alloc.hostCoherent = hostCoherent;
 
-                if (req.has_memfd && !reqFds.empty() && reqFds[0] >= 0) {
+                if (hostVisible && req.has_memfd && !reqFds.empty() && reqFds[0] >= 0) {
                     alloc.memfd = reqFds[0];
                     reqFds[0] = -1;
                     alloc.shadowSize = static_cast<size_t>(req.memfd_size ? req.memfd_size : req.allocation_size);
@@ -1790,13 +2078,21 @@ struct PocketLxGpuServer::Impl {
                     if (alloc.shadowPtr == MAP_FAILED) {
                         alloc.shadowPtr = nullptr;
                     }
-                    if (hostVisible) {
-                        vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, &alloc.hostMapped);
-                        if (alloc.shadowPtr && alloc.hostMapped) {
-                            size_t copyBytes = std::min<size_t>(alloc.shadowSize, static_cast<size_t>(alloc.size));
-                            std::memcpy(alloc.hostMapped, alloc.shadowPtr, copyBytes);
+                    vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, &alloc.hostMapped);
+                    if (alloc.shadowPtr && alloc.hostMapped) {
+                        size_t trackBytes = std::min<size_t>(alloc.shadowSize, static_cast<size_t>(alloc.size));
+                        alloc.lastFlushed.resize(trackBytes, 0);
+                        std::memset(alloc.hostMapped, 0, trackBytes);
+                        if (!alloc.hostCoherent) {
+                            VkMappedMemoryRange initRng{};
+                            if (buildAlignedMappedRange(alloc.mem, alloc.size, lay.nonCoherentAtomSize,
+                                                        0, trackBytes, initRng)) {
+                                vkFlushMappedMemoryRanges(dev, 1, &initRng);
+                            }
                         }
                     }
+                } else {
+                    for (int fd : reqFds) if (fd >= 0) ::close(fd);
                 }
 
                 uint64_t h = s.nextHandle++;
@@ -1822,7 +2118,9 @@ struct PocketLxGpuServer::Impl {
             case OP_FLUSH_MEM_RANGES: {
                 uint32_t count = 0;
                 if (!r.readPod(count)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                GuestMemoryLayout lay = getGuestMemoryLayout(pd);
                 std::vector<VkMappedMemoryRange> vkRanges;
+                std::vector<std::pair<uint64_t, uint64_t>> excluded;
                 for (uint32_t i = 0; i < count; ++i) {
                     GpuMemRange rng{};
                     if (!r.readPod(rng)) break;
@@ -1832,11 +2130,68 @@ struct PocketLxGpuServer::Impl {
                     if (m.shadowPtr && m.hostMapped && rng.offset < m.shadowSize && rng.offset < m.size) {
                         size_t maxAvail = std::min(m.shadowSize, static_cast<size_t>(m.size)) - static_cast<size_t>(rng.offset);
                         size_t copySz = (rng.size == VK_WHOLE_SIZE) ? maxAvail : std::min(static_cast<size_t>(rng.size), maxAvail);
-                        std::memcpy(static_cast<uint8_t*>(m.hostMapped) + rng.offset,
-                                    static_cast<const uint8_t*>(m.shadowPtr) + rng.offset,
-                                    copySz);
+                        uint64_t copyStart = rng.offset;
+                        uint64_t copyEnd = copyStart + copySz;
+                        std::vector<std::pair<uint64_t, uint64_t>> dirtyIntervals;
+                        auto flushSubRange = [&](uint64_t segStart, uint64_t segEnd) {
+                            if (segEnd <= segStart) return;
+                            const uint8_t* srcBase = static_cast<const uint8_t*>(m.shadowPtr);
+                            uint8_t* dstBase = static_cast<uint8_t*>(m.hostMapped);
+                            if (m.lastFlushed.size() >= segEnd) {
+                                constexpr size_t kPageSize = 4096;
+                                uint64_t off = segStart;
+                                while (off < segEnd) {
+                                    size_t chunk = static_cast<size_t>(std::min<uint64_t>(kPageSize, segEnd - off));
+                                    if (std::memcmp(srcBase + off, m.lastFlushed.data() + off, chunk) != 0) {
+                                        std::memcpy(dstBase + off, srcBase + off, chunk);
+                                        std::memcpy(m.lastFlushed.data() + off, srcBase + off, chunk);
+                                        if (!dirtyIntervals.empty() && dirtyIntervals.back().second == off) {
+                                            dirtyIntervals.back().second = off + chunk;
+                                        } else {
+                                            dirtyIntervals.emplace_back(off, off + chunk);
+                                        }
+                                    }
+                                    off += chunk;
+                                }
+                            } else {
+                                size_t len = static_cast<size_t>(segEnd - segStart);
+                                std::memcpy(dstBase + segStart, srcBase + segStart, len);
+                                dirtyIntervals.emplace_back(segStart, segEnd);
+                            }
+                        };
+                        if (m.optimalImageBindings.empty()) {
+                            flushSubRange(copyStart, copyEnd);
+                        } else {
+                            excluded.clear();
+                            for (const auto& [_, optRng] : m.optimalImageBindings) {
+                                uint64_t os = std::max<uint64_t>(copyStart, optRng.first);
+                                uint64_t oe = std::min<uint64_t>(copyEnd, optRng.second);
+                                if (oe > os) excluded.emplace_back(os, oe);
+                            }
+                            if (excluded.empty()) {
+                                flushSubRange(copyStart, copyEnd);
+                            } else {
+                                std::sort(excluded.begin(), excluded.end());
+                                uint64_t cur = copyStart;
+                                for (const auto& [es, ee] : excluded) {
+                                    if (es > cur) {
+                                        flushSubRange(cur, es);
+                                    }
+                                    if (ee > cur) cur = ee;
+                                }
+                                if (cur < copyEnd) {
+                                    flushSubRange(cur, copyEnd);
+                                }
+                            }
+                        }
                         if (!m.hostCoherent) {
-                            vkRanges.push_back({VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, m.mem, rng.offset, rng.size});
+                            for (const auto& [ds, de] : dirtyIntervals) {
+                                VkMappedMemoryRange alignedRng{};
+                                if (buildAlignedMappedRange(m.mem, m.size, lay.nonCoherentAtomSize,
+                                                            ds, de - ds, alignedRng)) {
+                                    vkRanges.push_back(alignedRng);
+                                }
+                            }
                         }
                     }
                 }
@@ -1848,6 +2203,7 @@ struct PocketLxGpuServer::Impl {
             case OP_INVALIDATE_MEM_RANGES: {
                 uint32_t count = 0;
                 if (!r.readPod(count)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                GuestMemoryLayout lay = getGuestMemoryLayout(pd);
                 std::vector<GpuMemRange> ranges(count);
                 for (uint32_t i = 0; i < count; ++i) {
                     if (!r.readPod(ranges[i])) return VK_ERROR_VALIDATION_FAILED_EXT;
@@ -1855,8 +2211,13 @@ struct PocketLxGpuServer::Impl {
                 std::vector<VkMappedMemoryRange> vkRanges;
                 for (const auto& rng : ranges) {
                     auto it = s.memories.find(rng.memory_handle);
-                    if (it != s.memories.end() && !it->second.hostCoherent) {
-                        vkRanges.push_back({VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, it->second.mem, rng.offset, rng.size});
+                    if (it != s.memories.end() &&
+                        !it->second.gpuDirtyRanges.empty() && !it->second.hostCoherent) {
+                        VkMappedMemoryRange alignedRng{};
+                        if (buildAlignedMappedRange(it->second.mem, it->second.size, lay.nonCoherentAtomSize,
+                                                    rng.offset, rng.size, alignedRng)) {
+                            vkRanges.push_back(alignedRng);
+                        }
                     }
                 }
                 if (!vkRanges.empty()) {
@@ -1866,12 +2227,19 @@ struct PocketLxGpuServer::Impl {
                     auto it = s.memories.find(rng.memory_handle);
                     if (it == s.memories.end()) continue;
                     auto& m = it->second;
+                    if (m.gpuDirtyRanges.empty()) continue;
                     if (m.shadowPtr && m.hostMapped && rng.offset < m.shadowSize && rng.offset < m.size) {
-                        size_t maxAvail = std::min(m.shadowSize, static_cast<size_t>(m.size)) - static_cast<size_t>(rng.offset);
-                        size_t copySz = (rng.size == VK_WHOLE_SIZE) ? maxAvail : std::min(static_cast<size_t>(rng.size), maxAvail);
-                        std::memcpy(static_cast<uint8_t*>(m.shadowPtr) + rng.offset,
-                                    static_cast<const uint8_t*>(m.hostMapped) + rng.offset,
-                                    copySz);
+                        uint64_t maxBytes = std::min<uint64_t>(m.shadowSize, m.size);
+                        uint64_t rngEnd = (rng.size == VK_WHOLE_SIZE || rng.size > maxBytes - rng.offset)
+                                              ? maxBytes
+                                              : (rng.offset + rng.size);
+                        for (const auto& [ds, de] : m.gpuDirtyRanges) {
+                            uint64_t cs = std::max<uint64_t>(rng.offset, ds);
+                            uint64_t ce = std::min<uint64_t>(rngEnd, std::min<uint64_t>(de, maxBytes));
+                            if (ce > cs) {
+                                syncMemoryRangeHostToShadow(m, cs, ce);
+                            }
+                        }
                     }
                 }
                 return VK_SUCCESS;
@@ -1893,6 +2261,7 @@ struct PocketLxGpuServer::Impl {
                 if (res != VK_SUCCESS) return res;
                 uint64_t h = s.nextHandle++;
                 s.buffers[h] = buf;
+                s.bufferSizes[h] = ci.size;
                 w.writePod(h);
                 outRespBytes = w.bytesWritten();
                 return VK_SUCCESS;
@@ -1904,6 +2273,9 @@ struct PocketLxGpuServer::Impl {
                     if (it != s.buffers.end()) {
                         vkDestroyBuffer(dev, it->second, nullptr);
                         s.buffers.erase(it);
+                        s.bufferSizes.erase(bh);
+                        s.bufferBindings.erase(bh);
+                        s.storageBufferHandles.erase(bh);
                     }
                 }
                 return VK_SUCCESS;
@@ -1915,6 +2287,7 @@ struct PocketLxGpuServer::Impl {
                 if (it == s.buffers.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                 VkMemoryRequirements mr{};
                 vkGetBufferMemoryRequirements(dev, it->second, &mr);
+                mr.memoryTypeBits = remapMemTypeBitsToGuest(getGuestMemoryLayout(pd), mr.memoryTypeBits);
                 w.writePod(mr);
                 outRespBytes = w.bytesWritten();
                 return VK_SUCCESS;
@@ -1925,7 +2298,12 @@ struct PocketLxGpuServer::Impl {
                 auto bit = s.buffers.find(bh);
                 auto mit = s.memories.find(mh);
                 if (bit == s.buffers.end() || mit == s.memories.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
-                return vkBindBufferMemory(dev, bit->second, mit->second.mem, off);
+                VkResult res = vkBindBufferMemory(dev, bit->second, mit->second.mem, off);
+                if (res == VK_SUCCESS) {
+                    uint64_t bsz = s.bufferSizes.count(bh) ? s.bufferSizes[bh] : mit->second.size;
+                    s.bufferBindings[bh] = {mh, off, bsz};
+                }
+                return res;
             }
             case OP_CREATE_BUFFER_VIEW: {
                 uint64_t bh = 0, off = 0, rng = 0;
@@ -1972,6 +2350,9 @@ struct PocketLxGpuServer::Impl {
                 if (res != VK_SUCCESS) return res;
                 uint64_t h = s.nextHandle++;
                 s.images[h] = img;
+                if (ci.tiling == VK_IMAGE_TILING_OPTIMAL) {
+                    s.optimalImages[h] = true;
+                }
                 w.writePod(h);
                 outRespBytes = w.bytesWritten();
                 return VK_SUCCESS;
@@ -1979,10 +2360,31 @@ struct PocketLxGpuServer::Impl {
             case OP_DESTROY_IMAGE: {
                 uint64_t ih = 0;
                 if (r.readPod(ih)) {
-                    auto it = s.images.find(ih);
-                    if (it != s.images.end()) {
-                        vkDestroyImage(dev, it->second, nullptr);
-                        s.images.erase(it);
+                    bool isSwapchainImg = false;
+                    for (const auto& [_, sc] : s.swapchains) {
+                        for (const auto& scImg : sc.images) {
+                            if (scImg.imageHandle == ih) {
+                                isSwapchainImg = true;
+                                break;
+                            }
+                        }
+                        if (isSwapchainImg) break;
+                    }
+                    if (!isSwapchainImg) {
+                        auto it = s.images.find(ih);
+                        if (it != s.images.end()) {
+                            auto bindIt = s.imageMemBindings.find(ih);
+                            if (bindIt != s.imageMemBindings.end()) {
+                                auto mit = s.memories.find(bindIt->second);
+                                if (mit != s.memories.end()) {
+                                    mit->second.optimalImageBindings.erase(ih);
+                                }
+                                s.imageMemBindings.erase(bindIt);
+                            }
+                            vkDestroyImage(dev, it->second, nullptr);
+                            s.images.erase(it);
+                            s.optimalImages.erase(ih);
+                        }
                     }
                 }
                 return VK_SUCCESS;
@@ -1994,6 +2396,7 @@ struct PocketLxGpuServer::Impl {
                 if (it == s.images.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                 VkMemoryRequirements mr{};
                 vkGetImageMemoryRequirements(dev, it->second, &mr);
+                mr.memoryTypeBits = remapMemTypeBitsToGuest(getGuestMemoryLayout(pd), mr.memoryTypeBits);
                 w.writePod(mr);
                 outRespBytes = w.bytesWritten();
                 return VK_SUCCESS;
@@ -2004,7 +2407,17 @@ struct PocketLxGpuServer::Impl {
                 auto iit = s.images.find(ih);
                 auto mit = s.memories.find(mh);
                 if (iit == s.images.end() || mit == s.memories.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
-                return vkBindImageMemory(dev, iit->second, mit->second.mem, off);
+                if (s.optimalImages.find(ih) != s.optimalImages.end()) {
+                    VkMemoryRequirements mr{};
+                    vkGetImageMemoryRequirements(dev, iit->second, &mr);
+                    uint64_t end = (mr.size > UINT64_MAX - off) ? UINT64_MAX : (off + mr.size);
+                    mit->second.optimalImageBindings[ih] = {off, end};
+                }
+                VkResult res = vkBindImageMemory(dev, iit->second, mit->second.mem, off);
+                if (res == VK_SUCCESS) {
+                    s.imageMemBindings[ih] = mh;
+                }
+                return res;
             }
             case OP_GET_IMAGE_SUBRESOURCE_LAYOUT: {
                 uint64_t ih = 0;
@@ -2186,7 +2599,7 @@ struct PocketLxGpuServer::Impl {
             }
             case OP_CREATE_DESCRIPTOR_POOL: {
                 uint32_t flags = 0, maxSets = 0, psCnt = 0;
-                if (!r.readPod(flags) || !r.readPod(maxSets) || !r.readPod(psCnt) || psCnt > 32) {
+                if (!r.readPod(flags) || !r.readPod(maxSets) || !r.readPod(psCnt) || psCnt > 128) {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
                 std::vector<VkDescriptorPoolSize> sizes(psCnt);
@@ -2226,7 +2639,10 @@ struct PocketLxGpuServer::Impl {
             case OP_ALLOC_DESCRIPTOR_SETS: {
                 uint64_t poolH = 0;
                 uint32_t cnt = 0;
-                if (!r.readPod(poolH) || !r.readPod(cnt) || cnt == 0 || cnt > 64) return VK_ERROR_VALIDATION_FAILED_EXT;
+                if (!r.readPod(poolH) || !r.readPod(cnt) || cnt == 0 || cnt > 4096 ||
+                    static_cast<size_t>(cnt) * sizeof(uint64_t) > respCap) {
+                    return VK_ERROR_VALIDATION_FAILED_EXT;
+                }
                 auto pit = s.descPools.find(poolH);
                 if (pit == s.descPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                 std::vector<VkDescriptorSetLayout> layouts(cnt);
@@ -2253,7 +2669,7 @@ struct PocketLxGpuServer::Impl {
             case OP_FREE_DESCRIPTOR_SETS: {
                 uint64_t poolH = 0;
                 uint32_t cnt = 0;
-                if (!r.readPod(poolH) || !r.readPod(cnt) || cnt > 64) return VK_ERROR_VALIDATION_FAILED_EXT;
+                if (!r.readPod(poolH) || !r.readPod(cnt) || cnt > 4096) return VK_ERROR_VALIDATION_FAILED_EXT;
                 auto pit = s.descPools.find(poolH);
                 if (pit == s.descPools.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                 std::vector<VkDescriptorSet> sets;
@@ -2274,7 +2690,7 @@ struct PocketLxGpuServer::Impl {
             }
             case OP_UPDATE_DESCRIPTOR_SETS: {
                 uint32_t writeCnt = 0;
-                if (!r.readPod(writeCnt) || writeCnt > 256) return VK_ERROR_VALIDATION_FAILED_EXT;
+                if (!r.readPod(writeCnt) || writeCnt > 4096) return VK_ERROR_VALIDATION_FAILED_EXT;
                 const bool nativeRob2 = hasEnabledDeviceExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
                 std::vector<VkWriteDescriptorSet> writes(writeCnt);
                 std::vector<std::vector<VkDescriptorImageInfo>> imgInfos(writeCnt);
@@ -2287,7 +2703,7 @@ struct PocketLxGpuServer::Impl {
                     wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                     if (!r.readPod(dstSetH) || !r.readPod(wr.dstBinding) || !r.readPod(wr.dstArrayElement) ||
                         !r.readPod(wr.descriptorCount) || !r.readPod(wr.descriptorType) || !r.readPod(kind) ||
-                        wr.descriptorCount > 64) {
+                        wr.descriptorCount > 1024) {
                         return VK_ERROR_VALIDATION_FAILED_EXT;
                     }
                     auto sit = s.descSets.find(dstSetH);
@@ -2327,6 +2743,10 @@ struct PocketLxGpuServer::Impl {
                             auto bit = s.buffers.find(bufH);
                             if (bit != s.buffers.end()) {
                                 bufInfos[i][j].buffer = bit->second;
+                                if (wr.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                                    wr.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+                                    s.storageBufferHandles[bufH] = true;
+                                }
                             } else if (!nativeRob2 && bufH == 0 && ensureNullResources(s)) {
                                 bufInfos[i][j].buffer = s.nullBuffer;
                                 bufInfos[i][j].offset = 0;
@@ -2506,7 +2926,7 @@ struct PocketLxGpuServer::Impl {
             case OP_CREATE_COMPUTE_PIPELINES: {
                 uint64_t cacheH = 0;
                 uint32_t count = 0;
-                if (!r.readPod(cacheH) || !r.readPod(count) || count == 0 || count > 32) {
+                if (!r.readPod(cacheH) || !r.readPod(count) || count == 0 || count > 64) {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
                 VkPipelineCache pc = VK_NULL_HANDLE;
@@ -2551,7 +2971,7 @@ struct PocketLxGpuServer::Impl {
             case OP_CREATE_GRAPHICS_PIPELINES: {
                 uint64_t cacheH = 0;
                 uint32_t count = 0;
-                if (!r.readPod(cacheH) || !r.readPod(count) || count == 0 || count > 16) {
+                if (!r.readPod(cacheH) || !r.readPod(count) || count == 0 || count > 64) {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
                 VkPipelineCache pc = VK_NULL_HANDLE;
@@ -2569,7 +2989,7 @@ struct PocketLxGpuServer::Impl {
                     uint32_t flags = 0, stageCnt = 0, vbCnt = 0, vaCnt = 0, vpCnt = 0, scCnt = 0, vpDataCnt = 0, scDataCnt = 0, cbCnt = 0, dynCnt = 0;
                     uint64_t layoutH = 0, rpH = 0;
                     uint32_t subpass = 0;
-                    if (!r.readPod(flags) || !r.readPod(stageCnt) || stageCnt > 8) { cleanupCreated(); return VK_ERROR_VALIDATION_FAILED_EXT; }
+                    if (!r.readPod(flags) || !r.readPod(stageCnt) || stageCnt == 0 || stageCnt > 8) { cleanupCreated(); return VK_ERROR_VALIDATION_FAILED_EXT; }
                     std::vector<VkPipelineShaderStageCreateInfo> stages(stageCnt);
                     std::vector<std::string> names(stageCnt);
                     for (uint32_t i = 0; i < stageCnt; ++i) {
@@ -2630,6 +3050,9 @@ struct PocketLxGpuServer::Impl {
                     if (!r.readPod(ms.rasterizationSamples) || !r.readPod(ms.sampleShadingEnable) || !r.readPod(ms.minSampleShading)) {
                         cleanupCreated();
                         return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
+                    if (ms.rasterizationSamples == 0) {
+                        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
                     }
 
                     VkPipelineDepthStencilStateCreateInfo ds{};
@@ -2720,6 +3143,9 @@ struct PocketLxGpuServer::Impl {
                     VkPipeline pipe = VK_NULL_HANDLE;
                     VkResult res = vkCreateGraphicsPipelines(dev, pc, 1, &gpCi, nullptr, &pipe);
                     if (res != VK_SUCCESS) {
+                        LOGW("vkCreateGraphicsPipelines failed res=%d stageCnt=%u rpH=%llu hasDynRen=%u cbCnt=%u dynCnt=%u vbCnt=%u vaCnt=%u topology=%u",
+                             static_cast<int>(res), stageCnt, static_cast<unsigned long long>(rpH),
+                             hasDynRen, cbCnt, dynCnt, vbCnt, vaCnt, static_cast<unsigned int>(ia.topology));
                         cleanupCreated();
                         return res;
                     }
@@ -2781,7 +3207,7 @@ struct PocketLxGpuServer::Impl {
             case OP_ALLOC_COMMAND_BUFFERS: {
                 uint64_t poolH = 0;
                 uint32_t level = 0, cnt = 0;
-                if (!r.readPod(poolH) || !r.readPod(level) || !r.readPod(cnt) || cnt == 0 || cnt > 128) {
+                if (!r.readPod(poolH) || !r.readPod(level) || !r.readPod(cnt) || cnt == 0 || cnt > 1024) {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
                 auto pit = s.commandPools.find(poolH);
@@ -2820,8 +3246,10 @@ struct PocketLxGpuServer::Impl {
                 return VK_SUCCESS;
             }
             case OP_SUBMIT_CMD_BUFS: {
-                // Flush shadow memfd ranges -> host VkDeviceMemory before GPU executes
-                syncShadowToHost(s);
+                // Guest ICD flushes only guest-mapped memories via OP_FLUSH_MEM_RANGES
+                // before submit/present/unmap. Unconditionally copying unmapped shadow
+                // memfds over host VkDeviceMemory overwrites GPU-uploaded textures with
+                // zeros on unified-memory GPUs where DEVICE_LOCAL is also HOST_VISIBLE.
 
                 uint64_t queueH = 0, fenceH = 0;
                 uint32_t submitCount = 0;
@@ -2845,6 +3273,7 @@ struct PocketLxGpuServer::Impl {
                 std::vector<VkSubmitInfo> submits(submitCount);
                 std::vector<VkTimelineSemaphoreSubmitInfo> tlInfos(submitCount);
                 std::vector<std::vector<VkSemaphore>> waitSems(submitCount), sigSems(submitCount);
+                std::vector<std::vector<uint64_t>> sigSemHandles(submitCount);
                 std::vector<std::vector<VkPipelineStageFlags>> waitStages(submitCount);
                 std::vector<std::vector<uint64_t>> waitVals(submitCount), sigVals(submitCount);
                 std::vector<std::vector<VkCommandBuffer>> cmdBufLists(submitCount);
@@ -2885,9 +3314,11 @@ struct PocketLxGpuServer::Impl {
                         cmdBufLists[i].push_back(hostCb);
                     }
                     sigSems[i].resize(sCnt);
+                    sigSemHandles[i].resize(sCnt, 0ULL);
                     for (uint32_t j = 0; j < sCnt; ++j) {
                         uint64_t sh = 0;
                         if (!r.readPod(sh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        sigSemHandles[i][j] = sh;
                         auto it = s.semaphores.find(sh);
                         sigSems[i][j] = (it != s.semaphores.end()) ? it->second : VK_NULL_HANDLE;
                     }
@@ -2903,6 +3334,13 @@ struct PocketLxGpuServer::Impl {
                         sigVals[i].resize(sigValCnt);
                         if (sigValCnt > 0 && !r.readBytes(sigVals[i].data(), sigValCnt * sizeof(uint64_t))) {
                             return VK_ERROR_VALIDATION_FAILED_EXT;
+                        }
+                        for (uint32_t j = 0; j < sigValCnt && j < sigSemHandles[i].size(); ++j) {
+                            uint64_t sh = sigSemHandles[i][j];
+                            if (sh != 0) {
+                                uint64_t& cur = s.timelineMaxSubmitted[sh];
+                                if (sigVals[i][j] > cur) cur = sigVals[i][j];
+                            }
                         }
                     }
 
@@ -3038,6 +3476,7 @@ struct PocketLxGpuServer::Impl {
                         vkDestroySemaphore(dev, it->second, nullptr);
                         s.semaphores.erase(it);
                     }
+                    s.timelineMaxSubmitted.erase(h);
                 }
                 return VK_SUCCESS;
             }
@@ -3051,6 +3490,10 @@ struct PocketLxGpuServer::Impl {
                 uint64_t val = 0;
                 VkResult res = procs.getSemaphoreCounterValue(dev, it->second, &val);
                 if (res == VK_SUCCESS) {
+                    auto tit = s.timelineMaxSubmitted.find(sh);
+                    if (tit != s.timelineMaxSubmitted.end() && val >= tit->second) {
+                        syncHostToShadow(s);
+                    }
                     w.writePod(val);
                     outRespBytes = w.bytesWritten();
                 }
@@ -3264,6 +3707,60 @@ struct PocketLxGpuServer::Impl {
 
                 VkFormat actualFmt = requestedFmt;
                 for (uint32_t i = 0; i < imgCount; ++i) {
+                    if (req.surface_token == 0) {
+                        VkImageCreateInfo imgCi{};
+                        imgCi.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+                        imgCi.imageType = VK_IMAGE_TYPE_2D;
+                        imgCi.format = requestedFmt;
+                        imgCi.extent = {width, height, 1};
+                        imgCi.mipLevels = 1;
+                        imgCi.arrayLayers = 1;
+                        imgCi.samples = VK_SAMPLE_COUNT_1_BIT;
+                        imgCi.tiling = VK_IMAGE_TILING_OPTIMAL;
+                        imgCi.usage = (req.image_usage
+                                           ? req.image_usage
+                                           : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                              VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                              VK_IMAGE_USAGE_SAMPLED_BIT)) |
+                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                        imgCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+                        VkImage vkImg = VK_NULL_HANDLE;
+                        VkResult ir = vkCreateImage(dev, &imgCi, nullptr, &vkImg);
+                        if (ir != VK_SUCCESS) {
+                            cleanupPartial();
+                            return ir;
+                        }
+                        VkMemoryRequirements mr{};
+                        vkGetImageMemoryRequirements(dev, vkImg, &mr);
+                        uint32_t mti = findMemTypeIdx(mp, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                        if (mti == UINT32_MAX) {
+                            mti = findMemTypeIdx(mp, mr.memoryTypeBits, 0);
+                        }
+                        if (mti == UINT32_MAX) {
+                            vkDestroyImage(dev, vkImg, nullptr);
+                            cleanupPartial();
+                            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                        }
+                        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size, mti};
+                        VkDeviceMemory vkMem = VK_NULL_HANDLE;
+                        VkResult mrRes = vkAllocateMemory(dev, &mai, nullptr, &vkMem);
+                        if (mrRes != VK_SUCCESS || vkBindImageMemory(dev, vkImg, vkMem, 0) != VK_SUCCESS) {
+                            vkDestroyImage(dev, vkImg, nullptr);
+                            if (vkMem != VK_NULL_HANDLE) vkFreeMemory(dev, vkMem, nullptr);
+                            cleanupPartial();
+                            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                        }
+                        if (i == 0) {
+                            actualFmt = requestedFmt;
+                            sc.format = actualFmt;
+                        }
+                        uint64_t imgH = s.nextHandle++;
+                        s.images[imgH] = vkImg;
+                        sc.images.push_back({nullptr, vkImg, vkMem, 0ULL, imgH});
+                        continue;
+                    }
+
                     AHardwareBuffer_Desc desc{};
                     desc.width = width;
                     desc.height = height;
@@ -3372,7 +3869,7 @@ struct PocketLxGpuServer::Impl {
                         std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
                         vkDeviceWaitIdle(dev);
                         for (auto& img : it->second.images) {
-                            compositor.unregisterAhbBuffer(img.bufferToken);
+                            if (img.bufferToken) compositor.unregisterAhbBuffer(img.bufferToken);
                             s.images.erase(img.imageHandle);
                             if (img.image != VK_NULL_HANDLE) vkDestroyImage(dev, img.image, nullptr);
                             if (img.mem != VK_NULL_HANDLE) vkFreeMemory(dev, img.mem, nullptr);
@@ -3462,6 +3959,7 @@ struct PocketLxGpuServer::Impl {
                     vkQueueSubmit(presenter.vkGraphicsQueue(), 1, &si, sc.presentFence);
                     vkWaitForFences(dev, 1, &sc.presentFence, VK_TRUE, UINT64_MAX);
                 }
+                syncHostToShadow(s);
 
                 compositor.notifySurfaceFramePresented(sc.surfaceToken, img.bufferToken);
                 GpuQueuePresentResp resp{img.bufferToken, sc.width, sc.height};

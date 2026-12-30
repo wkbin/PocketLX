@@ -38,6 +38,7 @@ struct CompositeLayer {
     float alpha = 1.0f;
     bool opaque = false;
     uint64_t bufferId = 0;
+    uint64_t shmGeneration = 0;
 };
 
 class GpuPresenter {
@@ -81,6 +82,13 @@ public:
     const std::vector<std::string>& enabledDeviceExtensions() const;
     bool hasImagelessFramebuffer() const;
     bool hasDynamicRendering() const;
+    bool hasScalarBlockLayout() const;
+    bool hasShaderDrawParameters() const;
+    bool has8BitStorage() const;
+    bool has16BitStorage() const;
+    bool hasUniformBufferStandardLayout() const;
+    bool hasSeparateDepthStencilLayouts() const;
+    bool hasSamplerYcbcrConversion() const;
 
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID vkGetAhbPropsFn() const;
     PFN_vkGetMemoryAndroidHardwareBufferANDROID vkGetMemAhbFn() const;

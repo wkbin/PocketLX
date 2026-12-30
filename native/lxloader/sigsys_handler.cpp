@@ -1021,11 +1021,11 @@ static long handle_linkat(ScopedScratch& scratch, int olddirfd, const char* oldp
     long r2 = vfs_resolve_path(newdirfd, newpath, p2, kPathMax, false, nullptr, 0, vs);
     if (r2 < 0) return r2;
     bool empty_old = (flags & LX_AT_EMPTY_PATH) != 0 && (!oldpath || oldpath[0] == '\0');
+    bool follow = (flags & LX_AT_SYMLINK_FOLLOW) != 0;
     long res;
     if (empty_old) {
         res = lx_raw_syscall6(NR_linkat, olddirfd, (long)oldpath, LX_AT_FDCWD, (long)p2, flags);
     } else {
-        bool follow = (flags & LX_AT_SYMLINK_FOLLOW) != 0;
         long r1 = vfs_resolve_path(olddirfd, oldpath, p1, kPathMax, follow, nullptr, 0, vs);
         if (r1 < 0) return r1;
         res = lx_raw_syscall6(NR_linkat, LX_AT_FDCWD, (long)p1, LX_AT_FDCWD, (long)p2, flags);
@@ -1038,7 +1038,8 @@ static long handle_linkat(ScopedScratch& scratch, int olddirfd, const char* oldp
         lx_stat st1{};
         long sr1 = empty_old
             ? lx_raw_syscall6(NR_newfstatat, olddirfd, (long)"", (long)&st1, LX_AT_EMPTY_PATH)
-            : lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)&st1, LX_AT_SYMLINK_NOFOLLOW);
+            : lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)&st1,
+                              follow ? 0 : LX_AT_SYMLINK_NOFOLLOW);
         if (sr1 < 0) return sr1;
 
         uint32_t ftype = st1.st_mode & 0170000U;

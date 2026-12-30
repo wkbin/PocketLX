@@ -2,6 +2,7 @@ package io.github.wkbin.pocketlx
 
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.GuestArch
+import io.github.wkbin.pocketlx.settings.GpuRenderMode
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class DesktopLaunchConfig(
@@ -12,6 +13,7 @@ data class DesktopLaunchConfig(
     val sessionStartCommand: String = "/usr/local/bin/pocketlx-session-start",
     val uiScale: Int = 1,
     val desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
+    val gpuMode: GpuRenderMode = GpuRenderMode.ZINK_HARDWARE,
     val extraEnv: Map<String, String> = emptyMap()
 )
 
@@ -116,9 +118,14 @@ class PocketLxSession(
         debugLog: Boolean = false
     ): Boolean {
         val env = buildUbuntuDesktopEnv(config)
+        val launchCmd = if (config.desktop == DesktopEnvironment.KDE) {
+            "if command -v kbuildsycoca5 >/dev/null 2>&1 && ! find /root/.cache -maxdepth 1 -name 'ksycoca5_*' -type f 2>/dev/null | grep -q .; then kbuildsycoca5 --noincremental >/dev/null 2>&1 || true; fi; exec ${config.sessionStartCommand}"
+        } else {
+            config.sessionStartCommand
+        }
         return startCommand(
             guestCmd = "/bin/sh",
-            args = arrayOf("-lc", config.sessionStartCommand),
+            args = arrayOf("-lc", launchCmd),
             env = env,
             onOutput = onOutput,
             onExit = onExit,
@@ -148,6 +155,7 @@ class PocketLxSession(
             "LIBGL_KOPPER_DRI2" to "1",
             "GDK_BACKEND" to "x11",
             "QT_QPA_PLATFORM" to "xcb",
+            "QT_XCB_GL_INTEGRATION" to "xcb_egl",
             "MOZ_ENABLE_WAYLAND" to "0",
             "MOZ_DISABLE_CONTENT_SANDBOX" to "1",
             "MOZ_DISABLE_RDD_SANDBOX" to "1",
@@ -162,8 +170,25 @@ class PocketLxSession(
             "QT_IM_MODULE" to "xim",
             "POCKETLX_DESKTOP" to config.desktop.id,
             "XDG_CURRENT_DESKTOP" to if (config.desktop == DesktopEnvironment.KDE) "KDE" else "XFCE",
-            "XDG_SESSION_TYPE" to "x11"
+            "XDG_SESSION_TYPE" to "x11",
+            "POCKETLX_GPU_MODE" to config.gpuMode.id
         )
+
+        when (config.gpuMode) {
+            GpuRenderMode.SOFTWARE_LLVMPIPE -> {
+                envMap.remove("VK_ICD_FILENAMES")
+                envMap.remove("LIBGL_KOPPER_DRI2")
+                envMap["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                envMap["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
+                envMap["GALLIUM_DRIVER"] = "llvmpipe"
+            }
+            GpuRenderMode.ZINK_SAFE -> {
+                envMap["ZINK_DEBUG"] = "sync"
+                envMap["MESA_SHADER_CACHE_DISABLE"] = "1"
+                envMap["QSG_RENDER_LOOP"] = "basic"
+            }
+            GpuRenderMode.ZINK_HARDWARE -> Unit
+        }
 
         if (config.desktop == DesktopEnvironment.KDE) {
             envMap["DESKTOP_SESSION"] = "plasma"
@@ -172,6 +197,9 @@ class PocketLxSession(
             envMap["PLASMA_USE_QT_SCALING"] = "1"
             envMap["QT_AUTO_SCREEN_SCALE_FACTOR"] = "0"
             envMap["KWIN_COMPOSE"] = "N"
+            envMap["QV4_FORCE_INTERPRETER"] = "1"
+            envMap["XLIB_SKIP_ARGB_VISUALS"] = "1"
+            envMap.putIfAbsent("QSG_RENDER_LOOP", "basic")
         }
 
         if (config.uiScale > 1) {
@@ -182,15 +210,19 @@ class PocketLxSession(
             envMap["ELM_SCALE"] = scaleStr
         }
 
+        val allowSoftwareOverride = config.gpuMode == GpuRenderMode.SOFTWARE_LLVMPIPE
         for ((rawKey, rawVal) in config.extraEnv) {
             val key = rawKey.trim()
-            if (key.isEmpty() || FORBIDDEN_SOFTWARE_ENV_KEYS.contains(key)) continue
-            if ((key == "GALLIUM_DRIVER" || key == "MESA_LOADER_DRIVER_OVERRIDE") &&
-                (rawVal.equals("llvmpipe", ignoreCase = true) ||
-                    rawVal.equals("softpipe", ignoreCase = true) ||
-                    rawVal.equals("swrast", ignoreCase = true))
-            ) {
-                continue
+            if (key.isEmpty()) continue
+            if (!allowSoftwareOverride) {
+                if (FORBIDDEN_SOFTWARE_ENV_KEYS.contains(key)) continue
+                if ((key == "GALLIUM_DRIVER" || key == "MESA_LOADER_DRIVER_OVERRIDE") &&
+                    (rawVal.equals("llvmpipe", ignoreCase = true) ||
+                        rawVal.equals("softpipe", ignoreCase = true) ||
+                        rawVal.equals("swrast", ignoreCase = true))
+                ) {
+                    continue
+                }
             }
             envMap[key] = rawVal
         }

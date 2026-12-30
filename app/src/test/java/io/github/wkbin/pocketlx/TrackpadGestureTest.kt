@@ -163,4 +163,97 @@ class TrackpadGestureTest {
         assertTrue("Expected panX > 0", last.second > 0f)
         assertTrue("Expected panY > 0", last.third > 0f)
     }
+
+    @Test
+    fun twoFingerVerticalDragWithSlightFingerSpreadScrollsInsteadOfPinching() {
+        val listener = RecordingListener()
+        val proc = TrackpadGestureProcessor(listener)
+        proc.viewWidth = 1080f
+        proc.viewHeight = 1920f
+        proc.touchMode = InputTouchMode.TRACKPAD
+
+        proc.onTouch(GestureAction.DOWN, listOf(PointerSample(0, 400f, 600f)), 100L)
+        proc.onTouch(
+            GestureAction.POINTER_DOWN,
+            listOf(PointerSample(0, 400f, 600f), PointerSample(1, 500f, 600f)),
+            110L
+        )
+        // Fingers move up ~90px while incidentally spreading apart by 25px (100 -> 125)
+        proc.onTouch(
+            GestureAction.MOVE,
+            listOf(PointerSample(0, 388f, 540f), PointerSample(1, 513f, 540f)),
+            130L
+        )
+        proc.onTouch(
+            GestureAction.MOVE,
+            listOf(PointerSample(0, 388f, 480f), PointerSample(1, 513f, 480f)),
+            150L
+        )
+        proc.onTouch(GestureAction.UP, listOf(PointerSample(0, 388f, 480f)), 170L)
+
+        assertTrue("Expected scroll events on vertical drag with slight spread", listener.scrolls.isNotEmpty())
+        assertTrue("Expected positive vertical scroll when dragging up", listener.scrolls.any { it.first > 0f })
+        assertTrue("Slight finger spread must not trigger pinch zoom", listener.transforms.isEmpty())
+    }
+
+    @Test
+    fun twoFingerInwardDriftAtDefaultZoomScrollsInsteadOfDeadPinch() {
+        val listener = RecordingListener()
+        val proc = TrackpadGestureProcessor(listener)
+        proc.viewWidth = 1080f
+        proc.viewHeight = 1920f
+        proc.touchMode = InputTouchMode.TRACKPAD
+
+        proc.onTouch(GestureAction.DOWN, listOf(PointerSample(0, 350f, 600f)), 100L)
+        proc.onTouch(
+            GestureAction.POINTER_DOWN,
+            listOf(PointerSample(0, 350f, 600f), PointerSample(1, 550f, 600f)),
+            110L
+        )
+        // Fingers pinch inward by 60px (200 -> 140) while moving slightly up (20px) at 1:1 scale
+        proc.onTouch(
+            GestureAction.MOVE,
+            listOf(PointerSample(0, 380f, 580f), PointerSample(1, 520f, 580f)),
+            130L
+        )
+        proc.onTouch(
+            GestureAction.MOVE,
+            listOf(PointerSample(0, 380f, 520f), PointerSample(1, 520f, 520f)),
+            150L
+        )
+        proc.onTouch(GestureAction.UP, listOf(PointerSample(0, 380f, 520f)), 170L)
+
+        assertTrue("Expected scroll events instead of dead pinch at 1:1 zoom", listener.scrolls.isNotEmpty())
+        assertTrue("Expected positive vertical scroll when dragging up", listener.scrolls.any { it.first > 0f })
+        assertTrue("Inward drift at 1:1 zoom must not trigger viewport transform", listener.transforms.isEmpty())
+    }
+
+    @Test
+    fun nearVerticalTwoFingerDragSuppressesHorizontalNoise() {
+        val listener = RecordingListener()
+        val proc = TrackpadGestureProcessor(listener)
+        proc.touchMode = InputTouchMode.TRACKPAD
+
+        proc.onTouch(GestureAction.DOWN, listOf(PointerSample(0, 400f, 600f)), 100L)
+        proc.onTouch(
+            GestureAction.POINTER_DOWN,
+            listOf(PointerSample(0, 400f, 600f), PointerSample(1, 500f, 600f)),
+            110L
+        )
+        // Move 40px vertically with 10px incidental horizontal drift (ratio 4:1 >= 1.5)
+        proc.onTouch(
+            GestureAction.MOVE,
+            listOf(PointerSample(0, 410f, 560f), PointerSample(1, 510f, 560f)),
+            130L
+        )
+        proc.onTouch(
+            GestureAction.MOVE,
+            listOf(PointerSample(0, 418f, 510f), PointerSample(1, 518f, 510f)),
+            150L
+        )
+        proc.onTouch(GestureAction.UP, listOf(PointerSample(0, 418f, 510f)), 170L)
+
+        assertTrue("Expected vertical scroll events", listener.scrolls.isNotEmpty())
+        assertTrue("Expected all scroll events to suppress horizontal noise", listener.scrolls.all { it.second == 0f })
+    }
 }

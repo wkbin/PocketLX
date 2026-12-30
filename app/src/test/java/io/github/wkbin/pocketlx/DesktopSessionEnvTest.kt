@@ -31,6 +31,7 @@ class DesktopSessionEnvTest {
         assertEquals("zink", env["MESA_LOADER_DRIVER_OVERRIDE"])
         assertEquals("zink", env["GALLIUM_DRIVER"])
         assertEquals("1", env["LIBGL_KOPPER_DRI2"])
+        assertEquals("xcb_egl", env["QT_XCB_GL_INTEGRATION"])
         assertEquals("@im=pocketlx", env["XMODIFIERS"])
         assertEquals("xim", env["GTK_IM_MODULE"])
         assertEquals("xim", env["QT_IM_MODULE"])
@@ -112,7 +113,40 @@ class DesktopSessionEnvTest {
         assertEquals("1", env["PLASMA_USE_QT_SCALING"])
         assertEquals("0", env["QT_AUTO_SCREEN_SCALE_FACTOR"])
         assertEquals("N", env["KWIN_COMPOSE"])
+        assertEquals("basic", env["QSG_RENDER_LOOP"])
         assertEquals("2", env["QT_SCALE_FACTOR"])
         assertEquals("2", env["GDK_SCALE"])
+    }
+
+    @Test
+    fun buildUbuntuDesktopEnvSupportsZinkSafeMode() {
+        val session = PocketLxSession("/data/app/liblxloader.so", "/data/user/0/pkg/files/rootfs_ubuntu")
+        val env = toEnvMap(
+            session.buildUbuntuDesktopEnv(
+                DesktopLaunchConfig(gpuMode = io.github.wkbin.pocketlx.settings.GpuRenderMode.ZINK_SAFE)
+            )
+        )
+        assertEquals("zink_safe", env["POCKETLX_GPU_MODE"])
+        assertEquals("zink", env["GALLIUM_DRIVER"])
+        assertEquals("sync", env["ZINK_DEBUG"])
+        assertEquals("1", env["MESA_SHADER_CACHE_DISABLE"])
+        assertEquals("basic", env["QSG_RENDER_LOOP"])
+        assertFalse(env.containsKey("LIBGL_ALWAYS_SOFTWARE"))
+    }
+
+    @Test
+    fun buildUbuntuDesktopEnvSupportsSoftwareLlvmPipeMode() {
+        val session = PocketLxSession("/data/app/liblxloader.so", "/data/user/0/pkg/files/rootfs_ubuntu")
+        val env = toEnvMap(
+            session.buildUbuntuDesktopEnv(
+                DesktopLaunchConfig(gpuMode = io.github.wkbin.pocketlx.settings.GpuRenderMode.SOFTWARE_LLVMPIPE)
+            )
+        )
+        assertEquals("software", env["POCKETLX_GPU_MODE"])
+        assertEquals("1", env["LIBGL_ALWAYS_SOFTWARE"])
+        assertEquals("llvmpipe", env["GALLIUM_DRIVER"])
+        assertEquals("llvmpipe", env["MESA_LOADER_DRIVER_OVERRIDE"])
+        assertFalse(env.containsKey("VK_ICD_FILENAMES"))
+        assertFalse(env.containsKey("LIBGL_KOPPER_DRI2"))
     }
 }

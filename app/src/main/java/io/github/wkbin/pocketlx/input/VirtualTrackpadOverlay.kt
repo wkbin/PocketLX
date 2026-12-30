@@ -57,8 +57,8 @@ class TrackpadGestureProcessor(
         val accelKneePxPerSec: Float = 420f,
         val accelExponent: Float = 1.15f,
         val maxAccelBoost: Float = 2.4f,
-        val scrollScale: Float = 0.65f,
-        val pinchSlopPx: Float = 22f,
+        val scrollScale: Float = 1.1f,
+        val pinchSlopPx: Float = 42f,
         val minViewportScale: Float = 1.0f,
         val maxViewportScale: Float = 4.0f
     )
@@ -138,6 +138,8 @@ class TrackpadGestureProcessor(
     private var prevPointers = mutableMapOf<Int, Pair<Float, Float>>()
     private var initialTwoFingerDist = 0f
     private var prevTwoFingerDist = 0f
+    private var initialCentroidX = 0f
+    private var initialCentroidY = 0f
     private var prevCentroidX = 0f
     private var prevCentroidY = 0f
     private var twoFingerTravel = 0f
@@ -207,6 +209,11 @@ class TrackpadGestureProcessor(
                 }
                 activePointerCount = pointers.size
                 maxPointersInGesture = max(maxPointersInGesture, pointers.size)
+                if (pointers.size == 2) {
+                    val (cx, cy) = centroid(pointers)
+                    val (sx, sy) = mapToSurface(cx, cy)
+                    listener.onPointerAbsolute(sx, sy, externalButtonsMask)
+                }
                 initMultiFinger(pointers, timestampMs)
             }
             GestureAction.MOVE -> {
@@ -222,8 +229,8 @@ class TrackpadGestureProcessor(
                 }
             }
             GestureAction.POINTER_UP -> {
-                activePointerCount = (pointers.size - 1).coerceAtLeast(0)
-                if (activePointerCount == 1) {
+                activePointerCount = if (pointers.size >= 2) pointers.size - 1 else pointers.size
+                if (activePointerCount <= 1) {
                     multiMode = MultiMode.NONE
                 }
             }
@@ -309,7 +316,7 @@ class TrackpadGestureProcessor(
                 }
             }
             GestureAction.POINTER_UP -> {
-                val remaining = (pointers.size - 1).coerceAtLeast(0)
+                val remaining = if (pointers.size >= 2) pointers.size - 1 else pointers.size
                 activePointerCount = remaining
                 if (maxPointersInGesture == 2 &&
                     remaining == 1 &&
@@ -323,7 +330,7 @@ class TrackpadGestureProcessor(
                     multiMode = MultiMode.NONE
                 } else if (remaining == 2) {
                     // Dropped from 3 to 2 fingers
-                    val remainingList = pointers.dropLast(1)
+                    val remainingList = if (pointers.size > 2) pointers.dropLast(1) else pointers
                     initMultiFinger(remainingList, timestampMs)
                 }
             }
@@ -363,6 +370,8 @@ class TrackpadGestureProcessor(
     private fun initMultiFinger(pointers: List<PointerSample>, timestampMs: Long) {
         snapshotPointers(pointers)
         val (cx, cy) = centroid(pointers)
+        initialCentroidX = cx
+        initialCentroidY = cy
         prevCentroidX = cx
         prevCentroidY = cy
         lastEventTimeMs = timestampMs
@@ -411,10 +420,11 @@ class TrackpadGestureProcessor(
             }
 
             if (multiMode == MultiMode.TWO_FINGER_UNDECIDED) {
-                val centroidTravel = hypot(cdx, cdy)
-                if (distChangeFromStart > config.pinchSlopPx && distChangeFromStart > twoFingerTravel * 0.55f) {
+                val totalCentroidTravel = hypot(cx - initialCentroidX, cy - initialCentroidY)
+                val canPinch = viewportScale > 1.001f || dist > initialTwoFingerDist + config.pinchSlopPx
+                if (canPinch && distChangeFromStart > config.pinchSlopPx && distChangeFromStart > totalCentroidTravel * 1.5f) {
                     multiMode = MultiMode.TWO_FINGER_PINCH
-                } else if (twoFingerTravel > config.touchSlopPx || centroidTravel > config.touchSlopPx) {
+                } else if (totalCentroidTravel > config.touchSlopPx || twoFingerTravel > config.touchSlopPx) {
                     multiMode = MultiMode.TWO_FINGER_SCROLL
                 }
             }
@@ -441,8 +451,13 @@ class TrackpadGestureProcessor(
                 }
                 MultiMode.TWO_FINGER_SCROLL -> {
                     // Wayland wl_pointer.axis: positive vertical = scroll down, positive horizontal = scroll right
-                    val vscroll = -cdy * config.scrollScale
-                    val hscroll = -cdx * config.scrollScale
+                    var vscroll = -cdy * config.scrollScale
+                    var hscroll = -cdx * config.scrollScale
+                    if (abs(cdy) >= abs(cdx) * 1.5f) {
+                        hscroll = 0f
+                    } else if (abs(cdx) >= abs(cdy) * 1.5f) {
+                        vscroll = 0f
+                    }
                     if (abs(vscroll) > 0.01f || abs(hscroll) > 0.01f) {
                         listener.onScroll(vscroll, hscroll)
                     }
@@ -531,6 +546,8 @@ class TrackpadGestureProcessor(
         prevPointers.clear()
         initialTwoFingerDist = 0f
         prevTwoFingerDist = 0f
+        initialCentroidX = 0f
+        initialCentroidY = 0f
         prevCentroidX = 0f
         prevCentroidY = 0f
         twoFingerTravel = 0f
@@ -772,7 +789,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         val samples = ArrayList<TrackpadGestureProcessor.PointerSample>(event.pointerCount)
         val skipIdx = if (action == TrackpadGestureProcessor.GestureAction.POINTER_UP) event.actionIndex else -1
         for (i in 0 until event.pointerCount) {
-            if (i == skipIdx && event.pointerCount == 1) continue
+            if (i == skipIdx) continue
             samples.add(
                 TrackpadGestureProcessor.PointerSample(
                     id = event.getPointerId(i),

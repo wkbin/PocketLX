@@ -21,7 +21,11 @@ import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Arrays
 import java.util.UUID
+import java.util.regex.Matcher
 import java.util.zip.GZIPInputStream
 
 class RootfsManager(private val context: Context) {
@@ -605,6 +609,156 @@ class RootfsManager(private val context: Context) {
         }
         applyBrowserConfig(targetDir, uiScale.coerceIn(1, 3))
         applyGtk3CsdFix(targetDir)
+        syncGuestVulkanIcd(targetDir)
+        patchSessionStartGpuMode(targetDir)
+    }
+
+    private fun patchSessionStartGpuMode(targetDir: File) {
+        val scriptFile = File(targetDir, "usr/local/bin/pocketlx-session-start")
+        if (!scriptFile.exists() || !scriptFile.isFile) return
+        try {
+            val content = scriptFile.readText(Charsets.UTF_8)
+            var updated = content
+
+            if (!updated.contains("POCKETLX_GPU_MODE")) {
+                val gpuBlockReplacement = """
+export POCKETLX_GPU_MODE="${'$'}{POCKETLX_GPU_MODE:-zink}"
+if [ "${'$'}POCKETLX_GPU_MODE" = "software" ]; then
+    unset VK_ICD_FILENAMES || true
+    export LIBGL_ALWAYS_SOFTWARE="1"
+    export MESA_LOADER_DRIVER_OVERRIDE="llvmpipe"
+    export GALLIUM_DRIVER="llvmpipe"
+else
+    unset LIBGL_ALWAYS_SOFTWARE || true
+    DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json"
+    if [ "${'$'}(uname -m)" = "x86_64" ] && [ -f "/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json" ]; then
+        DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json"
+    fi
+    if [ -z "${'$'}{VK_ICD_FILENAMES:-}" ]; then
+        export VK_ICD_FILENAMES="${'$'}DEFAULT_VK_ICD"
+    elif [[ "${'$'}{VK_ICD_FILENAMES}" == /usr/share/vulkan/icd.d/pocketlx_icd.*.json ]] && [ ! -f "${'$'}{VK_ICD_FILENAMES}" ]; then
+        export VK_ICD_FILENAMES="${'$'}DEFAULT_VK_ICD"
+    else
+        export VK_ICD_FILENAMES
+    fi
+    export MESA_LOADER_DRIVER_OVERRIDE="${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+    export GALLIUM_DRIVER="${'$'}{GALLIUM_DRIVER:-zink}"
+    export LIBGL_KOPPER_DRI2="${'$'}{LIBGL_KOPPER_DRI2:-1}"
+    if [ "${'$'}POCKETLX_GPU_MODE" = "zink_safe" ]; then
+        export ZINK_DEBUG="${'$'}{ZINK_DEBUG:-sync}"
+        export MESA_SHADER_CACHE_DISABLE="${'$'}{MESA_SHADER_CACHE_DISABLE:-1}"
+        export QSG_RENDER_LOOP="${'$'}{QSG_RENDER_LOOP:-basic}"
+    fi
+fi
+                """.trimIndent()
+
+                updated = updated.replace(
+                    Regex("(?m)^# Never allow software GL override\\s*\\nunset LIBGL_ALWAYS_SOFTWARE \\|\\| true\\s*\\n"),
+                    ""
+                )
+                val vkBlockRegex = Regex(
+                    """(?s)DEFAULT_VK_ICD=.*?export LIBGL_KOPPER_DRI2="[^"]*""""
+                )
+                if (vkBlockRegex.containsMatchIn(updated)) {
+                    updated = vkBlockRegex.replace(updated, Matcher.quoteReplacement(gpuBlockReplacement))
+                } else {
+                    val fallbackRegex = Regex(
+                        """(?m)^export MESA_LOADER_DRIVER_OVERRIDE=.*\nexport GALLIUM_DRIVER=.*(?:\nexport LIBGL_KOPPER_DRI2=.*)?"""
+                    )
+                    if (fallbackRegex.containsMatchIn(updated)) {
+                        updated = fallbackRegex.replace(updated, Matcher.quoteReplacement(gpuBlockReplacement))
+                    }
+                }
+            }
+
+            if (!updated.contains("QT_XCB_GL_INTEGRATION")) {
+                val qtPlatformRegex = Regex("""(?m)^export QT_QPA_PLATFORM=.*$""")
+                val match = qtPlatformRegex.find(updated)
+                if (match != null) {
+                    val inserted = match.value + "\nexport QT_XCB_GL_INTEGRATION=\"\${QT_XCB_GL_INTEGRATION:-xcb_egl}\""
+                    updated = updated.replaceRange(match.range, inserted)
+                }
+            }
+
+            val kdeXlibMatch = Regex("""(?m)^(\s*export XLIB_SKIP_ARGB_VISUALS="1"\s*)$""").find(updated)
+            if (kdeXlibMatch != null) {
+                val afterLine = updated.substring(kdeXlibMatch.range.last + 1).take(120)
+                if (!afterLine.contains("QSG_RENDER_LOOP")) {
+                    val indent = Regex("""^\s*""").find(kdeXlibMatch.value)?.value.orEmpty()
+                    val inserted = kdeXlibMatch.value + "\n${indent}export QSG_RENDER_LOOP=\"\${QSG_RENDER_LOOP:-basic}\""
+                    updated = updated.replaceRange(kdeXlibMatch.range, inserted)
+                }
+            }
+
+            if (updated.contains("dbus-update-activation-environment") &&
+                !updated.contains("POCKETLX_GPU_MODE LIBGL_ALWAYS_SOFTWARE")
+            ) {
+                updated = updated.replace(
+                    "dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR ",
+                    "dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR POCKETLX_GPU_MODE LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE ZINK_DEBUG MESA_SHADER_CACHE_DISABLE QSG_RENDER_LOOP "
+                )
+            }
+
+            val dbusLineRegex = Regex("""(?m)^(\s*dbus-update-activation-environment\s+)(.*)$""")
+            updated = dbusLineRegex.replace(updated) { match ->
+                val args = match.groupValues[2]
+                if (args.contains("QT_XCB_GL_INTEGRATION")) {
+                    match.value
+                } else {
+                    match.groupValues[1] + "QT_XCB_GL_INTEGRATION " + args
+                }
+            }
+
+            if (updated != content) {
+                scriptFile.writeText(updated, Charsets.UTF_8)
+                tryChmod(scriptFile.path, 0b111_101_101)
+                Log.i(TAG, "Patched pocketlx-session-start for POCKETLX_GPU_MODE and QT_XCB_GL_INTEGRATION")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "patchSessionStartGpuMode failed: ${t.message}")
+        }
+    }
+
+    private fun syncGuestVulkanIcd(targetDir: File) {
+        val (assetPath, relDest) = when (GuestArch.host()) {
+            GuestArch.ARM64 -> "guest-icd/aarch64/libvulkan_pocketlx.so" to "usr/lib/aarch64-linux-gnu/libvulkan_pocketlx.so"
+            GuestArch.AMD64 -> "guest-icd/x86_64/libvulkan_pocketlx.so" to "usr/lib/x86_64-linux-gnu/libvulkan_pocketlx.so"
+        }
+        val assetBytes = runCatching {
+            context.assets.open(assetPath).use { it.readBytes() }
+        }.getOrNull() ?: return
+
+        val dest = File(targetDir, relDest)
+        val parent = dest.parentFile ?: return
+        if (!parent.exists()) parent.mkdirs()
+
+        val upToDate = runCatching {
+            dest.exists() && dest.length() == assetBytes.size.toLong() && Arrays.equals(dest.readBytes(), assetBytes)
+        }.getOrDefault(false)
+        if (upToDate) return
+
+        val tmp = File(parent, "${dest.name}.tmp")
+        try {
+            tmp.writeBytes(assetBytes)
+            tryChmod(tmp.path, 0b111_101_101)
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: Throwable) {
+                Files.move(
+                    tmp.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to sync guest Vulkan ICD to ${dest.path}: ${t.message}")
+            runCatching { tmp.delete() }
+        }
     }
 
     private fun applyGtk3CsdFix(targetDir: File) {
@@ -622,9 +776,37 @@ class RootfsManager(private val context: Context) {
         File(userGtk3Dir, "gtk.css").writeText(gtk3Css, Charsets.UTF_8)
     }
 
+    private fun cleanDanglingSymlinks(dir: File, maxDepth: Int = 3) {
+        if (!dir.exists()) return
+        dir.listFiles()?.forEach { entry ->
+            try {
+                val path = entry.toPath()
+                val isSymLink = Files.isSymbolicLink(path)
+                val pointsToDeletedTmp = if (isSymLink) {
+                    runCatching { Files.readSymbolicLink(path).toString().contains("(deleted)") }
+                        .getOrDefault(false)
+                } else {
+                    false
+                }
+                val isDanglingLink = isSymLink && (!Files.exists(path) || pointsToDeletedTmp)
+                val isStaleTmp = entry.name.startsWith("#") && entry.name.endsWith("(deleted)")
+                if (isDanglingLink || isStaleTmp) {
+                    Files.deleteIfExists(path)
+                } else if (!isSymLink && entry.isDirectory && maxDepth > 0) {
+                    cleanDanglingSymlinks(entry, maxDepth - 1)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun applyKdeDisplaySettings(targetDir: File, uiScale: Int, xftDpi: Int) {
         val configDir = File(targetDir, "root/.config")
         if (!configDir.exists()) configDir.mkdirs()
+
+        // Self-heal dangling symlinks previously left by QSaveFile O_TMPFILE + linkat fallback.
+        cleanDanglingSymlinks(configDir)
+        cleanDanglingSymlinks(File(targetDir, "root/.cache"))
 
         File(configDir, "startkderc").writeText(
             "[General]\nsystemdBoot=false\n",
@@ -670,6 +852,74 @@ class RootfsManager(private val context: Context) {
             """.trimIndent() + "\n",
             Charsets.UTF_8
         )
+
+        patchKdeWallpaperHiDpi(targetDir, configDir)
+    }
+
+    private fun patchKdeWallpaperHiDpi(targetDir: File, configDir: File) {
+        val staticImageQml = File(
+            targetDir,
+            "usr/share/plasma/wallpapers/org.kde.image/contents/ui/mediacomponent/StaticImageComponent.qml"
+        )
+        if (staticImageQml.exists() && staticImageQml.isFile) {
+            runCatching {
+                val content = staticImageQml.readText(Charsets.UTF_8)
+                if (!content.contains("PocketLX HiDPI crop fix") &&
+                    content.contains("sourceSize: staticImageComponent.sourceSize")
+                ) {
+                    val replacement = """
+        source: String(staticImageComponent.source).replace(/\/(440x247|360x720|720x1440)\.png$/, "/3840x2160.png")
+        // PocketLX HiDPI crop fix: Qt5 sourceSize fits inside (KeepAspectRatio),
+        // which downscales 16:9 wallpapers on 20:9 portrait/landscape screens before cropping.
+        sourceSize: staticImageComponent.fillMode === Image.PreserveAspectCrop
+            ? Qt.size(
+                Math.min(3840, Math.round(Math.max(staticImageComponent.sourceSize.width, staticImageComponent.sourceSize.height) * 1.8)),
+                Math.min(3840, Math.round(Math.max(staticImageComponent.sourceSize.width, staticImageComponent.sourceSize.height) * 1.8))
+            )
+            : staticImageComponent.sourceSize
+                    """.trimEnd()
+                    val patched = content.replaceFirst(
+                        "        source: staticImageComponent.source\n        sourceSize: staticImageComponent.sourceSize",
+                        replacement
+                    )
+                    if (patched != content) {
+                        staticImageQml.writeText(patched, Charsets.UTF_8)
+                        Log.i(TAG, "Patched StaticImageComponent.qml for HiDPI 4K wallpaper decoding")
+                    }
+                }
+            }.onFailure {
+                Log.w(TAG, "Failed to patch StaticImageComponent.qml: ${it.message}")
+            }
+        }
+
+        val hiResWallpaper = File(targetDir, "usr/share/wallpapers/Next/contents/images_dark/3840x2160.png")
+        val appletsRc = File(configDir, "plasma-org.kde.plasma.desktop-appletsrc")
+        if (hiResWallpaper.exists() && appletsRc.exists() && appletsRc.isFile) {
+            runCatching {
+                val rcText = appletsRc.readText(Charsets.UTF_8)
+                val hasCustomWallpaper = Regex("""(?ms)\[Wallpaper\]\[org\.kde\.image\]\[General\].*?^Image=\S+""")
+                    .containsMatchIn(rcText)
+                val desktopContainmentMatch = Regex("""(?m)^\[Containments\]\[(\d+)\]\s*$""")
+                    .findAll(rcText)
+                    .firstOrNull { m ->
+                        val start = m.range.last + 1
+                        val nextHeader = rcText.indexOf("\n[", start).let { if (it < 0) rcText.length else it }
+                        val section = rcText.substring(start, nextHeader)
+                        section.contains("plugin=org.kde.plasma.folder") ||
+                            section.contains("plugin=org.kde.desktopcontainment")
+                    }
+                if (!hasCustomWallpaper && desktopContainmentMatch != null) {
+                    val cid = desktopContainmentMatch.groupValues[1]
+                    val sep = if (rcText.endsWith("\n")) "\n" else "\n\n"
+                    val addition = "${sep}[Containments][$cid][Wallpaper][org.kde.image][General]\n" +
+                        "Image=file:///usr/share/wallpapers/Next/contents/images_dark/3840x2160.png\n"
+                    appletsRc.writeText(rcText + addition, Charsets.UTF_8)
+                    Log.i(TAG, "Pinned KDE default wallpaper containment [$cid] to 3840x2160.png")
+                }
+            }.onFailure {
+                Log.w(TAG, "Failed to pin 4K wallpaper in plasma-org.kde.plasma.desktop-appletsrc: ${it.message}")
+            }
+        }
     }
 
     private fun applyBrowserConfig(targetDir: File, uiScale: Int) {

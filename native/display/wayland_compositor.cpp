@@ -328,8 +328,15 @@ struct WaylandCompositor::Impl {
     uint32_t cursorSurfaceObjId = 0;
     float cursorX = 400.0f;
     float cursorY = 300.0f;
+    struct PendingBufferRelease {
+        uint32_t clientId = 0;
+        uint32_t objId = 0;
+        std::shared_ptr<BufferState> keepAlive;
+    };
+
     uint32_t lastButtons = 0;
     bool compositeDirty = false;
+    std::vector<PendingBufferRelease> pendingBufferReleases;
     std::string hostClipboardText;
     SeatBridge seatBridge;
     std::unique_ptr<ImeClipboardBridge> imeClipBridge;
@@ -486,6 +493,7 @@ struct WaylandCompositor::Impl {
                 layer.h = static_cast<float>(buf->height);
                 layer.alpha = 1.0f;
                 layer.opaque = (buf->format == 1); // XRGB8888
+                layer.shmGeneration = surf->commitSeq;
                 layers.push_back(layer);
             }
         }
@@ -519,6 +527,7 @@ struct WaylandCompositor::Impl {
                         cur.h = static_cast<float>(buf->height);
                         cur.alpha = 1.0f;
                         cur.opaque = false;
+                        cur.shmGeneration = surf->commitSeq;
                         layers.push_back(cur);
                     }
                 }
@@ -530,7 +539,17 @@ struct WaylandCompositor::Impl {
             presenter.compositeFrame(dispId, layers);
         }
 
-        // Fire frame callbacks & release buffers after frame submission
+        // Fire frame callbacks & release superseded buffers after frame submission
+        if (!pendingBufferReleases.empty()) {
+            for (const auto& rel : pendingBufferReleases) {
+                auto cIt = clients.find(rel.clientId);
+                if (cIt != clients.end() && rel.objId && cIt->second->objects.count(rel.objId)) {
+                    wl::MsgWriter wr(rel.objId, 0); // wl_buffer.release
+                    sendEvent(*cIt->second, wr);
+                }
+            }
+            pendingBufferReleases.clear();
+        }
         uint32_t ts = nowMs();
         for (auto& [_, cl] : clients) {
             for (const auto& surf : cl->surfaceOrder) {
@@ -572,6 +591,10 @@ struct WaylandCompositor::Impl {
             cursorSurfaceClientId = 0;
             cursorSurfaceObjId = 0;
         }
+        pendingBufferReleases.erase(
+            std::remove_if(pendingBufferReleases.begin(), pendingBufferReleases.end(),
+                           [clientId](const PendingBufferRelease& r) { return r.clientId == clientId; }),
+            pendingBufferReleases.end());
         clients.erase(it);
         compositeDirty = true;
     }
@@ -901,8 +924,7 @@ struct WaylandCompositor::Impl {
                             }
                         }
                         if (oldBuf && oldBuf != surf->currentBuffer && oldBuf->objId && cl.objects.count(oldBuf->objId)) {
-                            wl::MsgWriter wr(oldBuf->objId, 0); // wl_buffer.release
-                            sendEvent(cl, wr);
+                            pendingBufferReleases.push_back({cl.clientId, oldBuf->objId, oldBuf});
                         }
                         surf->pendingBufferSet = false;
                     }
@@ -1577,6 +1599,7 @@ void WaylandCompositor::stop() {
             impl_->loopThread.join();
         }
     }
+    impl_->pendingBufferReleases.clear();
     impl_->clients.clear();
     impl_->fdToClientId.clear();
     {
@@ -1721,6 +1744,9 @@ void WaylandCompositor::injectPointer(int /*displayId*/, float x, float y, float
             double sx = upd.cursorX - focus->x;
             double sy = upd.cursorY - focus->y;
             for (uint32_t pid : cl->pointers) {
+                auto pIt = cl->objects.find(pid);
+                uint32_t ptrVer = (pIt != cl->objects.end()) ? pIt->second.version : 1u;
+
                 {
                     wl::MsgWriter wm(pid, 2); // motion
                     wm.writeU32(ts);
@@ -1748,23 +1774,54 @@ void WaylandCompositor::injectPointer(int /*displayId*/, float x, float y, float
                     }
                 }
 
-                if (upd.hasVscroll) {
-                    wl::MsgWriter wa(pid, 4); // axis vertical (0)
-                    wa.writeU32(ts);
-                    wa.writeU32(0u);
-                    wa.writeI32(upd.vscrollFixed);
-                    impl_->sendEvent(*cl, wa);
-                }
-                if (upd.hasHscroll) {
-                    wl::MsgWriter wa(pid, 4); // axis horizontal (1)
-                    wa.writeU32(ts);
-                    wa.writeU32(1u);
-                    wa.writeI32(upd.hscrollFixed);
-                    impl_->sendEvent(*cl, wa);
+                if (upd.hasVscroll || upd.hasHscroll) {
+                    if (ptrVer >= 5u) {
+                        wl::MsgWriter ws(pid, 6); // axis_source: 0 = WL_POINTER_AXIS_SOURCE_WHEEL
+                        ws.writeU32(0u);
+                        impl_->sendEvent(*cl, ws);
+                    }
+                    if (upd.hasVscroll) {
+                        if (ptrVer >= 8u && upd.vscrollValue120 != 0) {
+                            wl::MsgWriter w120(pid, 9); // axis_value120
+                            w120.writeU32(0u);
+                            w120.writeI32(upd.vscrollValue120);
+                            impl_->sendEvent(*cl, w120);
+                        } else if (ptrVer >= 5u && ptrVer < 8u && upd.vscrollDiscrete != 0) {
+                            wl::MsgWriter wd(pid, 8); // axis_discrete
+                            wd.writeU32(0u);
+                            wd.writeI32(upd.vscrollDiscrete);
+                            impl_->sendEvent(*cl, wd);
+                        }
+                        wl::MsgWriter wa(pid, 4); // axis vertical (0)
+                        wa.writeU32(ts);
+                        wa.writeU32(0u);
+                        wa.writeI32(upd.vscrollFixed);
+                        impl_->sendEvent(*cl, wa);
+                    }
+                    if (upd.hasHscroll) {
+                        if (ptrVer >= 8u && upd.hscrollValue120 != 0) {
+                            wl::MsgWriter w120(pid, 9); // axis_value120
+                            w120.writeU32(1u);
+                            w120.writeI32(upd.hscrollValue120);
+                            impl_->sendEvent(*cl, w120);
+                        } else if (ptrVer >= 5u && ptrVer < 8u && upd.hscrollDiscrete != 0) {
+                            wl::MsgWriter wd(pid, 8); // axis_discrete
+                            wd.writeU32(1u);
+                            wd.writeI32(upd.hscrollDiscrete);
+                            impl_->sendEvent(*cl, wd);
+                        }
+                        wl::MsgWriter wa(pid, 4); // axis horizontal (1)
+                        wa.writeU32(ts);
+                        wa.writeU32(1u);
+                        wa.writeI32(upd.hscrollFixed);
+                        impl_->sendEvent(*cl, wa);
+                    }
                 }
 
-                wl::MsgWriter wf(pid, 5); // frame
-                impl_->sendEvent(*cl, wf);
+                if (ptrVer >= 5u) {
+                    wl::MsgWriter wf(pid, 5); // frame
+                    impl_->sendEvent(*cl, wf);
+                }
             }
         }
         impl_->lastButtons = upd.buttons;

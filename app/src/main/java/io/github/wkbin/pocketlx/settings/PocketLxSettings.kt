@@ -1,0 +1,81 @@
+package io.github.wkbin.pocketlx.settings
+
+import android.content.Context
+import android.content.SharedPreferences
+
+enum class GpuRenderMode(
+    val id: String,
+    val titleZh: String,
+    val subtitleZh: String
+) {
+    ZINK_HARDWARE(
+        id = "zink",
+        titleZh = "硬件 Vulkan（推荐）",
+        subtitleZh = "原生 Vulkan + Mesa Zink 硬件加速"
+    ),
+    ZINK_SAFE(
+        id = "zink_safe",
+        titleZh = "Vulkan 同步兼容",
+        subtitleZh = "同步提交并禁用着色器缓存，排查花屏/卡死"
+    ),
+    SOFTWARE_LLVMPIPE(
+        id = "software",
+        titleZh = "软件渲染应急（CPU）",
+        subtitleZh = "绕过 GPU 驱动使用 LLVMpipe，闪退时保底进入"
+    );
+
+    companion object {
+        fun fromId(id: String?): GpuRenderMode {
+            val norm = id?.trim()?.lowercase()
+            return entries.firstOrNull { it.id == norm } ?: ZINK_HARDWARE
+        }
+    }
+}
+
+enum class UiScaleMode(
+    val id: String,
+    val titleZh: String,
+    val scaleOverride: Int?
+) {
+    AUTO(id = "auto", titleZh = "自动适配", scaleOverride = null),
+    SCALE_1X(id = "1x", titleZh = "1x 紧凑", scaleOverride = 1),
+    SCALE_2X(id = "2x", titleZh = "2x 高清", scaleOverride = 2);
+
+    companion object {
+        fun fromId(id: String?): UiScaleMode {
+            val norm = id?.trim()?.lowercase()
+            return entries.firstOrNull { it.id == norm } ?: AUTO
+        }
+    }
+}
+
+object PocketLxSettings {
+    const val PREFS_NAME = "pocketlx_settings_prefs"
+    private const val KEY_GPU_MODE = "gpu_render_mode"
+    private const val KEY_UI_SCALE_MODE = "ui_scale_mode"
+    private const val KEY_VERBOSE_SESSION_LOG = "verbose_session_log"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun getGpuRenderMode(context: Context): GpuRenderMode =
+        GpuRenderMode.fromId(prefs(context).getString(KEY_GPU_MODE, null))
+
+    fun setGpuRenderMode(context: Context, mode: GpuRenderMode) {
+        prefs(context).edit().putString(KEY_GPU_MODE, mode.id).apply()
+    }
+
+    fun getUiScaleMode(context: Context): UiScaleMode =
+        UiScaleMode.fromId(prefs(context).getString(KEY_UI_SCALE_MODE, null))
+
+    fun setUiScaleMode(context: Context, mode: UiScaleMode) {
+        prefs(context).edit().putString(KEY_UI_SCALE_MODE, mode.id).apply()
+    }
+
+    fun isVerboseSessionLogEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_VERBOSE_SESSION_LOG, false)
+
+    fun setVerboseSessionLogEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_VERBOSE_SESSION_LOG, enabled).apply()
+    }
+}

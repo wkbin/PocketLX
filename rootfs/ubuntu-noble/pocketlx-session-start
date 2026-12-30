@@ -23,31 +23,43 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
 export LANG="${LANG:-zh_CN.UTF-8}"
 export LC_ALL="${LC_ALL:-$LANG}"
 
-# Never allow software GL override
-unset LIBGL_ALWAYS_SOFTWARE || true
-
 # Wayland / X11 / GPU / Zink environment
 export XDG_RUNTIME_DIR="/tmp/runtime-root"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 export DISPLAY="${DISPLAY:-:0}"
 
-DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json"
-if [ "$(uname -m)" = "x86_64" ] && [ -f "/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json" ]; then
-    DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json"
-fi
-if [ -z "${VK_ICD_FILENAMES:-}" ]; then
-    export VK_ICD_FILENAMES="$DEFAULT_VK_ICD"
-elif [[ "${VK_ICD_FILENAMES}" == /usr/share/vulkan/icd.d/pocketlx_icd.*.json ]] && [ ! -f "${VK_ICD_FILENAMES}" ]; then
-    export VK_ICD_FILENAMES="$DEFAULT_VK_ICD"
+export POCKETLX_GPU_MODE="${POCKETLX_GPU_MODE:-zink}"
+if [ "$POCKETLX_GPU_MODE" = "software" ]; then
+    unset VK_ICD_FILENAMES || true
+    export LIBGL_ALWAYS_SOFTWARE="1"
+    export MESA_LOADER_DRIVER_OVERRIDE="llvmpipe"
+    export GALLIUM_DRIVER="llvmpipe"
 else
-    export VK_ICD_FILENAMES
+    unset LIBGL_ALWAYS_SOFTWARE || true
+    DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json"
+    if [ "$(uname -m)" = "x86_64" ] && [ -f "/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json" ]; then
+        DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json"
+    fi
+    if [ -z "${VK_ICD_FILENAMES:-}" ]; then
+        export VK_ICD_FILENAMES="$DEFAULT_VK_ICD"
+    elif [[ "${VK_ICD_FILENAMES}" == /usr/share/vulkan/icd.d/pocketlx_icd.*.json ]] && [ ! -f "${VK_ICD_FILENAMES}" ]; then
+        export VK_ICD_FILENAMES="$DEFAULT_VK_ICD"
+    else
+        export VK_ICD_FILENAMES
+    fi
+    export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+    export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
+    export LIBGL_KOPPER_DRI2="${LIBGL_KOPPER_DRI2:-1}"
+    if [ "$POCKETLX_GPU_MODE" = "zink_safe" ]; then
+        export ZINK_DEBUG="${ZINK_DEBUG:-sync}"
+        export MESA_SHADER_CACHE_DISABLE="${MESA_SHADER_CACHE_DISABLE:-1}"
+        export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"
+    fi
 fi
-export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
-export GALLIUM_DRIVER="${GALLIUM_DRIVER:-zink}"
-export LIBGL_KOPPER_DRI2="${LIBGL_KOPPER_DRI2:-1}"
 
 export GDK_BACKEND="${GDK_BACKEND:-x11}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
+export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-xcb_egl}"
 export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-0}"
 export MOZ_DISABLE_CONTENT_SANDBOX="${MOZ_DISABLE_CONTENT_SANDBOX:-1}"
 export MOZ_DISABLE_RDD_SANDBOX="${MOZ_DISABLE_RDD_SANDBOX:-1}"
@@ -80,6 +92,9 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     export PLASMA_USE_QT_SCALING="1"
     export QT_AUTO_SCREEN_SCALE_FACTOR="0"
     export KWIN_COMPOSE="N"
+    export QV4_FORCE_INTERPRETER="1"
+    export XLIB_SKIP_ARGB_VISUALS="1"
+    export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"
 else
     export XDG_CURRENT_DESKTOP="XFCE"
     export DESKTOP_SESSION="xfce"
@@ -109,6 +124,9 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     fi
     if [ ! -f "$XDG_CONFIG_HOME/kwinrc" ]; then
         printf '[Compositing]\nEnabled=false\nOpenGLIsUnsafe=true\n\n[Windows]\nPlacement=Centered\n' > "$XDG_CONFIG_HOME/kwinrc"
+    fi
+    if command -v kbuildsycoca5 >/dev/null 2>&1 && ! find "$XDG_CACHE_HOME" -maxdepth 1 -name 'ksycoca5_*' -type f 2>/dev/null | grep -q .; then
+        kbuildsycoca5 --noincremental >>"$LOG_FILE" 2>&1 || true
     fi
 else
     XFCONF_DIR="$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml"
@@ -200,7 +218,7 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
         CHILD_PIDS+=("$DBUS_PID")
     fi
     log_msg "D-Bus session started (pid=$DBUS_PID)"
-    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XMODIFIERS GTK_IM_MODULE QT_IM_MODULE GDK_SCALE GDK_DPI_SCALE QT_SCALE_FACTOR PLASMA_USE_QT_SCALING QT_AUTO_SCREEN_SCALE_FACTOR KWIN_COMPOSE XDG_CURRENT_DESKTOP KDE_SESSION_VERSION KDE_FULL_SESSION MOZ_ENABLE_WAYLAND MOZ_DISABLE_CONTENT_SANDBOX MOZ_DISABLE_RDD_SANDBOX MOZ_DISABLE_GMP_SANDBOX MOZ_DISABLE_UTILITY_SANDBOX MOZ_DISABLE_GPU_SANDBOX MOZ_DISABLE_SOCKET_PROCESS_SANDBOX MOZ_FAKE_NO_SANDBOX MOZ_GTK_TITLEBAR_DECORATION ICEAUTHORITY XAUTHORITY DESKTOP_SESSION NO_AT_BRIDGE 2>/dev/null || true
+    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR POCKETLX_GPU_MODE LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE ZINK_DEBUG MESA_SHADER_CACHE_DISABLE QSG_RENDER_LOOP QT_XCB_GL_INTEGRATION XMODIFIERS GTK_IM_MODULE QT_IM_MODULE GDK_SCALE GDK_DPI_SCALE QT_SCALE_FACTOR PLASMA_USE_QT_SCALING QT_AUTO_SCREEN_SCALE_FACTOR KWIN_COMPOSE QV4_FORCE_INTERPRETER XLIB_SKIP_ARGB_VISUALS XDG_CURRENT_DESKTOP KDE_SESSION_VERSION KDE_FULL_SESSION MOZ_ENABLE_WAYLAND MOZ_DISABLE_CONTENT_SANDBOX MOZ_DISABLE_RDD_SANDBOX MOZ_DISABLE_GMP_SANDBOX MOZ_DISABLE_UTILITY_SANDBOX MOZ_DISABLE_GPU_SANDBOX MOZ_DISABLE_SOCKET_PROCESS_SANDBOX MOZ_FAKE_NO_SANDBOX MOZ_GTK_TITLEBAR_DECORATION ICEAUTHORITY XAUTHORITY DESKTOP_SESSION NO_AT_BRIDGE 2>/dev/null || true
 fi
 
 # Start rootless Xwayland attached to PocketLX WaylandCompositor

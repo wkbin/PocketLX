@@ -112,6 +112,8 @@ void test_seat_bridge_modifiers_and_clamping() {
     CHECK(p1.changedButtons == 1u);
     CHECK(p1.hasVscroll);
     CHECK(p1.vscrollFixed == pocketlx::wl::fixedFromDouble(15.0));
+    CHECK(p1.vscrollValue120 == 120);
+    CHECK(p1.vscrollDiscrete == 1);
     CHECK(!p1.hasHscroll);
 
     // NaN inputs must not poison cursor coordinates
@@ -125,6 +127,23 @@ void test_seat_bridge_modifiers_and_clamping() {
     CHECK(std::fabs(p3.cursorX - 0.0f) < 0.01f);
     CHECK(std::fabs(p3.cursorY - 719.0f) < 0.01f);
     CHECK(p3.changedButtons == 1u);
+
+    // Fractional scroll accumulation emits exact 120-unit detents only when crossing 15.0
+    seat.resetScrollAccumulators();
+    auto s1 = seat.processPointer(0.0f, 0.0f, 0.0f, 0.0f, 0, 6.0f, 0.0f, true);
+    CHECK(!s1.hasVscroll && s1.vscrollValue120 == 0 && s1.vscrollDiscrete == 0);
+    auto s2 = seat.processPointer(0.0f, 0.0f, 0.0f, 0.0f, 0, 6.0f, 0.0f, true);
+    CHECK(!s2.hasVscroll && s2.vscrollValue120 == 0 && s2.vscrollDiscrete == 0);
+    auto s3 = seat.processPointer(0.0f, 0.0f, 0.0f, 0.0f, 0, 6.0f, 0.0f, true); // total 18.0 -> 1 detent, remainder 3.0
+    CHECK(s3.hasVscroll && s3.vscrollValue120 == 120 && s3.vscrollDiscrete == 1);
+    CHECK(s3.vscrollFixed == pocketlx::wl::fixedFromDouble(15.0));
+
+    // Direction reversal clears stale positive remainder (3.0) so -12.0 does not cancel down to -9.0
+    auto s4 = seat.processPointer(0.0f, 0.0f, 0.0f, 0.0f, 0, -12.0f, 0.0f, true);
+    CHECK(!s4.hasVscroll);
+    auto s5 = seat.processPointer(0.0f, 0.0f, 0.0f, 0.0f, 0, -4.0f, 0.0f, true); // total -16.0 -> -1 detent
+    CHECK(s5.hasVscroll && s5.vscrollValue120 == -120 && s5.vscrollDiscrete == -1);
+    CHECK(s5.vscrollFixed == pocketlx::wl::fixedFromDouble(-15.0));
 
     std::cout << "[PASS] test_seat_bridge_modifiers_and_clamping\n";
 }

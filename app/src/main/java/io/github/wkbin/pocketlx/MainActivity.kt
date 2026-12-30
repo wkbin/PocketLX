@@ -54,6 +54,8 @@ import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
 import io.github.wkbin.pocketlx.rootfs.GuestArch
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.rootfs.RootfsManifest
+import io.github.wkbin.pocketlx.settings.PocketLxSettings
+import io.github.wkbin.pocketlx.settings.SettingsActivity
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -134,6 +136,26 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         handleOnboardingResult(result.resultCode, result.data)
+    }
+
+    private val settingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val data = result.data
+            val onboardingStep = data?.getIntExtra(SettingsActivity.EXTRA_OPEN_ONBOARDING_STEP, 0) ?: 0
+            val restartDesktop = data?.getBooleanExtra(SettingsActivity.EXTRA_RESTART_DESKTOP, false) ?: false
+            when {
+                onboardingStep > 0 -> launchOnboarding(startStep = onboardingStep)
+                restartDesktop -> {
+                    teardownDesktopSession()
+                    bannerDismissedByUser = false
+                    selectTab(Tab.DESKTOP)
+                    ensureDesktopSessionStarted()
+                }
+            }
+        }
+        updateRootfsStatus()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -317,39 +339,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun computeDesktopSafeInsets(insets: WindowInsetsCompat): IntArray {
         val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-        var safeLeft = cutout.left
-        var safeTop = cutout.top
-        var safeRight = cutout.right
-        var safeBottom = cutout.bottom
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val hasApi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        var rTL = 0
+        var rTR = 0
+        var rBL = 0
+        var rBR = 0
+        if (hasApi) {
             val platformInsets = insets.toWindowInsets()
-            val rTL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
-            val rTR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
-            val rBL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
-            val rBR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
-
-            val factor = 0.34f
-            val roundTop = (maxOf(rTL, rTR) * factor).toInt()
-            val roundBottom = (maxOf(rBL, rBR) * factor).toInt()
-            val roundLeft = (maxOf(rTL, rBL) * factor).toInt()
-            val roundRight = (maxOf(rTR, rBR) * factor).toInt()
-
-            safeLeft = maxOf(safeLeft, roundLeft)
-            safeTop = maxOf(safeTop, roundTop)
-            safeRight = maxOf(safeRight, roundRight)
-            safeBottom = maxOf(safeBottom, roundBottom)
-        } else if (resources.configuration.smallestScreenWidthDp < 600) {
-            val density = resources.displayMetrics.density
-            val padTB = (10f * density).toInt()
-            val padLR = (4f * density).toInt()
-            safeLeft = maxOf(safeLeft, padLR)
-            safeTop = maxOf(safeTop, padTB)
-            safeRight = maxOf(safeRight, padLR)
-            safeBottom = maxOf(safeBottom, padTB)
+            rTL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+            rTR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+            rBL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+            rBR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
         }
-
-        return intArrayOf(safeLeft, safeTop, safeRight, safeBottom)
+        val safe = DesktopResolutionScaler.computeSafeInsets(
+            isLandscape = isLandscape,
+            cutoutLeft = cutout.left,
+            cutoutTop = cutout.top,
+            cutoutRight = cutout.right,
+            cutoutBottom = cutout.bottom,
+            radiusTopLeft = rTL,
+            radiusTopRight = rTR,
+            radiusBottomLeft = rBL,
+            radiusBottomRight = rBR,
+            isCompactPhone = resources.configuration.smallestScreenWidthDp < 600,
+            density = resources.displayMetrics.density,
+            hasRoundedCornerApi = hasApi
+        )
+        return intArrayOf(safe.left, safe.top, safe.right, safe.bottom)
     }
 
     private fun applySystemBarsForCurrentTab() {
@@ -444,7 +461,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         trackpadOverlay.onOpenSetupRequested = {
-            launchOnboarding()
+            openSettings()
         }
         trackpadOverlay.onExportDiagnosticsRequested = {
             exportAndShowDiagnostics()
@@ -518,7 +535,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupListeners() {
         btnSetup.setOnClickListener {
-            launchOnboarding()
+            openSettings()
         }
 
         btnSelfTest.setOnClickListener {
@@ -662,6 +679,19 @@ class MainActivity : AppCompatActivity() {
             button.strokeWidth = resources.displayMetrics.density.toInt().coerceAtLeast(1)
             button.setStrokeColor(android.content.res.ColorStateList.valueOf(strokeIdle))
         }
+    }
+
+    private fun openSettings() {
+        val gpuJson = if (desktopController.isSessionActive()) {
+            PocketLxDisplayNative.nativeGetGpuInfoJson(desktopController.getNativeHandle())
+        } else {
+            lastGpuJson
+        }
+        val intent = Intent(this, SettingsActivity::class.java).apply {
+            putExtra(SettingsActivity.EXTRA_FROM_MAIN, true)
+            putExtra(SettingsActivity.EXTRA_LAST_GPU_JSON, gpuJson)
+        }
+        settingsLauncher.launch(intent)
     }
 
     private fun launchOnboarding(startStep: Int = 0) {
@@ -851,11 +881,15 @@ class MainActivity : AppCompatActivity() {
         val selectedAptId = OnboardingPrefs.getSelectedAptMirrorId(this)
         val aptMirror = MirrorConfig.DEFAULT_APT_MIRRORS.firstOrNull { it.id == selectedAptId }
             ?: MirrorConfig.DEFAULT_APT_MIRROR
+        val uiScaleMode = PocketLxSettings.getUiScaleMode(this)
+        val gpuMode = PocketLxSettings.getGpuRenderMode(this)
+        val verboseLog = PocketLxSettings.isVerboseSessionLogEnabled(this)
         val scaled = desktopController.getScaledResolution(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
             ?: DesktopResolutionScaler.compute(
                 physicalWidth = surfaceDesktop.width.coerceAtLeast(1080),
                 physicalHeight = surfaceDesktop.height.coerceAtLeast(1920),
-                dpi = resources.displayMetrics.densityDpi
+                dpi = resources.displayMetrics.densityDpi,
+                uiScaleOverride = uiScaleMode.scaleOverride
             )
 
         executor.execute {
@@ -894,7 +928,8 @@ class MainActivity : AppCompatActivity() {
                     ubuntuRootfsPath = rootfsManager.ubuntuRootfsDir.absolutePath,
                     config = DesktopLaunchConfig(
                         uiScale = scaled.uiScale,
-                        desktop = installedDesktop
+                        desktop = installedDesktop,
+                        gpuMode = gpuMode
                     ),
                     onOutput = { chunk ->
                         val trimmed = chunk.trim()
@@ -916,14 +951,15 @@ class MainActivity : AppCompatActivity() {
                                 ).show()
                             }
                         }
-                    }
+                    },
+                    debugLog = verboseLog
                 )
                 ubuntuSessionStarting = false
                 if (!ok) {
                     Log.e(TAG, "Failed to launch Ubuntu desktop session")
                     Toast.makeText(this, "Failed to start Ubuntu desktop session", Toast.LENGTH_LONG).show()
                 } else {
-                    Log.i(TAG, "Ubuntu 24.04 XFCE4 GPU desktop session started")
+                    Log.i(TAG, "Ubuntu 24.04 ${installedDesktop.shortName} GPU desktop session started")
                 }
                 updateRootfsStatus()
             }
