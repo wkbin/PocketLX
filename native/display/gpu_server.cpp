@@ -293,6 +293,54 @@ struct PocketLxGpuServer::Impl {
         return false;
     }
 
+    bool isSupportedGuestDeviceExt(const char* name) const {
+        if (!name) return false;
+        static constexpr const char* kAllowlist[] = {
+            "VK_KHR_swapchain",
+            "VK_KHR_maintenance1",
+            "VK_KHR_maintenance2",
+            "VK_KHR_maintenance3",
+            "VK_KHR_driver_properties",
+            "VK_KHR_external_memory",
+            "VK_KHR_external_memory_fd",
+            "VK_KHR_create_renderpass2",
+            "VK_KHR_depth_stencil_resolve",
+            "VK_KHR_shader_draw_parameters",
+            "VK_KHR_storage_buffer_storage_class",
+            "VK_KHR_8bit_storage",
+            "VK_KHR_16bit_storage",
+            "VK_KHR_bind_memory2",
+            "VK_KHR_get_memory_requirements2",
+            "VK_KHR_dedicated_allocation",
+            "VK_KHR_descriptor_update_template",
+            "VK_KHR_image_format_list",
+            "VK_KHR_relaxed_block_layout",
+            "VK_KHR_sampler_ycbcr_conversion",
+            "VK_KHR_uniform_buffer_standard_layout",
+            "VK_KHR_separate_depth_stencil_layouts",
+            "VK_KHR_spirv_1_4",
+            "VK_KHR_shader_float_controls",
+            "VK_EXT_scalar_block_layout",
+            "VK_EXT_shader_stencil_export",
+        };
+        for (const char* allowed : kAllowlist) {
+            if (std::strcmp(name, allowed) == 0) return true;
+        }
+        if (std::strcmp(name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0) {
+            return hasEnabledDeviceExt(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+        }
+        if (std::strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) == 0) {
+            return hasEnabledDeviceExt(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+        }
+        if (std::strcmp(name, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) == 0) {
+            return hasEnabledDeviceExt(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
+        }
+        if (std::strcmp(name, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0) {
+            return hasEnabledDeviceExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+        }
+        return false;
+    }
+
     void destroyNullResources(ClientSession& s, VkDevice dev) {
         if (dev != VK_NULL_HANDLE) {
             if (s.nullImageView != VK_NULL_HANDLE) vkDestroyImageView(dev, s.nullImageView, nullptr);
@@ -1530,25 +1578,22 @@ struct PocketLxGpuServer::Impl {
                 std::vector<VkExtensionProperties> rawExts(cnt);
                 if (cnt > 0) vkEnumerateDeviceExtensionProperties(pd, nullptr, &cnt, rawExts.data());
                 std::vector<VkExtensionProperties> exts;
-                exts.reserve(cnt + 1);
+                exts.reserve(32);
                 bool hasRob2 = false;
+                auto alreadyAdded = [&exts](const char* nm) -> bool {
+                    for (const auto& e : exts) {
+                        if (std::strcmp(e.extensionName, nm) == 0) return true;
+                    }
+                    return false;
+                };
                 for (const auto& ext : rawExts) {
-                    if (std::strcmp(ext.extensionName, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0 &&
-                        !hasEnabledDeviceExt(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) {
+                    if (!isSupportedGuestDeviceExt(ext.extensionName)) {
                         continue;
                     }
-                    if (std::strcmp(ext.extensionName, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) == 0 &&
-                        !hasEnabledDeviceExt(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME)) {
-                        continue;
-                    }
-                    if (std::strcmp(ext.extensionName, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) == 0 &&
-                        !hasEnabledDeviceExt(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME)) {
+                    if (alreadyAdded(ext.extensionName)) {
                         continue;
                     }
                     if (std::strcmp(ext.extensionName, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0) {
-                        if (!hasEnabledDeviceExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) {
-                            continue;
-                        }
                         hasRob2 = true;
                     }
                     exts.push_back(ext);

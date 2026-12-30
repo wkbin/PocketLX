@@ -1019,6 +1019,46 @@ static void plx_add_ext_unique(PocketLxPhysicalDevice* pd, const char* name, uin
     pd->ext_count++;
 }
 
+static bool plx_is_allowed_device_ext(const char* name) {
+    if (!name) return false;
+    static const char* const kAllowed[] = {
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        VK_KHR_MAINTENANCE1_EXTENSION_NAME,
+        VK_KHR_MAINTENANCE2_EXTENSION_NAME,
+        VK_KHR_MAINTENANCE3_EXTENSION_NAME,
+        VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+        VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
+        VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
+        VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME,
+        VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
+        VK_KHR_8BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
+        VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+        VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
+        VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME,
+        VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
+        VK_KHR_RELAXED_BLOCK_LAYOUT_EXTENSION_NAME,
+        VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME,
+        VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME,
+        VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME,
+        VK_KHR_SPIRV_1_4_EXTENSION_NAME,
+        VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
+        VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME,
+        VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME,
+        VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
+        VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
+        VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME,
+        VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
+    };
+    for (size_t i = 0; i < sizeof(kAllowed) / sizeof(kAllowed[0]); ++i) {
+        if (strcmp(name, kAllowed[i]) == 0) return true;
+    }
+    return false;
+}
+
 static void plx_ensure_pd_exts(PocketLxPhysicalDevice* pd) {
     if (!pd || pd->cached_exts) return;
     pd->ext_count = 0;
@@ -1039,14 +1079,14 @@ static void plx_ensure_pd_exts(PocketLxPhysicalDevice* pd) {
             const VkExtensionProperties* host_exts = (const VkExtensionProperties*)(buf + sizeof(uint32_t));
             for (uint32_t i = 0; i < cnt; ++i) {
                 const char* nm = host_exts[i].extensionName;
+                if (!plx_is_allowed_device_ext(nm)) continue;
                 if (strcmp(nm, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0) {
                     pd->has_host_timeline_sem = true;
                 } else if (strcmp(nm, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) == 0) {
                     pd->has_host_ext_dyn_state = true;
                 } else if (strcmp(nm, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME) == 0) {
                     pd->has_host_query_reset = true;
-                } else if (strcmp(nm, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0 ||
-                           strcmp(nm, "VK_KHR_robustness2") == 0) {
+                } else if (strcmp(nm, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0) {
                     pd->has_host_robustness2 = true;
                 }
                 plx_add_ext_unique(pd, nm, host_exts[i].specVersion);
@@ -1363,7 +1403,7 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES: {
                 VkPhysicalDeviceVulkan13Features* v13 = (VkPhysicalDeviceVulkan13Features*)cur;
-                v13->robustImageAccess = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
+                v13->robustImageAccess = VK_FALSE;
                 v13->synchronization2 = VK_FALSE;
                 break;
             }
@@ -1384,12 +1424,9 @@ static VKAPI_ATTR void VKAPI_CALL plx_vkGetPhysicalDeviceFeatures2(
             }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT: {
                 VkPhysicalDeviceRobustness2FeaturesEXT* r2 = (VkPhysicalDeviceRobustness2FeaturesEXT*)cur;
-                r2->robustBufferAccess2 = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
-                r2->robustImageAccess2 = pd->has_host_robustness2 ? VK_TRUE : VK_FALSE;
-                r2->nullDescriptor =
-                    (plx_has_ext(pd, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) || plx_has_ext(pd, "VK_KHR_robustness2"))
-                        ? VK_TRUE
-                        : VK_FALSE;
+                r2->robustBufferAccess2 = VK_FALSE;
+                r2->robustImageAccess2 = VK_FALSE;
+                r2->nullDescriptor = plx_has_ext(pd, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) ? VK_TRUE : VK_FALSE;
                 break;
             }
             default:
