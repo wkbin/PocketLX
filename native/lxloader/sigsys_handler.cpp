@@ -291,7 +291,7 @@ static long handle_execve(ScopedScratch& scratch, int dirfd, const char* guest_p
 
     // Build new_envp, dropping any stale __POCKETLX_* vars and injecting fresh ones.
     size_t ne = 0;
-    for (size_t i = 0; i < orig_envc && ne < kMaxNewEnvp - 9; ++i) {
+    for (size_t i = 0; i < orig_envc && ne < kMaxNewEnvp - 12; ++i) {
         if (lx_starts_with(envp[i], "__POCKETLX_")) continue;
         new_envp[ne++] = envp[i];
     }
@@ -304,8 +304,13 @@ static long handle_execve(ScopedScratch& scratch, int dirfd, const char* guest_p
     const char* e6 = push_kv("__POCKETLX_ARGV0", guest_argv0 ? guest_argv0 : cur_guest);
     const char* e7 = g_debug_log ? push_str("__POCKETLX_DEBUG=1") : nullptr;
     const char* e8 = (g_shared_host_len > 0) ? push_kv("__POCKETLX_SHARED_HOST", g_shared_host) : nullptr;
+    const char* e9 = (g_custom_mounts_env[0] != '\0') ? push_kv("__POCKETLX_MOUNTS", g_custom_mounts_env) : nullptr;
+    const char* e10 = (g_hostname_len > 0) ? push_kv("__POCKETLX_HOSTNAME", g_hostname) : nullptr;
 
-    if (!e1 || !e2 || !e3 || !e4 || !e5 || !e6) {
+    if (!e1 || !e2 || !e3 || !e4 || !e5 || !e6 ||
+        (g_shared_host_len > 0 && !e8) ||
+        (g_custom_mounts_env[0] != '\0' && !e9) ||
+        (g_hostname_len > 0 && !e10)) {
         lx_sys_munmap(base, kStageSize);
         return -LX_E2BIG;
     }
@@ -318,6 +323,8 @@ static long handle_execve(ScopedScratch& scratch, int dirfd, const char* guest_p
     new_envp[ne++] = e6;
     if (e7) new_envp[ne++] = e7;
     if (e8) new_envp[ne++] = e8;
+    if (e9) new_envp[ne++] = e9;
+    if (e10) new_envp[ne++] = e10;
     new_envp[ne] = nullptr;
 
     // Release scratch slot before execve so vfork() children never leak parent bitmap bits.
@@ -1517,6 +1524,16 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                 return page_emu_munmap(a0, static_cast<size_t>(a1));
             }
             return lx_raw_syscall6(NR_munmap, static_cast<long>(a0), static_cast<long>(a1));
+
+        case NR_uname: {
+            auto* uts = reinterpret_cast<lx_utsname*>(a0);
+            long r = lx_raw_syscall6(NR_uname, static_cast<long>(a0));
+            if (r == 0 && uts && g_hostname_len > 0) {
+                lx_memset(uts->nodename, 0, sizeof(uts->nodename));
+                lx_strlcpy(uts->nodename, g_hostname, sizeof(uts->nodename));
+            }
+            return r;
+        }
 
         default:
             break;

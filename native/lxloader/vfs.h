@@ -6,16 +6,35 @@
 namespace lx {
 
 // Immutable configuration set once before installing seccomp / entering guest.
+constexpr size_t kMaxCustomMounts = 16;
+constexpr size_t kCustomMountsEnvMax = 8192;
+constexpr size_t kHostnameMax = 65;
+
+struct CustomMount {
+    char guest[256];
+    size_t guest_len;
+    char host[kPathMax];
+    size_t host_len;
+};
+
 extern char g_rootfs[kPathMax];
 extern size_t g_rootfs_len;
 extern char g_shared_host[kPathMax];
 extern size_t g_shared_host_len;
+extern CustomMount g_custom_mounts[kMaxCustomMounts];
+extern size_t g_num_custom_mounts;
+extern char g_custom_mounts_env[kCustomMountsEnvMax];
+extern char g_hostname[kHostnameMax];
+extern size_t g_hostname_len;
 extern char g_loader_path[kPathMax];
 extern char g_guest_exec[kPathMax];
 extern char g_host_exec[kPathMax];
 extern bool g_seccomp_inherited;
 extern uint64_t g_host_pagesz;
 extern uint64_t g_guest_pagesz;
+
+// Parse newline-separated "guest=host" mount specs into g_custom_mounts (sorted longest guest first).
+void vfs_load_custom_mounts(const char* spec);
 
 // Check if guest path is one of the passthrough mounts (/proc, /sys, /dev excluding /dev/shm).
 bool vfs_is_passthrough_guest(const char* guest_norm);

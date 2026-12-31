@@ -82,6 +82,7 @@ add_library(pocketlx_jni SHARED
 
 target_include_directories(pocketlx_jni PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lxroot"
 )
 
 target_compile_options(pocketlx_jni PRIVATE
@@ -93,6 +94,46 @@ target_link_libraries(pocketlx_jni
     log
     c
     m
+)
+
+# ---------------------------------------------------------------------------
+# Target 4: liblxroot.so
+# Standard Android Bionic PIE executable invoked via `su` for optional
+# ROOT_CHROOT engine (private mount namespace + real chroot + real uid=0).
+# ---------------------------------------------------------------------------
+add_executable(lxroot
+    lxroot/lxroot_main.cpp
+)
+
+set_target_properties(lxroot PROPERTIES
+    OUTPUT_NAME "lxroot"
+    PREFIX "lib"
+    SUFFIX ".so"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+)
+
+target_include_directories(lxroot PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/lxroot"
+)
+
+target_compile_options(lxroot PRIVATE
+    -std=c++20
+    -O2
+    -fPIE
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+
+target_link_options(lxroot PRIVATE
+    -pie
+    -Wl,-z,noexecstack
+    -Wl,-z,max-page-size=16384
+)
+
+target_link_libraries(lxroot
+    log
+    c
 )
 
 # ---------------------------------------------------------------------------

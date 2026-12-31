@@ -322,6 +322,8 @@ extern "C" void __attribute__((noreturn)) lx_main(uint64_t* initial_sp) {
     // 2. Parse configuration from env (re-exec path) or CLI (--rootfs <dir> <guest_elf> [args...]).
     const char* env_rootfs  = find_env(envp, "__POCKETLX_ROOTFS");
     const char* env_shared  = find_env(envp, "__POCKETLX_SHARED_HOST");
+    const char* env_mounts  = find_env(envp, "__POCKETLX_MOUNTS");
+    const char* env_hostname = find_env(envp, "__POCKETLX_HOSTNAME");
     const char* env_elf     = find_env(envp, "__POCKETLX_ELF");
     const char* env_hostelf = find_env(envp, "__POCKETLX_HOST_ELF");
     const char* env_loader  = find_env(envp, "__POCKETLX_LOADER");
@@ -394,6 +396,13 @@ extern "C" void __attribute__((noreturn)) lx_main(uint64_t* initial_sp) {
             g_shared_host[0] = '\0';
             g_shared_host_len = 0;
         }
+    }
+    if (env_mounts && env_mounts[0]) {
+        vfs_load_custom_mounts(env_mounts);
+    }
+    if (env_hostname && env_hostname[0]) {
+        lx_strlcpy(g_hostname, env_hostname, sizeof(g_hostname));
+        g_hostname_len = lx_strlen(g_hostname);
     }
 
     // Ensure cwd is inside g_rootfs

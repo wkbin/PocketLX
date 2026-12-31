@@ -355,6 +355,16 @@ struct lx_ucred {
     uint32_t gid;
 };
 
+struct lx_utsname {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+    char domainname[65];
+};
+static_assert(sizeof(lx_utsname) == 390, "lx_utsname size mismatch");
+
 struct lx_msghdr {
     void*    msg_name;
     int32_t  msg_namelen;

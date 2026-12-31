@@ -7,6 +7,11 @@ char g_rootfs[kPathMax] = {};
 size_t g_rootfs_len = 0;
 char g_shared_host[kPathMax] = {};
 size_t g_shared_host_len = 0;
+CustomMount g_custom_mounts[kMaxCustomMounts] = {};
+size_t g_num_custom_mounts = 0;
+char g_custom_mounts_env[kCustomMountsEnvMax] = {};
+char g_hostname[kHostnameMax] = {};
+size_t g_hostname_len = 0;
 char g_loader_path[kPathMax] = {};
 char g_guest_exec[kPathMax] = {};
 char g_host_exec[kPathMax] = {};
@@ -131,7 +136,107 @@ bool vfs_is_passthrough_guest(const char* guest_norm) {
     return false;
 }
 
+static bool is_protected_mount_target(const char* guest_norm) {
+    if (guest_norm[0] != '/' || guest_norm[1] == '\0') return true;
+    static const char* const kProtected[] = {
+        "/proc", "/sys", "/dev", "/etc", "/usr", "/lib", "/lib64", "/bin", "/sbin", "/mnt/sdcard"
+    };
+    for (size_t i = 0; i < sizeof(kProtected) / sizeof(kProtected[0]); ++i) {
+        if (matches_mount(guest_norm, kProtected[i])) return true;
+    }
+    return false;
+}
+
+static const CustomMount* find_custom_mount_for_guest(const char* guest_norm) {
+    for (size_t i = 0; i < g_num_custom_mounts; ++i) {
+        const auto& m = g_custom_mounts[i];
+        if (m.guest_len > 0 && matches_mount(guest_norm, m.guest)) {
+            return &m;
+        }
+    }
+    return nullptr;
+}
+
+void vfs_load_custom_mounts(const char* spec) {
+    g_num_custom_mounts = 0;
+    g_custom_mounts_env[0] = '\0';
+    if (!spec || !spec[0]) return;
+
+    char line[kPathMax];
+    char norm_guest[256];
+    char canon_host[kPathMax];
+
+    const char* p = spec;
+    while (*p && g_num_custom_mounts < kMaxCustomMounts) {
+        while (*p == '\n' || *p == '\r') ++p;
+        if (*p == '\0') break;
+
+        size_t len = 0;
+        while (*p && *p != '\n' && *p != '\r') {
+            if (len < sizeof(line) - 1) line[len++] = *p;
+            ++p;
+        }
+        line[len] = '\0';
+
+        const char* eq = lx_strchr(line, '=');
+        if (!eq || eq == line || eq[1] == '\0') continue;
+
+        size_t g_raw_len = static_cast<size_t>(eq - line);
+        char g_raw[256];
+        if (g_raw_len >= sizeof(g_raw)) continue;
+        lx_memcpy(g_raw, line, g_raw_len);
+        g_raw[g_raw_len] = '\0';
+
+        vfs_normalize_guest(g_raw, norm_guest, sizeof(norm_guest));
+        if (is_protected_mount_target(norm_guest)) continue;
+
+        const char* h_raw = eq + 1;
+        if (vfs_canonicalize_dir(h_raw, canon_host, sizeof(canon_host)) != 0) continue;
+
+        CustomMount& dst = g_custom_mounts[g_num_custom_mounts];
+        lx_strlcpy(dst.guest, norm_guest, sizeof(dst.guest));
+        dst.guest_len = lx_strlen(dst.guest);
+        lx_strlcpy(dst.host, canon_host, sizeof(dst.host));
+        dst.host_len = lx_strlen(dst.host);
+
+        // Skip duplicate guest mountpoints (keep first)
+        bool dup = false;
+        for (size_t i = 0; i < g_num_custom_mounts; ++i) {
+            if (lx_strcmp(g_custom_mounts[i].guest, dst.guest) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        ++g_num_custom_mounts;
+    }
+
+    // Sort by guest_len descending so longest-prefix matches win
+    for (size_t i = 1; i < g_num_custom_mounts; ++i) {
+        CustomMount key = g_custom_mounts[i];
+        size_t j = i;
+        while (j > 0 && g_custom_mounts[j - 1].guest_len < key.guest_len) {
+            g_custom_mounts[j] = g_custom_mounts[j - 1];
+            --j;
+        }
+        g_custom_mounts[j] = key;
+    }
+
+    // Rebuild canonical spec string for child execve propagation
+    for (size_t i = 0; i < g_num_custom_mounts; ++i) {
+        const auto& m = g_custom_mounts[i];
+        size_t cur_len = lx_strlen(g_custom_mounts_env);
+        size_t need = (cur_len > 0 ? 1 : 0) + m.guest_len + 1 + m.host_len;
+        if (cur_len + need >= sizeof(g_custom_mounts_env)) break;
+        if (cur_len > 0) lx_strlcat(g_custom_mounts_env, "\n", sizeof(g_custom_mounts_env));
+        lx_strlcat(g_custom_mounts_env, m.guest, sizeof(g_custom_mounts_env));
+        lx_strlcat(g_custom_mounts_env, "=", sizeof(g_custom_mounts_env));
+        lx_strlcat(g_custom_mounts_env, m.host, sizeof(g_custom_mounts_env));
+    }
+}
+
 bool vfs_is_shared_guest(const char* guest_norm) {
+    if (find_custom_mount_for_guest(guest_norm) != nullptr) return true;
     return g_shared_host_len > 0 && matches_mount(guest_norm, "/mnt/sdcard");
 }
 
@@ -187,6 +292,25 @@ bool vfs_host_to_guest(const char* host_path, char* out_guest, size_t out_cap) {
             return true;
         }
     }
+    const CustomMount* best_mount = nullptr;
+    for (size_t i = 0; i < g_num_custom_mounts; ++i) {
+        const auto& m = g_custom_mounts[i];
+        if (m.host_len > 0 && lx_strncmp(host_path, m.host, m.host_len) == 0) {
+            char next = host_path[m.host_len];
+            if (next == '\0' || next == '/') {
+                if (!best_mount || m.host_len > best_mount->host_len) {
+                    best_mount = &m;
+                }
+            }
+        }
+    }
+    if (best_mount != nullptr) {
+        lx_strlcpy(out_guest, best_mount->guest, out_cap);
+        if (host_path[best_mount->host_len] == '/') {
+            lx_strlcat(out_guest, host_path + best_mount->host_len, out_cap);
+        }
+        return true;
+    }
     if (g_shared_host_len > 0 && lx_strncmp(host_path, g_shared_host, g_shared_host_len) == 0) {
         char next = host_path[g_shared_host_len];
         if (next == '\0') {
@@ -204,11 +328,25 @@ bool vfs_host_to_guest(const char* host_path, char* out_guest, size_t out_cap) {
 }
 
 void vfs_guest_to_host(const char* guest_norm, char* out_host, size_t out_cap) {
+    if (g_hostname_len > 0 && lx_strcmp(guest_norm, "/proc/sys/kernel/hostname") == 0) {
+        lx_strlcpy(out_host, g_rootfs, out_cap);
+        lx_strlcat(out_host, "/etc/hostname", out_cap);
+        return;
+    }
     if (vfs_is_passthrough_guest(guest_norm)) {
         lx_strlcpy(out_host, guest_norm, out_cap);
         return;
     }
-    if (vfs_is_shared_guest(guest_norm)) {
+    const CustomMount* cm = find_custom_mount_for_guest(guest_norm);
+    if (cm != nullptr) {
+        lx_strlcpy(out_host, cm->host, out_cap);
+        const char* suffix = guest_norm + cm->guest_len;
+        if (*suffix != '\0') {
+            lx_strlcat(out_host, suffix, out_cap);
+        }
+        return;
+    }
+    if (g_shared_host_len > 0 && matches_mount(guest_norm, "/mnt/sdcard")) {
         lx_strlcpy(out_host, g_shared_host, out_cap);
         const char* suffix = guest_norm + 11; // strlen("/mnt/sdcard")
         if (*suffix != '\0') {

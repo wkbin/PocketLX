@@ -99,6 +99,7 @@ long install_seccomp_filter() {
         NR_setfsgid,
         NR_getgroups,
         NR_setgroups,
+        NR_uname,
         NR_capget,
         NR_capset,
         NR_fanotify_mark,

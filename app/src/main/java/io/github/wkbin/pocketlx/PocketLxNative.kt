@@ -20,6 +20,18 @@ object PocketLxNative {
         debugLog: Boolean
     ): IntArray?
 
+    external fun nativeSpawnRoot(
+        suPath: String,
+        rootHelperPath: String,
+        rootfsPath: String,
+        guestCmd: String,
+        args: Array<String>,
+        env: Array<String>,
+        rows: Int,
+        cols: Int,
+        debugLog: Boolean
+    ): IntArray?
+
     external fun nativeRead(fd: Int, buf: ByteArray): Int
     external fun nativeWrite(fd: Int, data: ByteArray): Int
     external fun nativeResize(fd: Int, rows: Int, cols: Int)
