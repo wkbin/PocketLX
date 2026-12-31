@@ -195,6 +195,8 @@ chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail 
     DDE_PKGS=(
         dde-session
         dde-shell
+        dde-kwin
+        dde-qt6integration
         dde-desktop
         dde-launchpad
         dde-file-manager
@@ -223,6 +225,20 @@ done
 echo "==> [4/8] Verifying Deepin DDE rootfs"
 if [ ! -x "$ROOTFS/usr/bin/startdde" ] && [ ! -x "$ROOTFS/usr/bin/dde-session" ]; then
     echo "ERROR: Neither startdde nor dde-session found in installed rootfs!" >&2
+    exit 1
+fi
+FOUND_DDE_DAEMON=0
+for dde_bin in usr/lib/deepin-daemon/dde-session-daemon usr/libexec/deepin/dde-session-daemon; do
+    if [ -x "$ROOTFS/$dde_bin" ]; then
+        FOUND_DDE_DAEMON=1
+    fi
+done
+if [ ! -x "$ROOTFS/usr/bin/dde-shell" ] || [ ! -x "$ROOTFS/usr/bin/kwin_x11" ]; then
+    echo "ERROR: DDE X11 components missing (need dde-shell + kwin_x11 from dde-kwin)!" >&2
+    exit 1
+fi
+if [ "${FOUND_DDE_DAEMON:-0}" != "1" ]; then
+    echo "ERROR: dde-session-daemon (dde-daemon) not found in installed rootfs!" >&2
     exit 1
 fi
 for linker in "$LIB_SUBDIR/ld-linux-aarch64.so.1" "$LIB_SUBDIR/ld-linux-x86-64.so.2" "lib/$GNU_TRIPLET/ld-linux-aarch64.so.1" "lib64/ld-linux-x86-64.so.2"; do

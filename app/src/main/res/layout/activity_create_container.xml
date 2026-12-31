@@ -1047,6 +1047,13 @@
                             android:text="@string/wizard_env_auto" />
 
                         <com.google.android.material.chip.Chip
+                            android:id="@+id/chipDesktopDde"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="DDE" />
+
+                        <com.google.android.material.chip.Chip
                             android:id="@+id/chipDesktopKde"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"

@@ -493,6 +493,7 @@ class CreateContainerActivity : AppCompatActivity() {
 
         chipGroupLocalDesktop.setOnCheckedStateChangeListener { _, ids ->
             localPreferredDesktop = when (ids.firstOrNull()) {
+                R.id.chipDesktopDde -> DesktopEnvironment.DDE
                 R.id.chipDesktopKde -> DesktopEnvironment.KDE
                 R.id.chipDesktopXfce -> DesktopEnvironment.XFCE
                 R.id.chipDesktopNone -> DesktopEnvironment.NONE

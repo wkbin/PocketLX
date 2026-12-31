@@ -104,11 +104,17 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"
 elif [ "$SESSION_DESKTOP" = "dde" ]; then
     export XDG_CURRENT_DESKTOP="Deepin"
+    export XDG_SESSION_DESKTOP="deepin"
     export DESKTOP_SESSION="deepin"
     export DDE_SESSION="true"
     export QT_AUTO_SCREEN_SCALE_FACTOR="0"
     export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
     export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-xcb_egl}"
+    # KWin X11 compositing is disabled under lxkernel (same as KDE X11); pocketlx-xcomp
+    # handles ARGB visuals instead. Keep Qt Quick on the stable basic loop.
+    export KWIN_COMPOSE="${KWIN_COMPOSE:-N}"
+    export QV4_FORCE_INTERPRETER="${QV4_FORCE_INTERPRETER:-1}"
+    export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"
 else
     export XDG_CURRENT_DESKTOP="XFCE"
     export DESKTOP_SESSION="xfce"
@@ -120,6 +126,8 @@ export XAUTHORITY="/tmp/.Xauthority"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}"
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 mkdir -p /tmp/runtime-root "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" /tmp/.X11-unix /tmp/.ICE-unix /run/dbus
 chmod 1777 /tmp /tmp/.X11-unix /tmp/.ICE-unix || true
@@ -235,7 +243,7 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
         CHILD_PIDS+=("$DBUS_PID")
     fi
     log_msg "D-Bus session started (pid=$DBUS_PID)"
-    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR POCKETLX_GPU_MODE VK_ICD_FILENAMES TU_DEBUG LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE ZINK_DEBUG MESA_SHADER_CACHE_DISABLE QSG_RENDER_LOOP QT_XCB_GL_INTEGRATION XCURSOR_SIZE XCURSOR_THEME XMODIFIERS GTK_IM_MODULE QT_IM_MODULE GDK_SCALE GDK_DPI_SCALE QT_SCALE_FACTOR PLASMA_USE_QT_SCALING QT_AUTO_SCREEN_SCALE_FACTOR KWIN_COMPOSE QV4_FORCE_INTERPRETER XLIB_SKIP_ARGB_VISUALS XDG_CURRENT_DESKTOP KDE_SESSION_VERSION KDE_FULL_SESSION MOZ_ENABLE_WAYLAND MOZ_DISABLE_CONTENT_SANDBOX MOZ_DISABLE_RDD_SANDBOX MOZ_DISABLE_GMP_SANDBOX MOZ_DISABLE_UTILITY_SANDBOX MOZ_DISABLE_GPU_SANDBOX MOZ_DISABLE_SOCKET_PROCESS_SANDBOX MOZ_FAKE_NO_SANDBOX MOZ_GTK_TITLEBAR_DECORATION ICEAUTHORITY XAUTHORITY DESKTOP_SESSION NO_AT_BRIDGE 2>/dev/null || true
+    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR POCKETLX_GPU_MODE VK_ICD_FILENAMES TU_DEBUG LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE ZINK_DEBUG MESA_SHADER_CACHE_DISABLE QSG_RENDER_LOOP QT_XCB_GL_INTEGRATION XCURSOR_SIZE XCURSOR_THEME XMODIFIERS GTK_IM_MODULE QT_IM_MODULE GDK_SCALE GDK_DPI_SCALE QT_SCALE_FACTOR PLASMA_USE_QT_SCALING QT_AUTO_SCREEN_SCALE_FACTOR KWIN_COMPOSE QV4_FORCE_INTERPRETER XLIB_SKIP_ARGB_VISUALS XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE KDE_SESSION_VERSION KDE_FULL_SESSION DDE_SESSION DESKTOP_SESSION HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_DIRS XDG_DATA_DIRS XAUTHORITY ICEAUTHORITY MOZ_ENABLE_WAYLAND MOZ_DISABLE_CONTENT_SANDBOX MOZ_DISABLE_RDD_SANDBOX MOZ_DISABLE_GMP_SANDBOX MOZ_DISABLE_UTILITY_SANDBOX MOZ_DISABLE_GPU_SANDBOX MOZ_DISABLE_SOCKET_PROCESS_SANDBOX MOZ_FAKE_NO_SANDBOX MOZ_GTK_TITLEBAR_DECORATION NO_AT_BRIDGE 2>/dev/null || true
 fi
 
 # Start rootless Xwayland attached to PocketLX WaylandCompositor
@@ -295,20 +303,72 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     log_msg "Launching startplasma-x11..."
     startplasma-x11 >>"$LOG_FILE" 2>&1 &
 elif [ "$SESSION_DESKTOP" = "dde" ]; then
-    # Deepin 27 X11 session is legacy; dde-session is the primary entry point.
-    # systemd --user is unavailable in lxkernel, so DDE user services may be
-    # incomplete; keep startxfce4 as a usable fallback.
-    if command -v dde-session >/dev/null 2>&1; then
-        log_msg "Launching dde-session (Deepin 27 DDE X11 session)..."
-        dde-session >>"$LOG_FILE" 2>&1 &
-    elif command -v startdde >/dev/null 2>&1; then
-        log_msg "Launching startdde (legacy DDE X11 session)..."
-        startdde >>"$LOG_FILE" 2>&1 &
-    elif command -v startxfce4 >/dev/null 2>&1; then
-        log_msg "WARNING DDE session binary missing; falling back to startxfce4..."
+    # Deepin 27 DDE normally boots dde-session.target through systemd --user.
+    # lxkernel has no systemd --user, so launch the same X11 components directly
+    # on the session D-Bus: dde-session-daemon (provides XSettings1), kwin_x11 as
+    # the window manager, dde-shell (dock/tray/applets), the desktop plugin and
+    # dde-autostart (replaces systemd's XDG autostart generator).
+    DDE_KWIN="$(command -v kwin_x11 2>/dev/null || true)"
+    DDE_SHELL="$(command -v dde-shell 2>/dev/null || true)"
+    DDE_DAEMON=""
+    for dde_candidate in /usr/lib/deepin-daemon/dde-session-daemon /usr/libexec/deepin/dde-session-daemon; do
+        if [ -x "$dde_candidate" ]; then
+            DDE_DAEMON="$dde_candidate"
+            break
+        fi
+    done
+    if [ -z "$DDE_SHELL" ] || [ -z "$DDE_KWIN" ]; then
+        log_msg "WARNING DDE components missing (kwin_x11=${DDE_KWIN:-none} dde-shell=${DDE_SHELL:-none}); falling back to startxfce4..."
         startxfce4 >>"$LOG_FILE" 2>&1 &
+        DESKTOP_PID=$!
+        CHILD_PIDS+=("$DESKTOP_PID")
     else
-        log_msg "ERROR: No DDE or fallback desktop session binary found."
+        if [ -n "$DDE_DAEMON" ]; then
+            "$DDE_DAEMON" >>"$LOG_FILE" 2>&1 &
+            DDE_DAEMON_PID=$!
+            CHILD_PIDS+=("$DDE_DAEMON_PID")
+            log_msg "Started dde-session-daemon (pid=$DDE_DAEMON_PID)"
+        fi
+        # Wait for XSettings1 on the session bus; dde-autostart and DDE apps key off it.
+        if command -v dbus-send >/dev/null 2>&1; then
+            for _ in $(seq 1 40); do
+                if dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
+                    org.freedesktop.DBus.NameHasOwner string:org.deepin.dde.XSettings1 2>/dev/null | grep -q "true"; then
+                    log_msg "org.deepin.dde.XSettings1 is ready"
+                    break
+                fi
+                sleep 0.2
+            done
+        fi
+        # XRender compositor for ARGB visuals while KWin compositing is off.
+        if command -v pocketlx-xcomp >/dev/null 2>&1; then
+            pocketlx-xcomp >/tmp/pocketlx-xcomp.log 2>&1 &
+            XCOMP_PID=$!
+            CHILD_PIDS+=("$XCOMP_PID")
+            log_msg "Started pocketlx-xcomp (pid=$XCOMP_PID)"
+            sleep 0.15
+        fi
+        log_msg "Launching kwin_x11 (DDE X11 window manager)..."
+        "$DDE_KWIN" --replace >>"$LOG_FILE" 2>&1 &
+        DDE_KWIN_PID=$!
+        CHILD_PIDS+=("$DDE_KWIN_PID")
+        sleep 0.4
+        log_msg "Launching dde-shell (DDE dock/tray/applets)..."
+        "$DDE_SHELL" -C DDE --serviceName=org.deepin.dde.shell -d org.deepin.ds.desktop >>"$LOG_FILE" 2>&1 &
+        DESKTOP_PID=$!
+        CHILD_PIDS+=("$DESKTOP_PID")
+        sleep 0.5
+        log_msg "Launching dde-shell desktop plugin..."
+        "$DDE_SHELL" -p org.deepin.ds.desktop >>"$LOG_FILE" 2>&1 &
+        DDE_DESKTOP_PID=$!
+        CHILD_PIDS+=("$DDE_DESKTOP_PID")
+        if [ -x /usr/libexec/deepin/application-manager/dde-autostart ]; then
+            sleep 0.5
+            /usr/libexec/deepin/application-manager/dde-autostart >>"$LOG_FILE" 2>&1 &
+            DDE_AUTOSTART_PID=$!
+            CHILD_PIDS+=("$DDE_AUTOSTART_PID")
+            log_msg "Started dde-autostart (pid=$DDE_AUTOSTART_PID)"
+        fi
     fi
 else
     log_msg "Launching startxfce4..."

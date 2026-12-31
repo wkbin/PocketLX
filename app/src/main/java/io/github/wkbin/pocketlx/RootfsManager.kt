@@ -635,11 +635,15 @@ fi
         val hasPlasma = File(dir, "usr/bin/startplasma-x11").exists()
         val hasXfce = File(dir, "usr/bin/startxfce4").exists()
         val hasDde = File(dir, "usr/bin/dde-session").exists() ||
-            File(dir, "usr/bin/startdde").exists()
+            File(dir, "usr/bin/startdde").exists() ||
+            File(dir, "usr/bin/dde-shell").exists()
+        // Deepin golden rootfs intentionally ships XFCE as a fallback, so DDE must
+        // win over XFCE/KDE when its session binaries are present.
         return when {
-            hasDde && !hasPlasma && !hasXfce -> DesktopEnvironment.DDE
+            hasDde -> DesktopEnvironment.DDE
             hasPlasma && !hasXfce -> DesktopEnvironment.KDE
             hasXfce && !hasPlasma -> DesktopEnvironment.XFCE
+            hasPlasma -> DesktopEnvironment.KDE
             else -> fallback
         }
     }

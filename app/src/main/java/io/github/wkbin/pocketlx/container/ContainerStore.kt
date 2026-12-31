@@ -178,8 +178,10 @@ class ContainerStore(private val context: Context) {
         val hasPlasma = File(rootfs, "usr/bin/startplasma-x11").exists()
         val hasXfce = File(rootfs, "usr/bin/startxfce4").exists()
         val hasDde = File(rootfs, "usr/bin/startdde").exists() ||
-            File(rootfs, "usr/bin/dde-session").exists()
-        if (hasDde && !hasPlasma && !hasXfce) return DesktopEnvironment.DDE
+            File(rootfs, "usr/bin/dde-session").exists() ||
+            File(rootfs, "usr/bin/dde-shell").exists()
+        // Deepin rootfs includes XFCE as a fallback desktop; DDE takes precedence.
+        if (hasDde) return DesktopEnvironment.DDE
         if (hasPlasma && !hasXfce) return DesktopEnvironment.KDE
         if (hasXfce && !hasPlasma) return DesktopEnvironment.XFCE
         val sentinel = RootfsManifest.readFrom(rootfs)
