@@ -23,6 +23,8 @@ add_executable(lxloader
     ${LXLOADER_START_ASM}
     lxloader/nostdlib_util.cpp
     lxloader/vfs.cpp
+    lxloader/proc_emu.cpp
+    lxloader/camera_emu.cpp
     lxloader/page_emu.cpp
     lxloader/seccomp_filter.cpp
     lxloader/sigsys_handler.cpp
@@ -76,6 +78,7 @@ target_link_options(lxloader PRIVATE
 # ---------------------------------------------------------------------------
 add_library(pocketlx_jni SHARED
     jni/pocketlx_jni.cpp
+    jni/camera_jni.cpp
     zstd_jni/zstd_tar_jni.cpp
     third_party/zstd/zstddeclib.c
 )
@@ -83,6 +86,7 @@ add_library(pocketlx_jni SHARED
 target_include_directories(pocketlx_jni PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd"
     "${CMAKE_CURRENT_SOURCE_DIR}/lxroot"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lxloader"
 )
 
 target_compile_options(pocketlx_jni PRIVATE

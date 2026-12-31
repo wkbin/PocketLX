@@ -9,6 +9,8 @@ namespace lx {
 constexpr uint16_t LX_BPF_LD   = 0x00;
 constexpr uint16_t LX_BPF_W    = 0x00;
 constexpr uint16_t LX_BPF_ABS  = 0x20;
+constexpr uint16_t LX_BPF_ALU  = 0x04;
+constexpr uint16_t LX_BPF_AND  = 0x50;
 constexpr uint16_t LX_BPF_JMP  = 0x05;
 constexpr uint16_t LX_BPF_JEQ  = 0x10;
 constexpr uint16_t LX_BPF_JGE  = 0x30;
@@ -37,6 +39,7 @@ constexpr uint32_t kOffArg0Lo = 16;
 constexpr uint32_t kOffArg0Hi = 20;
 constexpr uint32_t kOffArg1Lo = 24;
 constexpr uint32_t kOffArg1Hi = 28;
+constexpr uint32_t kOffArg2Lo = 32;
 
 long install_seccomp_filter() {
     static const uint32_t kTrappedSyscalls[] = {
@@ -180,8 +183,42 @@ long install_seccomp_filter() {
     emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_TRAP));
     emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_ALLOW));
 
+    // 5b. Special case: lseek(fd, 0, SEEK_SET) -> TRAP so synthetic /proc memfds
+    //     refresh live telemetry on rewind. All other lseeks pass straight through.
+    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, NR_lseek, 0, 8));
+    emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArg1Lo));
+    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, 0, 0, 5));
+    emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArg1Hi));
+    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, 0, 0, 3));
+    emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArg2Lo));
+    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, 0, 0, 1));
+    emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_TRAP));
+    emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_ALLOW));
+
+#if defined(__aarch64__)
+    // 5c. On 4KB ARM64 (39-bit VA) hosts, selectively trap mmap(addr >= 512 GiB)
+    //     so V8 sandboxes and MAP_SHARED regions are placed safely without overhead
+    //     on normal mmaps.
+    if (g_host_pagesz <= g_guest_pagesz) {
+        emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, NR_mmap, 0, 4));
+        emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArg0Hi));
+        emit(bpf_jump(LX_BPF_JMP | LX_BPF_JGE | LX_BPF_K, 0x80U, 0, 1));
+        emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_TRAP));
+        emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_ALLOW));
+    }
+#endif
+
+    // 5d. Special case: V4L2 camera ioctl ('V' magic: (cmd & 0xFF00) == 0x5600) -> TRAP.
+    //     All other ioctls pass straight through at native speed.
+    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, NR_ioctl, 0, 5));
+    emit(bpf_stmt(LX_BPF_LD | LX_BPF_W | LX_BPF_ABS, kOffArg1Lo));
+    emit(bpf_stmt(LX_BPF_ALU | LX_BPF_AND | LX_BPF_K, 0xFF00U));
+    emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, 0x5600U, 0, 1));
+    emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_TRAP));
+    emit(bpf_stmt(LX_BPF_RET | LX_BPF_K, LX_SECCOMP_RET_ALLOW));
+
     // 6. Standard traplist checks (A register still holds nr because we only got here
-    //    if nr != rt_sigaction && nr != rt_sigprocmask).
+    //    if nr != rt_sigaction && nr != rt_sigprocmask && nr != lseek && nr != ioctl [&& nr != mmap]).
     for (size_t i = 0; i < kNumTrapped; ++i) {
         record_trap_jt();
         emit(bpf_jump(LX_BPF_JMP | LX_BPF_JEQ | LX_BPF_K, kTrappedSyscalls[i], 0, 0));

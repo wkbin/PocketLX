@@ -2,6 +2,8 @@
 #include "syscalls.h"
 #include "vfs.h"
 #include "page_emu.h"
+#include "proc_emu.h"
+#include "camera_emu.h"
 #include "nostdlib_util.h"
 
 namespace lx {
@@ -1164,6 +1166,57 @@ static long handle_readlinkat(ScopedScratch& scratch, int dirfd, const char* pat
     return static_cast<long>(copy);
 }
 
+#if defined(__aarch64__)
+// On 39-bit VA ARM64 Android kernels (512 GiB user address space), V8 (Chromium /
+// Electron / Node) proposes sandbox & shared-memory addresses above 512 GiB and
+// rejects shared memory mapped below its sandbox reservation. Re-place sandboxes
+// low and MAP_SHARED regions high (avoiding kTrampolineBase) when needed.
+static long handle_far_mmap(uint64_t addr, size_t size, int prot, int flags, int fd, long off) {
+    constexpr uint64_t kGiB = 1ULL << 30;
+    constexpr uint64_t kTop = 512ULL * kGiB;
+
+    long r = lx_raw_syscall6(NR_mmap, static_cast<long>(addr), static_cast<long>(size),
+                             prot, flags, fd, off);
+    if ((r < 0 && r > -4096) || static_cast<uint64_t>(r) == addr ||
+        (flags & (LX_MAP_FIXED | LX_MAP_FIXED_NOREPLACE)) != 0) {
+        return r;
+    }
+
+    if (size >= 64ULL * kGiB && fd < 0 && prot == LX_PROT_NONE) {
+        if (static_cast<uint64_t>(r) > 128ULL * kGiB) {
+            for (uint64_t at = 4ULL * kGiB; at + size <= 384ULL * kGiB; at += 4ULL * kGiB) {
+                long x = lx_raw_syscall6(NR_mmap, static_cast<long>(at), static_cast<long>(size),
+                                         prot, flags | LX_MAP_FIXED_NOREPLACE, fd, off);
+                if (!(x < 0 && x > -4096)) {
+                    lx_raw_syscall6(NR_munmap, r, static_cast<long>(size));
+                    return x;
+                }
+            }
+        }
+    } else if (fd >= 0 && (flags & LX_MAP_SHARED) != 0 && size < 8ULL * kGiB) {
+        uint64_t s = addr >> 12;
+        for (uint64_t room = 32ULL * kGiB; room >= kGiB && room > size; room >>= 1) {
+            for (int i = 0; i < 2; ++i) {
+                s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+                uint64_t span = room - size;
+                uint64_t cand = (kTop - room + ((s >> 8) % span)) & ~0xFFFFULL;
+                // Never overlap the fixed syscall trampoline page.
+                if (cand < kTrampolineBase + kTrampolineSize && cand + size > kTrampolineBase) {
+                    continue;
+                }
+                long x = lx_raw_syscall6(NR_mmap, static_cast<long>(cand), static_cast<long>(size),
+                                         prot, flags | LX_MAP_FIXED_NOREPLACE, fd, off);
+                if (!(x < 0 && x > -4096)) {
+                    lx_raw_syscall6(NR_munmap, r, static_cast<long>(size));
+                    return x;
+                }
+            }
+        }
+    }
+    return r;
+}
+#endif
+
 static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                              uint64_t a3, uint64_t a4, uint64_t a5,
                              lx_ucontext* uc) {
@@ -1367,6 +1420,12 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
 
         case NR_fstat: {
             auto* st = reinterpret_cast<lx_stat*>(a1);
+            int cam = camera_emu_match_fd(static_cast<int>(a0));
+            if (cam >= 0) {
+                if (!st) return -LX_EFAULT;
+                camera_emu_fill_stat(st, cam);
+                return 0;
+            }
 #if defined(__x86_64__)
             long res = lx_raw_syscall6(NR_newfstatat, static_cast<long>(a0),
                                        reinterpret_cast<long>(""),
@@ -1508,9 +1567,37 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
                                      static_cast<int>(a3), static_cast<int>(a4),
                                      static_cast<long>(a5));
             }
+#if defined(__aarch64__)
+            if (a0 >= (512ULL << 30)) {
+                return handle_far_mmap(a0, static_cast<size_t>(a1), static_cast<int>(a2),
+                                       static_cast<int>(a3), static_cast<int>(a4),
+                                       static_cast<long>(a5));
+            }
+#endif
             return lx_raw_syscall6(NR_mmap, static_cast<long>(a0), static_cast<long>(a1),
                                    static_cast<long>(a2), static_cast<long>(a3),
                                    static_cast<long>(a4), static_cast<long>(a5));
+
+        case NR_lseek: {
+            if (a1 == 0 && static_cast<int>(a2) == LX_SEEK_SET && proc_emu_has_opened()) {
+                ScopedScratch lscratch;
+                if (lscratch.valid()) {
+                    proc_emu_on_rewind(static_cast<int>(a0), lscratch.p2(), kPathMax);
+                }
+            }
+            return lx_raw_syscall6(NR_lseek, static_cast<long>(a0),
+                                   static_cast<long>(a1), static_cast<long>(a2));
+        }
+
+        case NR_ioctl: {
+            uint32_t cmd = static_cast<uint32_t>(a1);
+            if ((cmd & 0xFF00U) == 0x5600U) {
+                return camera_emu_ioctl(static_cast<int>(a0), cmd,
+                                        reinterpret_cast<void*>(a2), uc_get_sigmask(uc));
+            }
+            return lx_raw_syscall6(NR_ioctl, static_cast<long>(a0),
+                                   static_cast<long>(a1), static_cast<long>(a2));
+        }
 
         case NR_mprotect:
             if (g_host_pagesz > g_guest_pagesz) {
@@ -1559,7 +1646,16 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             }
             long r = vfs_resolve_path(dirfd, path, p1, kPathMax, follow, nullptr, 0, vs);
             if (r < 0) return r;
-            return lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1, flags, mode);
+            int cam = camera_emu_match_path(p1);
+            if (cam >= 0) return camera_emu_open(cam, flags);
+            long fd = lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1, flags, mode);
+            if (fd == -LX_EACCES) {
+                long synth = proc_emu_try_open(p1, flags, p2, kPathMax);
+                if (synth >= 0) return synth;
+                long dupfd = proc_emu_try_reopen_memfd(p1, flags);
+                if (dupfd >= 0) return dupfd;
+            }
+            return fd;
         }
 
         case NR_openat2: {
@@ -1575,7 +1671,16 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             }
             long r = vfs_resolve_path(dirfd, path, p1, kPathMax, follow, nullptr, 0, vs);
             if (r < 0) return r;
-            return lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1, flags, mode);
+            int cam = camera_emu_match_path(p1);
+            if (cam >= 0) return camera_emu_open(cam, flags);
+            long fd = lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1, flags, mode);
+            if (fd == -LX_EACCES) {
+                long synth = proc_emu_try_open(p1, flags, p2, kPathMax);
+                if (synth >= 0) return synth;
+                long dupfd = proc_emu_try_reopen_memfd(p1, flags);
+                if (dupfd >= 0) return dupfd;
+            }
+            return fd;
         }
 
         case NR_newfstatat: {
@@ -1585,11 +1690,22 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             int flags = static_cast<int>(a3);
             long res;
             if ((flags & LX_AT_EMPTY_PATH) != 0 && (!path || path[0] == '\0')) {
+                int cam = camera_emu_match_fd(dirfd);
+                if (cam >= 0) {
+                    if (!st) return -LX_EFAULT;
+                    camera_emu_fill_stat(st, cam);
+                    return 0;
+                }
                 res = lx_raw_syscall6(NR_newfstatat, dirfd, (long)path, (long)st, flags);
             } else {
                 bool follow = (flags & LX_AT_SYMLINK_NOFOLLOW) == 0;
                 long r = vfs_resolve_path(dirfd, path, p1, kPathMax, follow, nullptr, 0, vs);
                 if (r < 0) return r;
+                int cam = camera_emu_match_path(p1);
+                if (cam >= 0) {
+                    camera_emu_fill_stat(st, cam);
+                    return 0;
+                }
                 res = lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)st, flags);
             }
             if (res == 0) {
@@ -1607,11 +1723,22 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             bool empty_path = (flags & LX_AT_EMPTY_PATH) != 0 && (!path || path[0] == '\0');
             long res;
             if (empty_path) {
+                int cam = camera_emu_match_fd(dirfd);
+                if (cam >= 0) {
+                    if (!sx) return -LX_EFAULT;
+                    camera_emu_fill_statx(sx, cam);
+                    return 0;
+                }
                 res = lx_raw_syscall6(NR_statx, dirfd, (long)path, flags, (long)mask, (long)sx);
             } else {
                 bool follow = (flags & LX_AT_SYMLINK_NOFOLLOW) == 0;
                 long r = vfs_resolve_path(dirfd, path, p1, kPathMax, follow, nullptr, 0, vs);
                 if (r < 0) return r;
+                int cam = camera_emu_match_path(p1);
+                if (cam >= 0) {
+                    camera_emu_fill_statx(sx, cam);
+                    return 0;
+                }
                 res = lx_raw_syscall6(NR_statx, LX_AT_FDCWD, (long)p1, flags, (long)mask, (long)sx);
             }
             if (res == 0) {
@@ -1637,6 +1764,7 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             long r = vfs_resolve_path(static_cast<int>(a0), reinterpret_cast<const char*>(a1),
                                       p1, kPathMax, true, nullptr, 0, vs);
             if (r < 0) return r;
+            if (camera_emu_match_path(p1) >= 0) return 0;
             return lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, (long)p1, (long)a2);
         }
 
@@ -1646,6 +1774,7 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             long r = vfs_resolve_path(static_cast<int>(a0), reinterpret_cast<const char*>(a1),
                                       p1, kPathMax, follow, nullptr, 0, vs);
             if (r < 0) return r;
+            if (camera_emu_match_path(p1) >= 0) return 0;
             long res = lx_raw_syscall6(NR_faccessat2, LX_AT_FDCWD, (long)p1, (long)a2, flags);
             if (res == -LX_ENOSYS) {
                 return lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, (long)p1, (long)a2);
@@ -1851,7 +1980,16 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             }
             long r = vfs_resolve_path(LX_AT_FDCWD, path, p1, kPathMax, follow, nullptr, 0, vs);
             if (r < 0) return r;
-            return lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1, flags, mode);
+            int cam = camera_emu_match_path(p1);
+            if (cam >= 0) return camera_emu_open(cam, flags);
+            long fd = lx_raw_syscall6(NR_openat, LX_AT_FDCWD, (long)p1, flags, mode);
+            if (fd == -LX_EACCES) {
+                long synth = proc_emu_try_open(p1, flags, p2, kPathMax);
+                if (synth >= 0) return synth;
+                long dupfd = proc_emu_try_reopen_memfd(p1, flags);
+                if (dupfd >= 0) return dupfd;
+            }
+            return fd;
         }
 
         case NR_creat: {
@@ -1871,6 +2009,11 @@ static long dispatch_syscall(long nr, uint64_t a0, uint64_t a1, uint64_t a2,
             int flags = follow ? 0 : LX_AT_SYMLINK_NOFOLLOW;
             long r = vfs_resolve_path(LX_AT_FDCWD, path, p1, kPathMax, follow, nullptr, 0, vs);
             if (r < 0) return r;
+            int cam = camera_emu_match_path(p1);
+            if (cam >= 0) {
+                camera_emu_fill_stat(st, cam);
+                return 0;
+            }
             long res = lx_raw_syscall6(NR_newfstatat, LX_AT_FDCWD, (long)p1, (long)st, flags);
             if (res == 0) {
                 sanitize_stat_ids(st);

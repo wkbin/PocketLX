@@ -125,9 +125,24 @@ static bool matches_mount(const char* path, const char* mount) {
     return path[mlen] == '\0' || path[mlen] == '/';
 }
 
+static bool has_virtual_power_supply() {
+    if (g_rootfs_len == 0) return false;
+    char buf[512];
+    lx_strlcpy(buf, g_rootfs, sizeof(buf));
+    if (lx_strlcat(buf, "/run/pocketlx/power_supply", sizeof(buf)) >= sizeof(buf)) {
+        return false;
+    }
+    return lx_raw_syscall6(NR_faccessat, LX_AT_FDCWD, reinterpret_cast<long>(buf), LX_F_OK) == 0;
+}
+
 bool vfs_is_passthrough_guest(const char* guest_norm) {
     if (matches_mount(guest_norm, "/proc")) return true;
-    if (matches_mount(guest_norm, "/sys")) return true;
+    if (matches_mount(guest_norm, "/sys")) {
+        if (matches_mount(guest_norm, "/sys/class/power_supply") && has_virtual_power_supply()) {
+            return false;
+        }
+        return true;
+    }
     if (matches_mount(guest_norm, "/dev")) {
         // Keep /dev/shm inside guest rootfs so POSIX shm works without Android restrictions.
         if (matches_mount(guest_norm, "/dev/shm")) return false;
@@ -333,6 +348,15 @@ void vfs_guest_to_host(const char* guest_norm, char* out_host, size_t out_cap) {
         lx_strlcat(out_host, "/etc/hostname", out_cap);
         return;
     }
+    if (matches_mount(guest_norm, "/sys/class/power_supply") && has_virtual_power_supply()) {
+        lx_strlcpy(out_host, g_rootfs, out_cap);
+        lx_strlcat(out_host, "/run/pocketlx/power_supply", out_cap);
+        const char* suffix = guest_norm + 23; // strlen("/sys/class/power_supply")
+        if (*suffix != '\0') {
+            lx_strlcat(out_host, suffix, out_cap);
+        }
+        return;
+    }
     if (vfs_is_passthrough_guest(guest_norm)) {
         lx_strlcpy(out_host, guest_norm, out_cap);
         return;
@@ -502,6 +526,11 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
                     p = pending;
                     continue;
                 }
+                lx_strlcpy(resolved, temp_a, kPathMax);
+                break;
+            }
+
+            if (matches_mount(temp_a, "/sys/class/power_supply") && has_virtual_power_supply()) {
                 lx_strlcpy(resolved, temp_a, kPathMax);
                 break;
             }
