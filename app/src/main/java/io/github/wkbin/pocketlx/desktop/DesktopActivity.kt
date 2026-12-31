@@ -1,0 +1,740 @@
+package io.github.wkbin.pocketlx.desktop
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Display
+import android.view.KeyEvent
+import android.view.RoundedCorner
+import android.view.SurfaceView
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import io.github.wkbin.pocketlx.DesktopLaunchConfig
+import io.github.wkbin.pocketlx.MainActivity
+import io.github.wkbin.pocketlx.PocketLxSession
+import io.github.wkbin.pocketlx.R
+import io.github.wkbin.pocketlx.RootfsManager
+import io.github.wkbin.pocketlx.clipboard.ClipboardSyncManager
+import io.github.wkbin.pocketlx.container.ContainerRuntimeManager
+import io.github.wkbin.pocketlx.container.ContainerStore
+import io.github.wkbin.pocketlx.container.LinuxContainer
+import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
+import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import io.github.wkbin.pocketlx.display.GpuInfo
+import io.github.wkbin.pocketlx.display.PocketLxDisplayNative
+import io.github.wkbin.pocketlx.extdisplay.DesktopPresentation
+import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayManager
+import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayMode
+import io.github.wkbin.pocketlx.ime.LxImeInputView
+import io.github.wkbin.pocketlx.input.InputBridge
+import io.github.wkbin.pocketlx.input.InputTouchMode
+import io.github.wkbin.pocketlx.input.KeyRoutingMode
+import io.github.wkbin.pocketlx.input.KeycodeMap
+import io.github.wkbin.pocketlx.input.VirtualTrackpadOverlay
+import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
+import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
+import io.github.wkbin.pocketlx.rootfs.MirrorConfig
+import io.github.wkbin.pocketlx.settings.PocketLxSettings
+import io.github.wkbin.pocketlx.shell.ContainerShellActivity
+import io.github.wkbin.pocketlx.ui.PocketLxSplashView
+import java.io.File
+import java.util.concurrent.Executors
+
+class DesktopActivity : AppCompatActivity() {
+
+    companion object {
+        private const val TAG = "PocketLX_Desktop"
+        const val EXTRA_CONTAINER_ID = "extra_container_id"
+    }
+
+    private lateinit var containerStore: ContainerStore
+    private lateinit var rootfsManager: RootfsManager
+    private lateinit var container: LinuxContainer
+    private lateinit var containerRootfsDir: File
+    private lateinit var guestSession: PocketLxSession
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private lateinit var desktopController: DesktopSurfaceController
+    private lateinit var inputBridge: InputBridge
+    private lateinit var clipboardSyncManager: ClipboardSyncManager
+    private lateinit var externalDisplayManager: ExternalDisplayManager
+
+    private lateinit var desktopRoot: FrameLayout
+    private lateinit var surfaceDesktop: SurfaceView
+    private lateinit var lxImeView: LxImeInputView
+    private lateinit var trackpadOverlay: VirtualTrackpadOverlay
+    private lateinit var splashOverlay: PocketLxSplashView
+    private lateinit var cardDesktopBanner: MaterialCardView
+    private lateinit var tvDesktopBannerTitle: TextView
+    private lateinit var tvDesktopInfo: TextView
+    private lateinit var btnRetryGpu: MaterialButton
+    private lateinit var btnBannerDiagnostics: MaterialButton
+    private lateinit var btnDismissBanner: MaterialButton
+
+    private var desktopSurfaceBound = false
+    private var sessionStarting = false
+    private var svgLoaderRepairAttempted = false
+    private var bannerDismissedByUser = false
+    private var lastGpuInfo: GpuInfo? = null
+    private var lastGpuError: GpuInfo? = null
+    private var lastGpuJson: String = ""
+    private var autoDesktopSmoke = false
+    private var smokeLogged = false
+    private var sessionGeneration = 0
+
+    private val splashHandler = Handler(Looper.getMainLooper())
+    private var splashDismissRunnable: Runnable? = null
+    private var splashTimeoutRunnable: Runnable? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        containerStore = ContainerStore(this)
+        containerStore.migrateLegacyIfNeeded()
+        rootfsManager = RootfsManager(this)
+
+        val resolved = resolveTargetContainer(intent)
+        if (resolved == null) {
+            Toast.makeText(this, "未找到可启动的桌面容器", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        container = resolved
+        containerRootfsDir = containerStore.rootfsDir(container.id)
+        guestSession = PocketLxSession(
+            loaderPath = rootfsManager.loaderFile.absolutePath,
+            rootfsPath = containerRootfsDir.absolutePath
+        )
+        autoDesktopSmoke = intent.getBooleanExtra("auto_desktop_smoke", false)
+
+        setContentView(R.layout.activity_desktop)
+        bindViews()
+        applyEdgeToEdgeInsets()
+        initSubsystems()
+        setupBannerListeners()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                showDesktopBackDialog()
+            }
+        })
+
+        ContainerRuntimeManager.setActiveDesktop(container.id) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    teardownDesktopSession()
+                    finish()
+                }
+            }
+        }
+        ensureDesktopSessionStarted()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val nextId = intent.getStringExtra(EXTRA_CONTAINER_ID)
+        if (!nextId.isNullOrBlank() && nextId != container.id) {
+            val next = containerStore.getContainer(nextId) ?: return
+            teardownDesktopSession()
+            container = next
+            containerRootfsDir = containerStore.rootfsDir(next.id)
+            guestSession = PocketLxSession(
+                loaderPath = rootfsManager.loaderFile.absolutePath,
+                rootfsPath = containerRootfsDir.absolutePath
+            )
+            ContainerRuntimeManager.setActiveDesktop(container.id) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        teardownDesktopSession()
+                        finish()
+                    }
+                }
+            }
+            ensureDesktopSessionStarted()
+        }
+    }
+
+    private fun resolveTargetContainer(src: Intent): LinuxContainer? {
+        val reqId = src.getStringExtra(EXTRA_CONTAINER_ID)
+        if (!reqId.isNullOrBlank()) {
+            containerStore.getContainer(reqId)?.let { return it }
+        }
+        val lastId = PocketLxSettings.getLastContainerId(this)
+        if (!lastId.isNullOrBlank()) {
+            containerStore.getContainer(lastId)?.takeIf { it.hasDesktop() }?.let { return it }
+        }
+        return containerStore.listContainers().firstOrNull { it.hasDesktop() }
+    }
+
+    private fun bindViews() {
+        desktopRoot = findViewById(R.id.desktopRoot)
+        surfaceDesktop = findViewById(R.id.surfaceDesktop)
+        lxImeView = findViewById(R.id.lxImeView)
+        trackpadOverlay = findViewById(R.id.trackpadOverlay)
+        splashOverlay = findViewById(R.id.splashOverlay)
+        cardDesktopBanner = findViewById(R.id.cardDesktopBanner)
+        tvDesktopBannerTitle = findViewById(R.id.tvDesktopBannerTitle)
+        tvDesktopInfo = findViewById(R.id.tvDesktopInfo)
+        btnRetryGpu = findViewById(R.id.btnRetryGpu)
+        btnBannerDiagnostics = findViewById(R.id.btnBannerDiagnostics)
+        btnDismissBanner = findViewById(R.id.btnDismissBanner)
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        hideSystemBars()
+        ViewCompat.setOnApplyWindowInsetsListener(desktopRoot) { v, insets ->
+            val safe = computeDesktopSafeInsets(insets)
+            v.setPadding(safe[0], safe[1], safe[2], safe[3])
+            insets
+        }
+        ViewCompat.requestApplyInsets(desktopRoot)
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowInsetsControllerCompat(window, desktopRoot)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun computeDesktopSafeInsets(insets: WindowInsetsCompat): IntArray {
+        val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val hasApi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        var rTL = 0
+        var rTR = 0
+        var rBL = 0
+        var rBR = 0
+        if (hasApi) {
+            val platformInsets = insets.toWindowInsets()
+            rTL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+            rTR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+            rBL = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+            rBR = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
+        }
+        val safe = DesktopResolutionScaler.computeSafeInsets(
+            isLandscape = isLandscape,
+            cutoutLeft = cutout.left,
+            cutoutTop = cutout.top,
+            cutoutRight = cutout.right,
+            cutoutBottom = cutout.bottom,
+            radiusTopLeft = rTL,
+            radiusTopRight = rTR,
+            radiusBottomLeft = rBL,
+            radiusBottomRight = rBR,
+            isCompactPhone = resources.configuration.smallestScreenWidthDp < 600,
+            density = resources.displayMetrics.density,
+            hasRoundedCornerApi = hasApi
+        )
+        return intArrayOf(safe.left, safe.top, safe.right, safe.bottom)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun initSubsystems() {
+        desktopController = DesktopSurfaceController(
+            context = this,
+            onGpuReady = { gpuInfo -> runOnUiThread { onDesktopGpuReady(gpuInfo) } },
+            onGpuError = { gpuInfo -> runOnUiThread { onDesktopGpuError(gpuInfo) } },
+            uiScaleOverrideProvider = { container.uiScaleMode.scaleOverride }
+        ).apply {
+            onLogicalResolutionChanged = { displayId, logicalW, logicalH ->
+                runOnUiThread {
+                    if (displayId == inputBridge.getDisplayId()) {
+                        trackpadOverlay.setSurfaceSize(logicalW, logicalH)
+                        inputBridge.setLogicalSize(logicalW, logicalH)
+                        if (displayId == DesktopSurfaceController.PRIMARY_DISPLAY_ID) {
+                            trackpadOverlay.resetZoom()
+                        }
+                    }
+                }
+            }
+        }
+
+        inputBridge = InputBridge(desktopController).apply {
+            isComposingProvider = { lxImeView.isComposing() }
+        }
+        inputBridge.attachToSurfaceView(surfaceDesktop)
+        surfaceDesktop.setOnTouchListener { _, event ->
+            inputBridge.maybeCaptureOnHardwareMouseClick(surfaceDesktop, event)
+        }
+        surfaceDesktop.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0) {
+                val activeDisplayId = inputBridge.getDisplayId()
+                val logical = desktopController.getLogicalSize(activeDisplayId)
+                if (logical != null) {
+                    trackpadOverlay.setSurfaceSize(logical.first, logical.second)
+                    inputBridge.setLogicalSize(logical.first, logical.second)
+                } else if (activeDisplayId == DesktopSurfaceController.PRIMARY_DISPLAY_ID) {
+                    trackpadOverlay.setSurfaceSize(w, h)
+                }
+            }
+        }
+
+        lxImeView.setSurfaceController(desktopController)
+        trackpadOverlay.bind(desktopController, inputBridge, DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+        trackpadOverlay.applyMenuTriggerMode(PocketLxSettings.getDesktopMenuTrigger(this))
+        trackpadOverlay.onImeToggleRequested = {
+            inputBridge.releasePointerCapture(surfaceDesktop)
+            lxImeView.showIme()
+        }
+        trackpadOverlay.onKeyModeToggleRequested = {
+            inputBridge.keyRoutingMode = if (inputBridge.keyRoutingMode == KeyRoutingMode.IME_MODE) {
+                KeyRoutingMode.RAW_DIRECT_MODE
+            } else {
+                KeyRoutingMode.IME_MODE
+            }
+            trackpadOverlay.updateHudKeyMode(inputBridge.keyRoutingMode == KeyRoutingMode.RAW_DIRECT_MODE)
+        }
+        trackpadOverlay.onResetZoomRequested = { trackpadOverlay.resetZoom() }
+        trackpadOverlay.onExternalDisplayClickRequested = {
+            if (externalDisplayManager.hasExternalDisplay()) {
+                externalDisplayManager.toggleExternalDisplayMode()
+            } else {
+                Toast.makeText(this, "连接 USB-C / DP 外接显示器后可自动扩展桌面", Toast.LENGTH_SHORT).show()
+            }
+        }
+        trackpadOverlay.onSwitchToTerminalRequested = {
+            val intent = Intent(this, ContainerShellActivity::class.java).apply {
+                putExtra(ContainerShellActivity.EXTRA_CONTAINER_ID, container.id)
+            }
+            startActivity(intent)
+        }
+        trackpadOverlay.onReturnToHubRequested = {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_SKIP_AUTO_START, true)
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            }
+            startActivity(intent)
+        }
+        trackpadOverlay.onStopContainerRequested = {
+            teardownDesktopSession()
+            val intent = Intent(this, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_SKIP_AUTO_START, true)
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(intent)
+            finish()
+        }
+        trackpadOverlay.onExportDiagnosticsRequested = { exportAndShowDiagnostics() }
+
+        clipboardSyncManager = ClipboardSyncManager(this, desktopController)
+        externalDisplayManager = ExternalDisplayManager(
+            activity = this,
+            displayController = desktopController,
+            primarySurfaceViewProvider = { surfaceDesktop },
+            listener = object : ExternalDisplayManager.Listener {
+                override fun onExternalDisplayConnected(display: Display, presentation: DesktopPresentation) {
+                    runOnUiThread {
+                        val extId = display.displayId
+                        inputBridge.setDisplayId(extId)
+                        trackpadOverlay.bind(desktopController, inputBridge, extId)
+                        desktopController.getLogicalSize(extId)?.let { (lw, lh) ->
+                            trackpadOverlay.setSurfaceSize(lw, lh)
+                            inputBridge.setLogicalSize(lw, lh)
+                        }
+                        trackpadOverlay.updateHudExternalDisplay("外接:镜像", connected = true)
+                    }
+                }
+
+                override fun onExternalDisplayDisconnected(displayId: Int) {
+                    runOnUiThread {
+                        val primaryId = DesktopSurfaceController.PRIMARY_DISPLAY_ID
+                        inputBridge.setDisplayId(primaryId)
+                        trackpadOverlay.bind(desktopController, inputBridge, primaryId)
+                        desktopController.getLogicalSize(primaryId)?.let { (lw, lh) ->
+                            trackpadOverlay.setSurfaceSize(lw, lh)
+                            inputBridge.setLogicalSize(lw, lh)
+                        }
+                        trackpadOverlay.updateHudExternalDisplay("外接屏", connected = false)
+                    }
+                }
+
+                override fun onPrimaryControllerModeChanged(
+                    touchpadControllerActive: Boolean,
+                    mode: ExternalDisplayMode
+                ) {
+                    runOnUiThread {
+                        if (touchpadControllerActive) {
+                            trackpadOverlay.setTouchMode(InputTouchMode.TRACKPAD)
+                        }
+                        val label = if (mode == ExternalDisplayMode.TOUCHPAD_CONTROLLER) "外接:触控板" else "外接:镜像"
+                        trackpadOverlay.updateHudExternalDisplay(label, connected = externalDisplayManager.hasExternalDisplay())
+                    }
+                }
+
+                override fun onExternalDisplayError(displayId: Int, reason: String) {
+                    runOnUiThread {
+                        Toast.makeText(this@DesktopActivity, "外接显示器错误 ($displayId): $reason", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    private fun showDesktopBackDialog() {
+        val actions = arrayOf(
+            "返回容器列表（后台运行）",
+            "打开控制菜单",
+            "停止容器并返回"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(container.name)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> {
+                        val intent = Intent(this, MainActivity::class.java).apply {
+                            putExtra(MainActivity.EXTRA_SKIP_AUTO_START, true)
+                            addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                        }
+                        startActivity(intent)
+                    }
+                    1 -> trackpadOverlay.expandDock()
+                    2 -> {
+                        teardownDesktopSession()
+                        val intent = Intent(this, MainActivity::class.java).apply {
+                            putExtra(MainActivity.EXTRA_SKIP_AUTO_START, true)
+                            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        }
+                        startActivity(intent)
+                        finish()
+                    }
+                }
+            }
+            .setNegativeButton("继续使用", null)
+            .show()
+    }
+
+    private fun setupBannerListeners() {
+        btnRetryGpu.setOnClickListener {
+            lastGpuError = null
+            bannerDismissedByUser = false
+            desktopSurfaceBound = false
+            desktopController.unbindSurfaceView(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+            ensureDesktopSessionStarted()
+        }
+        btnBannerDiagnostics.setOnClickListener { exportAndShowDiagnostics() }
+        btnDismissBanner.setOnClickListener {
+            bannerDismissedByUser = true
+            cardDesktopBanner.visibility = View.GONE
+        }
+    }
+
+    private fun ensureDesktopSessionStarted() {
+        if (!guestSession.isRunning() && !sessionStarting) {
+            showBootSplash("正在启动 ${container.name}…")
+        }
+        if (desktopController.isSessionActive()) {
+            val waylandOk = File(containerRootfsDir, DesktopSurfaceController.DEFAULT_WAYLAND_SOCKET_REL).exists()
+            val gpuOk = File(containerRootfsDir, DesktopSurfaceController.DEFAULT_GPU_SOCKET_REL).exists()
+            if (!waylandOk || !gpuOk) {
+                teardownDesktopSession()
+            }
+        }
+        val sessionReady = desktopController.startSessionForRootfs(containerRootfsDir)
+        if (!sessionReady) return
+        clipboardSyncManager.start()
+        externalDisplayManager.start()
+        if (!desktopSurfaceBound) {
+            desktopSurfaceBound = true
+            desktopController.bindSurfaceView(surfaceDesktop)
+        }
+        updateDesktopBanner()
+    }
+
+    private fun onDesktopGpuReady(gpuInfo: GpuInfo) {
+        lastGpuInfo = gpuInfo
+        lastGpuError = null
+        if (desktopController.isSessionActive()) {
+            lastGpuJson = PocketLxDisplayNative.nativeGetGpuInfoJson(desktopController.getNativeHandle())
+        }
+        val activeDisplayId = inputBridge.getDisplayId()
+        val logical = desktopController.getLogicalSize(activeDisplayId)
+        if (logical != null) {
+            trackpadOverlay.setSurfaceSize(logical.first, logical.second)
+            inputBridge.setLogicalSize(logical.first, logical.second)
+        }
+        if (autoDesktopSmoke && !smokeLogged) {
+            smokeLogged = true
+            Log.i(TAG, "DESKTOP_SMOKE container=${container.id} gpu=${gpuInfo.backend} hw=${gpuInfo.isHardwareAccelerated()}")
+        }
+        updateDesktopBanner()
+        if (splashOverlay.visibility == View.VISIBLE) {
+            splashOverlay.updateStatus("正在启动 Wayland / GPU…")
+        }
+        if (!guestSession.isRunning() && !sessionStarting) {
+            startGuestDesktop()
+        }
+    }
+
+    private fun onDesktopGpuError(gpuInfo: GpuInfo) {
+        lastGpuError = gpuInfo
+        lastGpuInfo = null
+        lastGpuJson = """{"backend":"${gpuInfo.backend}","active":false,"error":"${gpuInfo.error.replace("\"", "'")}"}"""
+        bannerDismissedByUser = false
+        cancelSplashAndHide()
+        updateDesktopBanner()
+    }
+
+    private fun startGuestDesktop() {
+        sessionStarting = true
+        val gen = ++sessionGeneration
+        val aptMirror = MirrorConfig.DEFAULT_APT_MIRRORS.firstOrNull { it.id == container.aptMirrorId }
+            ?: MirrorConfig.DEFAULT_APT_MIRROR
+        val verboseLog = PocketLxSettings.isVerboseSessionLogEnabled(this)
+        val scaled = desktopController.getScaledResolution(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+            ?: DesktopResolutionScaler.compute(
+                physicalWidth = surfaceDesktop.width.coerceAtLeast(1080),
+                physicalHeight = surfaceDesktop.height.coerceAtLeast(1920),
+                dpi = resources.displayMetrics.densityDpi,
+                uiScaleOverride = container.uiScaleMode.scaleOverride
+            )
+
+        executor.execute {
+            try {
+                rootfsManager.ensureContainerConfig(
+                    targetDir = containerRootfsDir,
+                    distro = container.distro,
+                    aptMirror = aptMirror,
+                    uiScale = scaled.uiScale,
+                    xftDpi = scaled.xftDpi
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "ensureContainerConfig warning: ${t.message}")
+            }
+
+            if (!svgLoaderRepairAttempted && !rootfsManager.hasSvgPixbufLoader(containerRootfsDir)) {
+                svgLoaderRepairAttempted = true
+                runCatching {
+                    val repairCmd =
+                        "DEBIAN_FRONTEND=noninteractive apt-get update -qq -o APT::Sandbox::User=root -o Acquire::http::Timeout=8 -o Acquire::Retries=1 && " +
+                            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o APT::Sandbox::User=root -o Acquire::http::Timeout=10 -o Acquire::Retries=1 librsvg2-common && " +
+                            "(for ql in /usr/lib/*/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders; do [ -x \"\$ql\" ] && \"\$ql\" --update-cache; done)"
+                    guestSession.runCommandBlocking(repairCmd, timeoutMs = 35_000L)
+                }
+            }
+
+            runOnUiThread {
+                if (gen != sessionGeneration) return@runOnUiThread
+                val desktop = rootfsManager.detectDesktopInDir(containerRootfsDir, container.desktop)
+                val ok = guestSession.startUbuntuDesktopSession(
+                    ubuntuRootfsPath = containerRootfsDir.absolutePath,
+                    config = DesktopLaunchConfig(
+                        uiScale = scaled.uiScale,
+                        desktop = if (desktop == DesktopEnvironment.NONE) DesktopEnvironment.XFCE else desktop,
+                        gpuMode = container.gpuMode
+                    ),
+                    onOutput = { chunk ->
+                        val trimmed = chunk.trim()
+                        if (trimmed.isNotEmpty()) {
+                            Log.d(TAG, "[${container.id}] $trimmed")
+                            if (trimmed.contains("Xwayland ready")) {
+                                runOnUiThread {
+                                    if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
+                                        splashOverlay.updateStatus("正在加载 Linux 桌面…")
+                                    }
+                                }
+                            } else if (trimmed.contains("Launching startplasma-x11")) {
+                                runOnUiThread {
+                                    if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
+                                        splashOverlay.updateStatus("正在进入 KDE 桌面…")
+                                        scheduleSplashDismiss(2_400L)
+                                    }
+                                }
+                            } else if (trimmed.contains("Launching startxfce4")) {
+                                runOnUiThread {
+                                    if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
+                                        splashOverlay.updateStatus("正在进入 XFCE 桌面…")
+                                        scheduleSplashDismiss(1_500L)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onExit = { code ->
+                        runOnUiThread {
+                            if (gen != sessionGeneration) return@runOnUiThread
+                            sessionStarting = false
+                            cancelSplashAndHide()
+                            Toast.makeText(this, "${container.name} 桌面已退出 ($code)", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    debugLog = verboseLog
+                )
+                sessionStarting = false
+                if (!ok) {
+                    Toast.makeText(this, "启动 ${container.name} 失败", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun updateDesktopBanner() {
+        val gpuErr = lastGpuError
+        if (gpuErr != null && !bannerDismissedByUser) {
+            cardDesktopBanner.visibility = View.VISIBLE
+            tvDesktopBannerTitle.setText(R.string.ws_banner_gpu_error_title)
+            tvDesktopBannerTitle.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
+            tvDesktopInfo.text = gpuErr.error
+        } else {
+            cardDesktopBanner.visibility = View.GONE
+        }
+    }
+
+    private fun showBootSplash(status: String) {
+        cancelSplashRunnables()
+        splashOverlay.showBooting(status)
+        val timeout = Runnable {
+            splashDismissRunnable = null
+            splashTimeoutRunnable = null
+            splashOverlay.dismissAnimated()
+        }
+        splashTimeoutRunnable = timeout
+        splashHandler.postDelayed(timeout, 9_500L)
+    }
+
+    private fun scheduleSplashDismiss(delayMs: Long) {
+        splashDismissRunnable?.let { splashHandler.removeCallbacks(it) }
+        val r = Runnable {
+            splashDismissRunnable = null
+            splashTimeoutRunnable?.let { splashHandler.removeCallbacks(it) }
+            splashTimeoutRunnable = null
+            splashOverlay.dismissAnimated()
+        }
+        splashDismissRunnable = r
+        splashHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelSplashRunnables() {
+        splashDismissRunnable?.let { splashHandler.removeCallbacks(it) }
+        splashDismissRunnable = null
+        splashTimeoutRunnable?.let { splashHandler.removeCallbacks(it) }
+        splashTimeoutRunnable = null
+    }
+
+    private fun cancelSplashAndHide() {
+        cancelSplashRunnables()
+        splashOverlay.hideImmediate()
+    }
+
+    private fun teardownDesktopSession() {
+        cancelSplashAndHide()
+        sessionGeneration++
+        sessionStarting = false
+        inputBridge.releaseAllPressedKeys()
+        guestSession.stop()
+        clipboardSyncManager.stop()
+        externalDisplayManager.stop()
+        desktopController.destroy()
+        desktopSurfaceBound = false
+        lastGpuInfo = null
+        lastGpuError = null
+        lastGpuJson = ""
+    }
+
+    private fun exportAndShowDiagnostics() {
+        val gpuJson = if (desktopController.isSessionActive()) {
+            PocketLxDisplayNative.nativeGetGpuInfoJson(desktopController.getNativeHandle())
+        } else lastGpuJson
+        executor.execute {
+            val result = DiagnosticsExporter.exportBundle(applicationContext, containerRootfsDir, gpuJson)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { file ->
+                    AlertDialog.Builder(this)
+                        .setTitle("${container.name} 诊断日志已导出")
+                        .setMessage("保存位置：\n${DiagnosticsExporter.getDisplayLocation(file)}")
+                        .setPositiveButton("分享") { _, _ -> DiagnosticsExporter.shareBundle(this, file) }
+                        .setNeutralButton("复制") { _, _ ->
+                            DiagnosticsExporter.copyReportToClipboard(this, file)
+                            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("关闭", null)
+                        .show()
+                }.onFailure { err ->
+                    Toast.makeText(this, "导出失败：${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        trackpadOverlay.applyMenuTriggerMode(PocketLxSettings.getDesktopMenuTrigger(this))
+        containerStore.getContainer(container.id)?.let { container = it }
+        hideSystemBars()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ViewCompat.requestApplyInsets(desktopRoot)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            inputBridge.releaseAllPressedKeys()
+        } else {
+            hideSystemBars()
+        }
+        clipboardSyncManager.onHostWindowFocusChanged(hasFocus)
+    }
+
+    override fun onPause() {
+        inputBridge.releaseAllPressedKeys()
+        super.onPause()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (desktopController.isSessionActive()) {
+            if (inputBridge.handleKeyEvent(event)) return true
+            val handled = super.dispatchKeyEvent(event)
+            if (!handled && !lxImeView.hasFocus() &&
+                (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
+            ) {
+                val linuxCode = KeycodeMap.toLinuxKeycode(event.keyCode)
+                if (linuxCode != KeycodeMap.KEY_RESERVED) {
+                    val mods = KeycodeMap.buildModifierMask(event) or inputBridge.stickyModifierMask
+                    desktopController.injectKey(linuxCode, event.action == KeyEvent.ACTION_DOWN, mods)
+                    return true
+                }
+            }
+            return handled
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onDestroy() {
+        ContainerRuntimeManager.clearActiveDesktop(container.id)
+        teardownDesktopSession()
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+}

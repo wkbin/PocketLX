@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
@@ -186,9 +187,11 @@ class OnboardingActivity : AppCompatActivity() {
     private fun applyEdgeToEdgeInsets() {
         val root = findViewById<View>(R.id.onboardingRoot)
         val header = findViewById<View>(R.id.onboardingHeader)
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         WindowInsetsControllerCompat(window, root).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = !isNight
+            isAppearanceLightNavigationBars = !isNight
         }
         val baseHeaderTop = header.paddingTop
         val baseScrollBottom = scrollOnboarding.paddingBottom

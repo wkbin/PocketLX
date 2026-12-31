@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -27,6 +28,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import io.github.wkbin.pocketlx.MainActivity
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
+import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.OnboardingActivity
@@ -124,9 +126,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun applyEdgeToEdgeInsets() {
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         WindowInsetsControllerCompat(window, settingsRoot).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = !isNight
+            isAppearanceLightNavigationBars = !isNight
         }
         val baseHeaderTop = settingsHeader.paddingTop
         val baseFooterBottom = settingsFooter.paddingBottom
@@ -169,6 +173,7 @@ class SettingsActivity : AppCompatActivity() {
         when (PocketLxSettings.getUiScaleMode(this)) {
             UiScaleMode.AUTO -> chipGroupUiScale.check(R.id.chipScaleAuto)
             UiScaleMode.SCALE_1X -> chipGroupUiScale.check(R.id.chipScale1x)
+            UiScaleMode.SCALE_1_5X -> chipGroupUiScale.check(R.id.chipScale15x)
             UiScaleMode.SCALE_2X -> chipGroupUiScale.check(R.id.chipScale2x)
         }
         switchVerboseLog.isChecked = PocketLxSettings.isVerboseSessionLogEnabled(this)
@@ -192,6 +197,7 @@ class SettingsActivity : AppCompatActivity() {
             if (suppressListeners || checkedIds.isEmpty()) return@setOnCheckedStateChangeListener
             val mode = when (checkedIds.first()) {
                 R.id.chipScale1x -> UiScaleMode.SCALE_1X
+                R.id.chipScale15x -> UiScaleMode.SCALE_1_5X
                 R.id.chipScale2x -> UiScaleMode.SCALE_2X
                 else -> UiScaleMode.AUTO
             }
@@ -267,15 +273,22 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshEnvironmentSummary() {
-        val rootfsManager = RootfsManager(this)
-        val ubuntuInstalled = rootfsManager.isUbuntuInstalled()
-        val desktopLabel = if (ubuntuInstalled) {
-            when (rootfsManager.getInstalledUbuntuDesktop()) {
-                DesktopEnvironment.KDE -> "Ubuntu 24.04 KDE Plasma"
-                DesktopEnvironment.XFCE -> "Ubuntu 24.04 XFCE4"
-            }
+        val store = ContainerStore(this)
+        val containers = runCatching { store.listContainers() }.getOrDefault(emptyList())
+        val desktopLabel = if (containers.isNotEmpty()) {
+            val first = containers.first()
+            "共 ${containers.size} 个容器 · ${first.name} (${first.desktop.shortName})"
         } else {
-            "未安装 Ubuntu 桌面"
+            val rootfsManager = RootfsManager(this)
+            if (rootfsManager.isUbuntuInstalled()) {
+                when (rootfsManager.getInstalledUbuntuDesktop()) {
+                    DesktopEnvironment.KDE -> "Ubuntu 24.04 KDE Plasma"
+                    DesktopEnvironment.XFCE -> "Ubuntu 24.04 XFCE4"
+                    DesktopEnvironment.NONE -> "Ubuntu 24.04 仅终端"
+                }
+            } else {
+                "尚未创建容器"
+            }
         }
         val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Build.SOC_MODEL.takeIf { it.isNotBlank() && it != Build.UNKNOWN } ?: Build.HARDWARE
@@ -286,6 +299,12 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun resolveLogRootfsDir(): File {
+        val store = ContainerStore(this)
+        val first = runCatching { store.listContainers().firstOrNull() }.getOrNull()
+        if (first != null) {
+            val dir = store.rootfsDir(first.id)
+            if (dir.exists()) return dir
+        }
         val ubuntuDir = File(filesDir, "rootfs_ubuntu")
         return if (ubuntuDir.exists()) ubuntuDir else File(filesDir, "rootfs")
     }

@@ -1,0 +1,60 @@
+package io.github.wkbin.pocketlx.container
+
+import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
+
+enum class ContainerDistro(
+    val id: String,
+    val displayName: String,
+    val defaultVersion: String,
+    val accentColorHex: Long,
+    val supportsOnlineDownload: Boolean,
+    val defaultDesktop: DesktopEnvironment
+) {
+    UBUNTU(
+        id = "ubuntu",
+        displayName = "Ubuntu",
+        defaultVersion = "24.04 LTS",
+        accentColorHex = 0xFF38BDF8,
+        supportsOnlineDownload = true,
+        defaultDesktop = DesktopEnvironment.KDE
+    ),
+    DEBIAN(
+        id = "debian",
+        displayName = "Debian",
+        defaultVersion = "12 Bookworm",
+        accentColorHex = 0xFFF43F5E,
+        supportsOnlineDownload = false,
+        defaultDesktop = DesktopEnvironment.XFCE
+    ),
+    DEEPIN(
+        id = "deepin",
+        displayName = "Deepin",
+        defaultVersion = "23",
+        accentColorHex = 0xFF0EA5E9,
+        supportsOnlineDownload = false,
+        defaultDesktop = DesktopEnvironment.XFCE
+    ),
+    ALPINE(
+        id = "alpine",
+        displayName = "Alpine Linux",
+        defaultVersion = "3.21.3",
+        accentColorHex = 0xFF22D3EE,
+        supportsOnlineDownload = true,
+        defaultDesktop = DesktopEnvironment.NONE
+    ),
+    CUSTOM(
+        id = "custom",
+        displayName = "自定义 Linux",
+        defaultVersion = "Linux",
+        accentColorHex = 0xFFA78BFA,
+        supportsOnlineDownload = false,
+        defaultDesktop = DesktopEnvironment.NONE
+    );
+
+    companion object {
+        fun fromId(id: String?): ContainerDistro {
+            val norm = id?.trim()?.lowercase()
+            return entries.firstOrNull { it.id == norm } ?: CUSTOM
+        }
+    }
+}

@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.edit
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -84,6 +85,7 @@ class TrackpadGestureProcessor(
         fun onPointerButtons(buttonsMask: Int)
         fun onScroll(vscroll: Float, hscroll: Float)
         fun onViewportTransform(scale: Float, panX: Float, panY: Float)
+        fun onThreeFingerTap() {}
     }
 
     private enum class MultiMode {
@@ -143,6 +145,9 @@ class TrackpadGestureProcessor(
     private var prevCentroidX = 0f
     private var prevCentroidY = 0f
     private var twoFingerTravel = 0f
+    private var threeFingerStartTimeMs = 0L
+    private var threeFingerTravel = 0f
+    private var threeFingerStartPositions = mutableMapOf<Int, Pair<Float, Float>>()
 
     fun resetViewportTransform() {
         viewportScale = 1.0f
@@ -354,6 +359,11 @@ class TrackpadGestureProcessor(
                     // 2-finger tap -> right click press + release
                     listener.onPointerButtons(externalButtonsMask or InputBridge.BUTTON_SECONDARY)
                     listener.onPointerButtons(externalButtonsMask)
+                } else if (maxPointersInGesture == 3 &&
+                    threeFingerTravel <= config.touchSlopPx * 2.4f &&
+                    (timestampMs - threeFingerStartTimeMs) <= 340L
+                ) {
+                    listener.onThreeFingerTap()
                 }
                 resetGestureState()
             }
@@ -389,6 +399,14 @@ class TrackpadGestureProcessor(
             prevTwoFingerDist = dist
         } else if (pointers.size >= 3) {
             multiMode = MultiMode.THREE_FINGER_PAN
+            if (pointers.size == 3 && threeFingerStartTimeMs == 0L) {
+                threeFingerStartTimeMs = timestampMs
+                threeFingerTravel = 0f
+                threeFingerStartPositions.clear()
+                for (p in pointers) {
+                    threeFingerStartPositions[p.id] = p.x to p.y
+                }
+            }
         }
     }
 
@@ -399,6 +417,17 @@ class TrackpadGestureProcessor(
 
         if (pointers.size >= 3) {
             multiMode = MultiMode.THREE_FINGER_PAN
+            if (pointers.size == 3) {
+                for (p in pointers) {
+                    val start = threeFingerStartPositions[p.id]
+                    if (start != null) {
+                        threeFingerTravel = max(
+                            threeFingerTravel,
+                            hypot(p.x - start.first, p.y - start.second)
+                        )
+                    }
+                }
+            }
             if (viewportScale > 1.001f && (abs(cdx) > 0.25f || abs(cdy) > 0.25f)) {
                 viewportPanX = clampPanX(viewportPanX + cdx, viewportScale)
                 viewportPanY = clampPanY(viewportPanY + cdy, viewportScale)
@@ -551,6 +580,9 @@ class TrackpadGestureProcessor(
         prevCentroidX = 0f
         prevCentroidY = 0f
         twoFingerTravel = 0f
+        threeFingerStartTimeMs = 0L
+        threeFingerTravel = 0f
+        threeFingerStartPositions.clear()
     }
 }
 
@@ -572,12 +604,12 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
         private const val COLOR_DOCK_BG = 0xE81E1E24.toInt()
         private const val COLOR_PILL_BG = 0x7A1E1E24.toInt()
-        private const val COLOR_BTN_IDLE = 0xFF282830.toInt()
-        private const val COLOR_BTN_ACTIVE = 0xFFE95420.toInt()
-        private const val COLOR_TEXT_IDLE = 0xFFF5F5F7.toInt()
+        private const val COLOR_BTN_IDLE = 0xFF202736.toInt()
+        private const val COLOR_BTN_ACTIVE = 0xFF0284C7.toInt()
+        private const val COLOR_TEXT_IDLE = 0xFFECF2FA.toInt()
         private const val COLOR_TEXT_ACTIVE = 0xFFFFFFFF.toInt()
-        private const val COLOR_BORDER = 0xFF3E3E4D.toInt()
-        private const val COLOR_PILL_BORDER = 0x55FFFFFF.toInt()
+        private const val COLOR_BORDER = 0xFF2A3346.toInt()
+        private const val COLOR_PILL_BORDER = 0x55B9D6F8.toInt()
     }
 
     private val prefs: SharedPreferences =
@@ -596,6 +628,10 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     var onSwitchToTerminalRequested: (() -> Unit)? = null
     var onOpenSetupRequested: (() -> Unit)? = null
     var onExportDiagnosticsRequested: (() -> Unit)? = null
+    var onReturnToHubRequested: (() -> Unit)? = null
+    var onStopContainerRequested: (() -> Unit)? = null
+    var menuTriggerMode: DesktopMenuTrigger = DesktopMenuTrigger.BUTTON
+        private set
 
     private var stickyCtrl = false
     private var stickyAlt = false
@@ -671,6 +707,14 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
         override fun onViewportTransform(scale: Float, panX: Float, panY: Float) {
             displayController?.setViewportTransform(displayId, scale, panX, panY)
+        }
+
+        override fun onThreeFingerTap() {
+            if (menuTriggerMode == DesktopMenuTrigger.THREE_FINGER ||
+                menuTriggerMode == DesktopMenuTrigger.BOTH
+            ) {
+                post { setDockExpanded(!dockExpanded) }
+            }
         }
     }
 
@@ -837,11 +881,27 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         )
     }
 
+    fun expandDock() {
+        setDockExpanded(true)
+    }
+
+    fun applyMenuTriggerMode(mode: DesktopMenuTrigger) {
+        menuTriggerMode = mode
+        updateDockVisibility()
+    }
+
+    private fun updateDockVisibility() {
+        if (!::hudPanel.isInitialized || !::toggleDockBtn.isInitialized) return
+        val showPill = !dockExpanded &&
+            (menuTriggerMode == DesktopMenuTrigger.BUTTON || menuTriggerMode == DesktopMenuTrigger.BOTH)
+        hudPanel.visibility = if (dockExpanded) View.VISIBLE else View.GONE
+        toggleDockBtn.visibility = if (showPill) View.VISIBLE else View.GONE
+    }
+
     private fun setDockExpanded(expanded: Boolean) {
         dockExpanded = expanded
         prefs.edit { putBoolean(KEY_DOCK_EXPANDED, dockExpanded) }
-        hudPanel.visibility = if (dockExpanded) View.VISIBLE else View.GONE
-        toggleDockBtn.visibility = if (dockExpanded) View.GONE else View.VISIBLE
+        updateDockVisibility()
     }
 
     private fun buildQuickDockUi() {
@@ -927,9 +987,18 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             setDockExpanded(false)
             onSwitchToTerminalRequested?.invoke()
         }, marginEndLp(dp(6)))
-        row3.addView(createChipButton("设置") {
+        row3.addView(createChipButton("容器") {
             setDockExpanded(false)
-            onOpenSetupRequested?.invoke()
+            val hubCb = onReturnToHubRequested
+            if (hubCb != null) {
+                hubCb()
+            } else {
+                onOpenSetupRequested?.invoke()
+            }
+        }, marginEndLp(dp(6)))
+        row3.addView(createChipButton("停止") {
+            setDockExpanded(false)
+            onStopContainerRequested?.invoke()
         }, marginEndLp(dp(6)))
         row3.addView(createChipButton("诊断") {
             setDockExpanded(false)

@@ -35,11 +35,12 @@ enum class GpuRenderMode(
 enum class UiScaleMode(
     val id: String,
     val titleZh: String,
-    val scaleOverride: Int?
+    val scaleOverride: Float?
 ) {
     AUTO(id = "auto", titleZh = "自动适配", scaleOverride = null),
-    SCALE_1X(id = "1x", titleZh = "1x 紧凑", scaleOverride = 1),
-    SCALE_2X(id = "2x", titleZh = "2x 高清", scaleOverride = 2);
+    SCALE_1X(id = "1x", titleZh = "1x 紧凑", scaleOverride = 1.0f),
+    SCALE_1_5X(id = "1.5x", titleZh = "1.5x 均衡", scaleOverride = 1.5f),
+    SCALE_2X(id = "2x", titleZh = "2x 高清", scaleOverride = 2.0f);
 
     companion object {
         fun fromId(id: String?): UiScaleMode {
@@ -49,11 +50,30 @@ enum class UiScaleMode(
     }
 }
 
+enum class DesktopMenuTrigger(
+    val id: String,
+    val labelZh: String
+) {
+    THREE_FINGER("three_finger", "三指"),
+    BUTTON("button", "按钮"),
+    BOTH("both", "两者");
+
+    companion object {
+        fun fromId(id: String?): DesktopMenuTrigger {
+            val norm = id?.trim()?.lowercase()
+            return entries.firstOrNull { it.id == norm } ?: BUTTON
+        }
+    }
+}
+
 object PocketLxSettings {
     const val PREFS_NAME = "pocketlx_settings_prefs"
     private const val KEY_GPU_MODE = "gpu_render_mode"
     private const val KEY_UI_SCALE_MODE = "ui_scale_mode"
     private const val KEY_VERBOSE_SESSION_LOG = "verbose_session_log"
+    private const val KEY_AUTO_START_LAST_CONTAINER = "auto_start_last_container"
+    private const val KEY_DESKTOP_MENU_TRIGGER = "desktop_menu_trigger"
+    private const val KEY_LAST_CONTAINER_ID = "last_container_id"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -77,5 +97,32 @@ object PocketLxSettings {
 
     fun setVerboseSessionLogEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_VERBOSE_SESSION_LOG, enabled).apply()
+    }
+
+    fun isAutoStartLastContainerEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_START_LAST_CONTAINER, false)
+
+    fun setAutoStartLastContainerEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_START_LAST_CONTAINER, enabled).apply()
+    }
+
+    fun getDesktopMenuTrigger(context: Context): DesktopMenuTrigger =
+        DesktopMenuTrigger.fromId(prefs(context).getString(KEY_DESKTOP_MENU_TRIGGER, null))
+
+    fun setDesktopMenuTrigger(context: Context, trigger: DesktopMenuTrigger) {
+        prefs(context).edit().putString(KEY_DESKTOP_MENU_TRIGGER, trigger.id).apply()
+    }
+
+    fun getLastContainerId(context: Context): String? =
+        prefs(context).getString(KEY_LAST_CONTAINER_ID, null)?.takeIf { it.isNotBlank() }
+
+    fun setLastContainerId(context: Context, containerId: String?) {
+        val editor = prefs(context).edit()
+        if (containerId.isNullOrBlank()) {
+            editor.remove(KEY_LAST_CONTAINER_ID)
+        } else {
+            editor.putString(KEY_LAST_CONTAINER_ID, containerId)
+        }
+        editor.apply()
     }
 }

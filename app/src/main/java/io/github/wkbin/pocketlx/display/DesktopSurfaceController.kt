@@ -15,7 +15,8 @@ import java.io.File
 class DesktopSurfaceController(
     private val context: Context,
     private val onGpuReady: ((GpuInfo) -> Unit)? = null,
-    private val onGpuError: ((GpuInfo) -> Unit)? = null
+    private val onGpuError: ((GpuInfo) -> Unit)? = null,
+    private val uiScaleOverrideProvider: (() -> Float?)? = null
 ) {
     companion object {
         private const val TAG = "PocketLX_Display"
@@ -198,7 +199,7 @@ class DesktopSurfaceController(
             dpi = dpi,
             isExternalDisplay = displayId > PRIMARY_DISPLAY_ID,
             uiScaleOverride = if (displayId == PRIMARY_DISPLAY_ID) {
-                PocketLxSettings.getUiScaleMode(context).scaleOverride
+                uiScaleOverrideProvider?.invoke() ?: PocketLxSettings.getUiScaleMode(context).scaleOverride
             } else {
                 null
             }
@@ -367,7 +368,7 @@ class DesktopSurfaceController(
             dpi = dpi,
             isExternalDisplay = displayId > PRIMARY_DISPLAY_ID,
             uiScaleOverride = if (displayId == PRIMARY_DISPLAY_ID) {
-                PocketLxSettings.getUiScaleMode(context).scaleOverride
+                uiScaleOverrideProvider?.invoke() ?: PocketLxSettings.getUiScaleMode(context).scaleOverride
             } else {
                 null
             }

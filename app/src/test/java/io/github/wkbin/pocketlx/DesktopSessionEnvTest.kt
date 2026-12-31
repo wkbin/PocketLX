@@ -86,12 +86,36 @@ class DesktopSessionEnvTest {
         val defaultEnv = toEnvMap(session.buildUbuntuDesktopEnv())
         assertFalse(defaultEnv.containsKey("GDK_SCALE"))
         assertFalse(defaultEnv.containsKey("QT_SCALE_FACTOR"))
+        assertEquals("24", defaultEnv["XCURSOR_SIZE"])
+        assertEquals("Adwaita", defaultEnv["XCURSOR_THEME"])
 
-        val hidpiEnv = toEnvMap(session.buildUbuntuDesktopEnv(DesktopLaunchConfig(uiScale = 2)))
+        val hidpiEnv = toEnvMap(session.buildUbuntuDesktopEnv(DesktopLaunchConfig(uiScale = 2.0f)))
         assertEquals("2", hidpiEnv["GDK_SCALE"])
         assertEquals("1", hidpiEnv["GDK_DPI_SCALE"])
         assertEquals("2", hidpiEnv["QT_SCALE_FACTOR"])
         assertEquals("2", hidpiEnv["ELM_SCALE"])
+        assertEquals("48", hidpiEnv["XCURSOR_SIZE"])
+        assertEquals("Adwaita", hidpiEnv["XCURSOR_THEME"])
+
+        val midEnv = toEnvMap(session.buildUbuntuDesktopEnv(DesktopLaunchConfig(uiScale = 1.5f)))
+        assertEquals("1", midEnv["GDK_SCALE"])
+        assertEquals("1.5", midEnv["GDK_DPI_SCALE"])
+        assertEquals("1.5", midEnv["QT_SCALE_FACTOR"])
+        assertEquals("1.5", midEnv["ELM_SCALE"])
+        assertEquals("36", midEnv["XCURSOR_SIZE"])
+        assertEquals("Adwaita", midEnv["XCURSOR_THEME"])
+
+        val midKdeEnv = toEnvMap(
+            session.buildUbuntuDesktopEnv(
+                DesktopLaunchConfig(
+                    desktop = io.github.wkbin.pocketlx.rootfs.DesktopEnvironment.KDE,
+                    uiScale = 1.5f
+                )
+            )
+        )
+        assertEquals("1.5", midKdeEnv["QT_SCALE_FACTOR"])
+        assertEquals("36", midKdeEnv["XCURSOR_SIZE"])
+        assertEquals("breeze_cursors", midKdeEnv["XCURSOR_THEME"])
     }
 
     @Test
@@ -101,7 +125,7 @@ class DesktopSessionEnvTest {
             session.buildUbuntuDesktopEnv(
                 DesktopLaunchConfig(
                     desktop = io.github.wkbin.pocketlx.rootfs.DesktopEnvironment.KDE,
-                    uiScale = 2
+                    uiScale = 2.0f
                 )
             )
         )
@@ -116,6 +140,8 @@ class DesktopSessionEnvTest {
         assertEquals("basic", env["QSG_RENDER_LOOP"])
         assertEquals("2", env["QT_SCALE_FACTOR"])
         assertEquals("2", env["GDK_SCALE"])
+        assertEquals("48", env["XCURSOR_SIZE"])
+        assertEquals("breeze_cursors", env["XCURSOR_THEME"])
     }
 
     @Test

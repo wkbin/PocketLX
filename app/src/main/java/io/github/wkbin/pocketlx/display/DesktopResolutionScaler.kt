@@ -12,7 +12,7 @@ data class ScaledResolution(
     val logicalHeight: Int,
     val scale: Float,
     val logicalDpi: Int,
-    val uiScale: Int = 1,
+    val uiScale: Float = 1.0f,
     val xftDpi: Int = 96
 )
 
@@ -29,7 +29,14 @@ object DesktopResolutionScaler {
     private const val MAX_LOGICAL_DPI = 240
     private const val HIDPI_MIN_DPI = 240
     private const val HIDPI_MIN_SHORT_EDGE = 900
+    private const val HIDPI_2X_MIN_SHORT_EDGE = 1400
     private const val ROUNDED_CORNER_LONG_AXIS_FACTOR = 0.72f
+
+    fun formatUiScale(scale: Float): String = when {
+        scale >= 1.95f -> "2"
+        scale >= 1.35f -> "1.5"
+        else -> "1"
+    }
 
     fun computeSafeInsets(
         isLandscape: Boolean,
@@ -99,10 +106,10 @@ object DesktopResolutionScaler {
         physicalHeight: Int,
         dpi: Int,
         isExternalDisplay: Boolean = false,
-        uiScaleOverride: Int? = null
+        uiScaleOverride: Float? = null
     ): ScaledResolution {
         if (physicalWidth <= 0 || physicalHeight <= 0) {
-            val forcedScale = uiScaleOverride?.coerceIn(1, 2) ?: 1
+            val forcedScale = uiScaleOverride?.coerceIn(1.0f, 2.0f) ?: 1.0f
             return ScaledResolution(
                 logicalWidth = physicalWidth.coerceAtLeast(1),
                 logicalHeight = physicalHeight.coerceAtLeast(1),
@@ -118,25 +125,25 @@ object DesktopResolutionScaler {
         val safeDpi = if (dpi > 0) dpi else DEFAULT_DPI
         val shortEdge = minOf(evenW, evenH)
 
-        // Integer HiDPI scaling keeps SVG icons and text razor-sharp at native 1:1 framebuffer resolution.
+        // Balanced 1.5x scaling on 1080p phones keeps windows unclipped while 2x serves high-DPI tablets/4K displays.
         val uiScale = if (uiScaleOverride != null) {
-            uiScaleOverride.coerceIn(1, 2)
+            uiScaleOverride.coerceIn(1.0f, 2.0f)
+        } else if (safeDpi >= HIDPI_MIN_DPI && shortEdge >= HIDPI_2X_MIN_SHORT_EDGE) {
+            2.0f
         } else if (safeDpi >= HIDPI_MIN_DPI && shortEdge >= HIDPI_MIN_SHORT_EDGE) {
-            2
+            1.5f
         } else {
-            1
+            1.0f
         }
-        val xftDpi = if (uiScaleOverride != null) {
-            96
-        } else {
-            when {
-                uiScale >= 2 -> 96
-                safeDpi >= 240 -> 128
-                safeDpi >= 200 -> 112
-                else -> 96
-            }
+        val xftDpi = when {
+            uiScale >= 1.95f -> 96
+            uiScale >= 1.35f -> 144
+            uiScaleOverride != null -> 96
+            safeDpi >= 240 -> 128
+            safeDpi >= 200 -> 112
+            else -> 96
         }
-        val logicalDpi = (safeDpi / uiScale).coerceIn(MIN_LOGICAL_DPI, MAX_LOGICAL_DPI)
+        val logicalDpi = (safeDpi / uiScale).toInt().coerceIn(MIN_LOGICAL_DPI, MAX_LOGICAL_DPI)
 
         return ScaledResolution(
             logicalWidth = evenW,

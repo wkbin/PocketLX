@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
+import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.settings.UiScaleMode
@@ -46,16 +47,39 @@ class PocketLxSettingsTest {
 
         PocketLxSettings.setGpuRenderMode(context, GpuRenderMode.SOFTWARE_LLVMPIPE)
         assertEquals(GpuRenderMode.SOFTWARE_LLVMPIPE, PocketLxSettings.getGpuRenderMode(context))
+
+        PocketLxSettings.setUiScaleMode(context, UiScaleMode.SCALE_1_5X)
+        assertEquals(UiScaleMode.SCALE_1_5X, PocketLxSettings.getUiScaleMode(context))
+
+        assertFalse(PocketLxSettings.isAutoStartLastContainerEnabled(context))
+        assertEquals(DesktopMenuTrigger.BUTTON, PocketLxSettings.getDesktopMenuTrigger(context))
+        assertEquals(null, PocketLxSettings.getLastContainerId(context))
+
+        PocketLxSettings.setAutoStartLastContainerEnabled(context, true)
+        PocketLxSettings.setDesktopMenuTrigger(context, DesktopMenuTrigger.THREE_FINGER)
+        PocketLxSettings.setLastContainerId(context, "ubuntu-legacy")
+        assertTrue(PocketLxSettings.isAutoStartLastContainerEnabled(context))
+        assertEquals(DesktopMenuTrigger.THREE_FINGER, PocketLxSettings.getDesktopMenuTrigger(context))
+        assertEquals("ubuntu-legacy", PocketLxSettings.getLastContainerId(context))
+
+        PocketLxSettings.setDesktopMenuTrigger(context, DesktopMenuTrigger.BOTH)
+        assertEquals(DesktopMenuTrigger.BOTH, PocketLxSettings.getDesktopMenuTrigger(context))
+        PocketLxSettings.setLastContainerId(context, null)
+        assertEquals(null, PocketLxSettings.getLastContainerId(context))
     }
 
     @Test
     fun resolutionScalerHonorsUiScaleOverride() {
-        val forced1x = DesktopResolutionScaler.compute(2198, 1002, 480, uiScaleOverride = 1)
-        assertEquals(1, forced1x.uiScale)
+        val forced1x = DesktopResolutionScaler.compute(2198, 1002, 480, uiScaleOverride = 1.0f)
+        assertEquals(1.0f, forced1x.uiScale, 0.001f)
         assertEquals(96, forced1x.xftDpi)
 
-        val forced2x = DesktopResolutionScaler.compute(1280, 720, 160, uiScaleOverride = 2)
-        assertEquals(2, forced2x.uiScale)
+        val forced15x = DesktopResolutionScaler.compute(1280, 720, 160, uiScaleOverride = 1.5f)
+        assertEquals(1.5f, forced15x.uiScale, 0.001f)
+        assertEquals(144, forced15x.xftDpi)
+
+        val forced2x = DesktopResolutionScaler.compute(1280, 720, 160, uiScaleOverride = 2.0f)
+        assertEquals(2.0f, forced2x.uiScale, 0.001f)
         assertEquals(96, forced2x.xftDpi)
     }
 

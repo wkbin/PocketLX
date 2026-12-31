@@ -14,6 +14,11 @@ class TrackpadGestureTest {
         val buttons = mutableListOf<Int>()
         val scrolls = mutableListOf<Pair<Float, Float>>()
         val transforms = mutableListOf<Triple<Float, Float, Float>>()
+        var threeFingerTaps = 0
+
+        override fun onThreeFingerTap() {
+            threeFingerTaps++
+        }
 
         override fun onPointerMove(dx: Float, dy: Float, buttonsMask: Int) {
             moves.add(Triple(dx, dy, buttonsMask))
@@ -255,5 +260,51 @@ class TrackpadGestureTest {
 
         assertTrue("Expected vertical scroll events", listener.scrolls.isNotEmpty())
         assertTrue("Expected all scroll events to suppress horizontal noise", listener.scrolls.all { it.second == 0f })
+    }
+
+    @Test
+    fun threeFingerQuickTapEmitsThreeFingerTapWithoutFiringOnPan() {
+        val listener = RecordingListener()
+        val proc = TrackpadGestureProcessor(listener)
+        proc.touchMode = InputTouchMode.TRACKPAD
+
+        proc.onTouch(GestureAction.DOWN, listOf(PointerSample(0, 300f, 500f)), 100L)
+        proc.onTouch(
+            GestureAction.POINTER_DOWN,
+            listOf(PointerSample(0, 300f, 500f), PointerSample(1, 400f, 500f)),
+            110L
+        )
+        proc.onTouch(
+            GestureAction.POINTER_DOWN,
+            listOf(PointerSample(0, 300f, 500f), PointerSample(1, 400f, 500f), PointerSample(2, 500f, 500f)),
+            120L
+        )
+        proc.onTouch(
+            GestureAction.POINTER_UP,
+            listOf(PointerSample(0, 302f, 501f), PointerSample(1, 402f, 501f), PointerSample(2, 502f, 501f)),
+            180L
+        )
+        proc.onTouch(
+            GestureAction.POINTER_UP,
+            listOf(PointerSample(0, 302f, 501f), PointerSample(1, 402f, 501f)),
+            190L
+        )
+        proc.onTouch(GestureAction.UP, listOf(PointerSample(0, 302f, 501f)), 200L)
+        assertEquals(1, listener.threeFingerTaps)
+
+        // Large 3-finger drag must NOT trigger 3-finger tap
+        proc.onTouch(GestureAction.DOWN, listOf(PointerSample(0, 300f, 500f)), 500L)
+        proc.onTouch(
+            GestureAction.POINTER_DOWN,
+            listOf(PointerSample(0, 300f, 500f), PointerSample(1, 400f, 500f), PointerSample(2, 500f, 500f)),
+            510L
+        )
+        proc.onTouch(
+            GestureAction.MOVE,
+            listOf(PointerSample(0, 380f, 560f), PointerSample(1, 480f, 560f), PointerSample(2, 580f, 560f)),
+            560L
+        )
+        proc.onTouch(GestureAction.UP, listOf(PointerSample(0, 380f, 560f)), 600L)
+        assertEquals(1, listener.threeFingerTaps)
     }
 }

@@ -1,32 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Ubuntu 24.04 Yaru Dark + Aubergine + Ubuntu Orange -->
-    <color name="bg_root">#141418</color>
-    <color name="bg_surface">#1E1E24</color>
-    <color name="bg_elevated">#282830</color>
-    <color name="bg_card">#E61E1E24</color>
-    <color name="bg_pill">#2A2A34</color>
-    <color name="border_subtle">#343440</color>
-    <color name="border_active">#E95420</color>
+    <!-- PocketLX Distro-Neutral Arctic Ice (Material 3 Expressive Light) -->
+    <color name="bg_root">#F4F7FC</color>
+    <color name="splash_bg">#080C14</color>
+    <color name="bg_surface">#FFFFFF</color>
+    <color name="bg_elevated">#E9EFF8</color>
+    <color name="bg_card">#FFFFFF</color>
+    <color name="bg_card_tonal">#E2ECF9</color>
+    <color name="bg_card_selected">#DCEBFC</color>
+    <color name="bg_pill">#E4ECF7</color>
+    <color name="bg_circle_badge">#E4EEFA</color>
+    <color name="bg_circle_btn">#E6EDF7</color>
+    <color name="border_subtle">#D8E1EE</color>
+    <color name="border_active">#0284C7</color>
+    <color name="card_stroke">#DCE4F0</color>
+    <color name="progress_track">#D8E2F0</color>
+    <color name="ripple_subtle">#1A0284C7</color>
+    <color name="brand_hero_bg">#2B5B8C</color>
 
-    <color name="ubuntu_orange">#E95420</color>
-    <color name="ubuntu_orange_dark">#C74315</color>
-    <color name="ubuntu_aubergine_start">#3D1237</color>
-    <color name="ubuntu_aubergine_end">#1B1924</color>
+    <!-- Material 3 Expressive pill palette (Light) -->
+    <color name="m3_primary_pill">#1D5FA7</color>
+    <color name="m3_on_primary_pill">#FFFFFF</color>
+    <color name="m3_secondary_pill">#E2EBF6</color>
+    <color name="m3_on_secondary_pill">#1C3554</color>
+    <color name="m3_fab_bg">#D3E4FA</color>
+    <color name="m3_fab_fg">#0E2C52</color>
+    <color name="m3_nav_indicator">#D3E4FA</color>
+    <color name="m3_nav_bg">#ECF1F9</color>
 
-    <color name="text_primary">#F5F5F7</color>
-    <color name="text_secondary">#A1A1AA</color>
+    <!-- Legacy names remapped to Arctic Ice palette -->
+    <color name="ubuntu_orange">#0284C7</color>
+    <color name="ubuntu_orange_dark">#0369A1</color>
+    <color name="ubuntu_aubergine_start">#2B5B8C</color>
+    <color name="ubuntu_aubergine_end">#1E3A5F</color>
+
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#526075</color>
     <color name="text_on_accent">#FFFFFF</color>
 
-    <!-- Primary accent maps to Ubuntu Orange across existing Material controls -->
-    <color name="accent_cyan">#E95420</color>
-    <color name="accent_blue">#58A6FF</color>
-    <color name="accent_green">#3FB950</color>
-    <color name="accent_amber">#F0B429</color>
-    <color name="accent_red">#F85149</color>
+    <color name="accent_cyan">#0284C7</color>
+    <color name="accent_blue">#2563EB</color>
+    <color name="accent_green">#15803D</color>
+    <color name="accent_amber">#B45309</color>
+    <color name="accent_red">#DC2626</color>
 
-    <color name="badge_ok_bg">#183422</color>
-    <color name="badge_warn_bg">#382B14</color>
-    <color name="badge_err_bg">#3B1B1E</color>
-    <color name="badge_neutral_bg">#272730</color>
+    <color name="badge_ok_bg">#DCFCE7</color>
+    <color name="badge_warn_bg">#FEF3C7</color>
+    <color name="badge_err_bg">#FEE2E2</color>
+    <color name="badge_neutral_bg">#E2E8F0</color>
+
+    <!-- Terminal console stays high-contrast dark in both themes -->
+    <color name="shell_console_bg">#090C12</color>
+    <color name="shell_console_text">#ECF2FA</color>
 </resources>

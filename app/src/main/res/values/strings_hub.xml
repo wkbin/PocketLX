@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hub_tab_containers">容器</string>
+    <string name="hub_tab_settings">设置</string>
+    <string name="hub_title_containers">容器</string>
+    <string name="hub_title_settings">设置</string>
+    <string name="hub_fab_create">创建</string>
+    <string name="hub_empty_title">还没有 Linux 容器</string>
+    <string name="hub_empty_subtitle">创建独立的 Ubuntu、Debian、Deepin 或 Alpine 环境，彼此互不污染</string>
+    <string name="hub_empty_cta">创建第一个容器</string>
+    <string name="hub_action_start">启动</string>
+    <string name="hub_action_enter">进入桌面</string>
+    <string name="hub_action_shell">打开终端</string>
+    <string name="hub_status_stopped">已停止</string>
+    <string name="hub_status_running">运行中</string>
+
+    <string name="settings_section_startup">启动</string>
+    <string name="settings_auto_start_title">打开应用时启动上次的容器</string>
+    <string name="settings_section_menu">Linux 桌面画面中的菜单</string>
+    <string name="settings_menu_trigger_title">打开方式</string>
+    <string name="settings_trigger_three_finger">三指</string>
+    <string name="settings_trigger_button">按钮</string>
+    <string name="settings_trigger_both">两者</string>
+    <string name="settings_section_global">全局默认与诊断</string>
+    <string name="settings_default_mirror">默认下载镜像源</string>
+    <string name="settings_diagnostics_entry">诊断与崩溃日志</string>
+
+    <string name="detail_isolated_hint">使用独立的系统文件</string>
+    <string name="detail_btn_repair">修复配置</string>
+    <string name="detail_btn_stop">停止容器</string>
+    <string name="detail_row_gpu">图形与渲染</string>
+    <string name="detail_row_display">显示与缩放</string>
+    <string name="detail_row_network">软件源与网络</string>
+    <string name="detail_row_logs">日志与诊断</string>
+    <string name="detail_row_logs_sub">session · gpu · logcat · crash</string>
+    <string name="detail_row_shell">root Shell</string>
+    <string name="detail_row_shell_sub">用命令行直接操作此容器</string>
+    <string name="detail_row_storage">存储与隔离路径</string>
+
+    <string name="wizard_step1_title">选择系统来源</string>
+    <string name="wizard_step1_subtitle">每个容器都是独立的 Linux 环境，文件系统互不污染。</string>
+    <string name="wizard_src_download">在线下载发行版</string>
+    <string name="wizard_src_download_sub">直接从镜像源获取 Ubuntu / Alpine</string>
+    <string name="wizard_src_local">导入本地镜像包</string>
+    <string name="wizard_src_local_sub">选择 .tar.zst / .tar.gz（Debian、Deepin 等）</string>
+    <string name="wizard_src_clone">克隆已有容器</string>
+    <string name="wizard_src_clone_sub">完整复制已有容器到新的独立区域</string>
+    <string name="wizard_next">下一步</string>
+    <string name="wizard_start_create">开始创建</string>
+    <string name="wizard_launch_now">立即启动</string>
+    <string name="wizard_back_hub">返回容器列表</string>
+    <string name="wizard_cancel">取消</string>
+</resources>

@@ -11,7 +11,7 @@ data class DesktopLaunchConfig(
     val xdgRuntimeDir: String = "/tmp",
     val locale: String = "zh_CN.UTF-8",
     val sessionStartCommand: String = "/usr/local/bin/pocketlx-session-start",
-    val uiScale: Int = 1,
+    val uiScale: Float = 1.0f,
     val desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
     val gpuMode: GpuRenderMode = GpuRenderMode.ZINK_HARDWARE,
     val extraEnv: Map<String, String> = emptyMap()
@@ -202,12 +202,27 @@ class PocketLxSession(
             envMap.putIfAbsent("QSG_RENDER_LOOP", "basic")
         }
 
-        if (config.uiScale > 1) {
-            val scaleStr = config.uiScale.toString()
-            envMap["GDK_SCALE"] = scaleStr
-            envMap["GDK_DPI_SCALE"] = "1"
+        val cursorSize = when {
+            config.uiScale >= 1.95f -> 48
+            config.uiScale >= 1.35f -> 36
+            else -> 24
+        }
+        val cursorTheme = if (config.desktop == DesktopEnvironment.KDE) "breeze_cursors" else "Adwaita"
+        envMap["XCURSOR_SIZE"] = cursorSize.toString()
+        envMap["XCURSOR_THEME"] = cursorTheme
+
+        if (config.uiScale > 1.05f) {
+            val scaleStr = io.github.wkbin.pocketlx.display.DesktopResolutionScaler.formatUiScale(config.uiScale)
             envMap["QT_SCALE_FACTOR"] = scaleStr
             envMap["ELM_SCALE"] = scaleStr
+            if (config.uiScale >= 1.95f) {
+                envMap["GDK_SCALE"] = "2"
+                envMap["GDK_DPI_SCALE"] = "1"
+            } else {
+                // GTK3 X11 requires integer GDK_SCALE; apply fractional scaling via GDK_DPI_SCALE.
+                envMap["GDK_SCALE"] = "1"
+                envMap["GDK_DPI_SCALE"] = scaleStr
+            }
         }
 
         val allowSoftwareOverride = config.gpuMode == GpuRenderMode.SOFTWARE_LLVMPIPE

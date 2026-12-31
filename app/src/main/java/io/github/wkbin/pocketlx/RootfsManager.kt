@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.StatFs
 import android.system.Os
 import android.util.Log
+import io.github.wkbin.pocketlx.container.ContainerDistro
 import io.github.wkbin.pocketlx.rootfs.AptMirrorPreset
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.Distro
@@ -22,6 +23,7 @@ import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.util.Arrays
 import java.util.UUID
@@ -87,7 +89,7 @@ class RootfsManager(private val context: Context) {
         return detectDesktopInDir(ubuntuRootfsDir, DesktopEnvironment.XFCE)
     }
 
-    private fun detectDesktopInDir(
+    fun detectDesktopInDir(
         dir: File,
         fallback: DesktopEnvironment = DesktopEnvironment.XFCE
     ): DesktopEnvironment {
@@ -98,6 +100,47 @@ class RootfsManager(private val context: Context) {
             hasXfce && !hasPlasma -> DesktopEnvironment.XFCE
             else -> fallback
         }
+    }
+
+    fun computeDirectorySizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        stack.addLast(dir)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            val names = current.list() ?: continue
+            val base = current.path
+            for (name in names) {
+                val childPath = if (base.endsWith("/")) "$base$name" else "$base/$name"
+                try {
+                    val st = Os.lstat(childPath)
+                    val type = st.st_mode and 0xF000
+                    when (type) {
+                        0x4000 -> stack.addLast(File(childPath)) // directory
+                        0x8000 -> total += st.st_size // regular file
+                        else -> Unit // skip symlinks, sockets, fifos
+                    }
+                } catch (_: Throwable) {
+                    try {
+                        val p = File(childPath).toPath()
+                        if (!Files.isSymbolicLink(p)) {
+                            if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+                                stack.addLast(File(childPath))
+                            } else if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
+                                total += Files.size(p)
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    fun deleteDirectoryRecursive(file: File) {
+        deleteRecursive(file)
     }
 
     private fun hasUbuntuDynamicLinker(dir: File, arch: GuestArch = GuestArch.host()): Boolean {
@@ -128,34 +171,55 @@ class RootfsManager(private val context: Context) {
     fun installAlpine(
         onProgress: (stage: String, percent: Int) -> Unit
     ) {
+        installAlpineToDir(rootfsDir) { p -> onProgress(p.stage, p.percent) }
+    }
+
+    fun installAlpineToDir(
+        targetDir: File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ) {
         val hostArch = GuestArch.host()
         val tarFile = File(context.cacheDir, "alpine-minirootfs-$ALPINE_VERSION-${hostArch.alpineArch}.tar.gz")
         if (!tarFile.exists() || tarFile.length() < 1_000_000L) {
-            onProgress("Downloading Alpine $ALPINE_VERSION (${hostArch.alpineArch})...", 0)
+            onProgress(TransferProgress("正在下载 Alpine $ALPINE_VERSION (${hostArch.alpineArch})...", 0))
             downloadFile(alpineUrl(hostArch), tarFile) { pct ->
-                onProgress("Downloading Alpine $ALPINE_VERSION... $pct%", pct)
+                if (isCancelled()) throw InterruptedIOException("已取消下载")
+                onProgress(TransferProgress("正在下载 Alpine $ALPINE_VERSION... $pct%", pct))
             }
         } else {
-            onProgress("Using cached Alpine tarball...", 100)
+            onProgress(TransferProgress("使用已缓存的 Alpine 镜像包...", 40))
         }
 
-        if (rootfsDir.exists()) {
-            onProgress("Cleaning previous rootfs...", 0)
-            deleteRecursive(rootfsDir)
+        if (isCancelled()) throw InterruptedIOException("已取消创建")
+        val parent = targetDir.parentFile ?: context.filesDir
+        parent.mkdirs()
+        val stagingDir = File(parent, "${targetDir.name}.tmp")
+        if (stagingDir.exists()) {
+            deleteRecursive(stagingDir)
         }
-        rootfsDir.mkdirs()
+        stagingDir.mkdirs()
 
-        onProgress("Extracting Alpine rootfs...", 10)
-        BufferedInputStream(FileInputStream(tarFile), 65536).use { raw ->
-            GZIPInputStream(raw, 65536).use { gz ->
-                extractTar(gz, rootfsDir)
+        try {
+            onProgress(TransferProgress("正在解压 Alpine Linux...", 55))
+            BufferedInputStream(FileInputStream(tarFile), 65536).use { raw ->
+                GZIPInputStream(raw, 65536).use { gz ->
+                    extractTar(gz, stagingDir)
+                }
             }
+            onProgress(TransferProgress("正在配置独立容器环境...", 92))
+            ensureContainerConfig(
+                targetDir = stagingDir,
+                distro = ContainerDistro.ALPINE,
+                aptMirror = MirrorConfig.DEFAULT_APT_MIRROR
+            )
+            atomicSwapRootfs(stagingDir, targetDir)
+            onProgress(TransferProgress("Alpine $ALPINE_VERSION 就绪", 100))
+            Log.i(TAG, "Alpine $ALPINE_VERSION installed at ${targetDir.absolutePath}")
+        } catch (t: Throwable) {
+            deleteRecursive(stagingDir)
+            throw t
         }
-
-        onProgress("Configuring rootfs...", 95)
-        ensureStandardDirsAndConfig()
-        onProgress("Alpine $ALPINE_VERSION ready", 100)
-        Log.i(TAG, "Alpine $ALPINE_VERSION installed at ${rootfsDir.absolutePath}")
     }
 
     fun fetchUbuntuSha256(
@@ -197,6 +261,28 @@ class RootfsManager(private val context: Context) {
         isCancelled: () -> Boolean = { false },
         onProgress: (TransferProgress) -> Unit
     ) {
+        installUbuntuToDir(
+            targetDir = ubuntuRootfsDir,
+            mirror = mirror,
+            aptMirror = aptMirror,
+            expectedSha256 = expectedSha256,
+            requireManifestSha256 = requireManifestSha256,
+            desktop = desktop,
+            isCancelled = isCancelled,
+            onProgress = onProgress
+        )
+    }
+
+    fun installUbuntuToDir(
+        targetDir: File,
+        mirror: MirrorPreset,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        expectedSha256: String? = null,
+        requireManifestSha256: Boolean = true,
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ): DesktopEnvironment {
         val hostArch = GuestArch.host()
         val archiveUrl = MirrorConfig.buildArchiveUrl(mirror, hostArch, desktop)
         if (archiveUrl.isBlank()) {
@@ -287,7 +373,8 @@ class RootfsManager(private val context: Context) {
             }
         }
 
-        installUbuntuFromArchiveInternal(
+        val detected = installUbuntuFromArchiveInternal(
+            targetDir = targetDir,
             archiveFile = archiveFile,
             expectedSha256 = resolvedSha256,
             skipSha256Verify = !resolvedSha256.isNullOrBlank(),
@@ -298,6 +385,7 @@ class RootfsManager(private val context: Context) {
 
         // Clean cached download after atomic install succeeds to reclaim flash space
         cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+        return detected
     }
 
     fun importUbuntuFromUri(
@@ -398,8 +486,9 @@ class RootfsManager(private val context: Context) {
         skipSha256Verify: Boolean,
         aptMirror: AptMirrorPreset,
         expectedDesktop: DesktopEnvironment = DesktopEnvironment.XFCE,
+        targetDir: File = ubuntuRootfsDir,
         onProgress: (TransferProgress) -> Unit
-    ) {
+    ): DesktopEnvironment {
         if (!archiveFile.exists() || !archiveFile.isFile) {
             throw IllegalArgumentException("Archive file does not exist: ${archiveFile.absolutePath}")
         }
@@ -441,7 +530,9 @@ class RootfsManager(private val context: Context) {
             RootfsManifest.computeSha256(archiveFile)
         }
 
-        val stagingDir = File(context.filesDir, "rootfs_ubuntu.tmp")
+        val targetParent = targetDir.parentFile ?: context.filesDir
+        targetParent.mkdirs()
+        val stagingDir = File(targetParent, "${targetDir.name}.tmp")
         if (stagingDir.exists()) {
             onProgress(TransferProgress("Cleaning previous staging directory...", 0))
             deleteRecursive(stagingDir)
@@ -500,10 +591,11 @@ class RootfsManager(private val context: Context) {
             )
 
             onProgress(TransferProgress("Finalizing rootfs...", 99))
-            atomicSwapRootfs(stagingDir, ubuntuRootfsDir)
+            atomicSwapRootfs(stagingDir, targetDir)
 
             onProgress(TransferProgress("Ubuntu $UBUNTU_VERSION ready", 100))
-            Log.i(TAG, "Ubuntu $UBUNTU_VERSION installed atomically at ${ubuntuRootfsDir.absolutePath}")
+            Log.i(TAG, "Ubuntu $UBUNTU_VERSION installed atomically at ${targetDir.absolutePath}")
+            return detectedDesktop
         } catch (t: Throwable) {
             deleteRecursive(stagingDir)
             if (cleanCachedOnFailure) {
@@ -538,28 +630,290 @@ class RootfsManager(private val context: Context) {
         }
     }
 
-    fun hasSvgPixbufLoader(): Boolean {
+    fun importArchiveToDir(
+        uri: Uri,
+        targetDir: File,
+        distro: ContainerDistro,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        preferredDesktop: DesktopEnvironment? = null,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ): DesktopEnvironment {
+        val cacheDir = File(context.cacheDir, "container_imports").apply { mkdirs() }
+        val stagedArchive = File(cacheDir, "import-${UUID.randomUUID().toString().take(8)}.bin")
+        val partFile = File(cacheDir, "${stagedArchive.name}.part")
+        if (partFile.exists()) partFile.delete()
+
+        onProgress(TransferProgress("正在读取本地镜像包...", 0))
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("无法打开所选文件: $uri")
+
+        try {
+            inputStream.use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var copied = 0L
+                    val t0 = System.nanoTime()
+                    while (true) {
+                        if (isCancelled()) throw InterruptedIOException("已取消导入")
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        copied += n
+                        val elapsedNs = (System.nanoTime() - t0).coerceAtLeast(1L)
+                        val bps = (copied * 1_000_000_000L) / elapsedNs
+                        onProgress(
+                            TransferProgress(
+                                stage = "正在读取本地镜像包...",
+                                percent = 15,
+                                bytesProcessed = copied,
+                                totalBytes = 0L,
+                                bytesPerSecond = bps
+                            )
+                        )
+                    }
+                }
+            }
+            if (!partFile.renameTo(stagedArchive)) {
+                throw IllegalStateException("无法暂存导入镜像包")
+            }
+
+            val targetParent = targetDir.parentFile ?: context.filesDir
+            targetParent.mkdirs()
+            val stagingDir = File(targetParent, "${targetDir.name}.tmp")
+            if (stagingDir.exists()) deleteRecursive(stagingDir)
+            stagingDir.mkdirs()
+
+            try {
+                val magic = ByteArray(4)
+                val magicRead = FileInputStream(stagedArchive).use { it.read(magic) }
+                val isZstd = magicRead >= 4 &&
+                    (magic[0].toInt() and 0xFF) == 0x28 &&
+                    (magic[1].toInt() and 0xFF) == 0xB5 &&
+                    (magic[2].toInt() and 0xFF) == 0x2F &&
+                    (magic[3].toInt() and 0xFF) == 0xFD
+                val isGzip = magicRead >= 2 &&
+                    (magic[0].toInt() and 0xFF) == 0x1F &&
+                    (magic[1].toInt() and 0xFF) == 0x8B
+
+                if (isZstd) {
+                    onProgress(TransferProgress("正在解压 .tar.zst 镜像包...", 25))
+                    val t0 = System.nanoTime()
+                    val rc = PocketLxZstdNative.nativeExtractTarZst(
+                        archivePath = stagedArchive.absolutePath,
+                        destDir = stagingDir.absolutePath,
+                        progressCallback = PocketLxZstdNative.ProgressListener { bytesRead, totalBytes ->
+                            val pct = if (totalBytes > 0L) {
+                                25 + ((bytesRead * 65L) / totalBytes).toInt().coerceIn(0, 65)
+                            } else 50
+                            val elapsedNs = (System.nanoTime() - t0).coerceAtLeast(1L)
+                            val bps = (bytesRead * 1_000_000_000L) / elapsedNs
+                            onProgress(
+                                TransferProgress(
+                                    stage = "正在解压 .tar.zst... $pct%",
+                                    percent = pct,
+                                    bytesProcessed = bytesRead,
+                                    totalBytes = totalBytes,
+                                    bytesPerSecond = bps
+                                )
+                            )
+                        }
+                    )
+                    if (rc != 0) throw IllegalStateException("解压 .tar.zst 失败 (code=$rc)")
+                } else if (isGzip) {
+                    onProgress(TransferProgress("正在解压 .tar.gz 镜像包...", 35))
+                    BufferedInputStream(FileInputStream(stagedArchive), 65536).use { raw ->
+                        GZIPInputStream(raw, 65536).use { gz ->
+                            extractTar(gz, stagingDir)
+                        }
+                    }
+                } else {
+                    onProgress(TransferProgress("正在解压 .tar 镜像包...", 35))
+                    BufferedInputStream(FileInputStream(stagedArchive), 65536).use { raw ->
+                        extractTar(raw, stagingDir)
+                    }
+                }
+
+                val hasShell = File(stagingDir, "bin/sh").exists() || File(stagingDir, "usr/bin/sh").exists()
+                val hasLinker = hasAnyDynamicLinker(stagingDir)
+                if (!hasShell && !hasLinker) {
+                    throw IllegalStateException("镜像包内容无效：未找到 /bin/sh 或动态链接器")
+                }
+
+                val sha256 = RootfsManifest.computeSha256(stagedArchive)
+                val fallbackDesktop = preferredDesktop ?: DesktopEnvironment.NONE
+                val detectedDesktop = detectDesktopInDir(stagingDir, fallbackDesktop)
+                onProgress(TransferProgress("正在配置独立容器环境...", 94))
+                ensureContainerConfig(
+                    targetDir = stagingDir,
+                    distro = distro,
+                    aptMirror = aptMirror
+                )
+                RootfsManifest.writeReadySentinel(
+                    stagingDir,
+                    RootfsReadySentinel(
+                        distro = distro.id,
+                        version = distro.defaultVersion,
+                        sha256 = sha256,
+                        extractedAt = System.currentTimeMillis(),
+                        desktop = detectedDesktop.id
+                    )
+                )
+                atomicSwapRootfs(stagingDir, targetDir)
+                onProgress(TransferProgress("容器创建完成", 100))
+                return detectedDesktop
+            } catch (t: Throwable) {
+                deleteRecursive(stagingDir)
+                throw t
+            }
+        } finally {
+            partFile.delete()
+            stagedArchive.delete()
+        }
+    }
+
+    fun cloneRootfs(
+        sourceRootfsDir: File,
+        targetRootfsDir: File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ) {
+        if (!sourceRootfsDir.exists() || !sourceRootfsDir.isDirectory) {
+            throw IllegalArgumentException("源容器文件系统不存在: ${sourceRootfsDir.absolutePath}")
+        }
+        val parent = targetRootfsDir.parentFile ?: context.filesDir
+        parent.mkdirs()
+        val stagingDir = File(parent, "${targetRootfsDir.name}.tmp")
+        if (stagingDir.exists()) deleteRecursive(stagingDir)
+        stagingDir.mkdirs()
+
+        val srcRootPath = sourceRootfsDir.canonicalPath.trimEnd(File.separatorChar)
+        var copiedFiles = 0L
+        var lastReportMs = 0L
+
+        fun shouldSkipRel(rel: String): Boolean {
+            if (rel == "tmp/wayland-0" || rel.startsWith("tmp/wayland-")) return true
+            if (rel.startsWith("tmp/.pocketlx_")) return true
+            if (rel.startsWith("tmp/.X11-unix/")) return true
+            if (rel.startsWith("tmp/.X") && rel.endsWith("-lock")) return true
+            return false
+        }
+
+        fun copyTree(src: File, dst: File) {
+            if (isCancelled()) throw InterruptedIOException("已取消克隆")
+            val srcCanonical = src.absolutePath
+            val rel = if (srcCanonical.length > srcRootPath.length) {
+                srcCanonical.substring(srcRootPath.length).trimStart(File.separatorChar).replace('\\', '/')
+            } else ""
+            if (rel.isNotEmpty() && shouldSkipRel(rel)) return
+
+            val srcPath = src.toPath()
+            if (Files.isSymbolicLink(srcPath)) {
+                val linkTarget = Files.readSymbolicLink(srcPath).toString()
+                dst.parentFile?.mkdirs()
+                tryDelete(dst)
+                runCatching { Os.symlink(linkTarget, dst.path) }
+                return
+            }
+            if (Files.isDirectory(srcPath, LinkOption.NOFOLLOW_LINKS)) {
+                dst.mkdirs()
+                val children = src.listFiles() ?: emptyArray()
+                for (child in children) {
+                    copyTree(child, File(dst, child.name))
+                }
+                runCatching {
+                    val mode = Os.lstat(src.path).st_mode and 0x1FF
+                    Os.chmod(dst.path, mode or 0x1C0)
+                }
+            } else if (Files.isRegularFile(srcPath, LinkOption.NOFOLLOW_LINKS)) {
+                dst.parentFile?.mkdirs()
+                Files.copy(srcPath, dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                runCatching {
+                    val mode = Os.lstat(src.path).st_mode and 0x1FF
+                    Os.chmod(dst.path, mode or 0x180)
+                }
+                copiedFiles++
+                val now = System.currentTimeMillis()
+                if (now - lastReportMs >= 200L) {
+                    lastReportMs = now
+                    val pct = (10 + (copiedFiles / 250L).coerceAtMost(84L)).toInt()
+                    onProgress(
+                        TransferProgress(
+                            stage = "正在完整克隆系统文件（已复制 $copiedFiles 项）...",
+                            percent = pct
+                        )
+                    )
+                }
+            }
+        }
+
+        try {
+            onProgress(TransferProgress("正在克隆独立容器文件系统...", 5))
+            copyTree(sourceRootfsDir, stagingDir)
+            // Regenerate machine-id so cloned container stays completely independent
+            val machineIdFile = File(stagingDir, "etc/machine-id")
+            if (machineIdFile.parentFile?.exists() == true) {
+                machineIdFile.writeText(UUID.randomUUID().toString().replace("-", "") + "\n", Charsets.UTF_8)
+            }
+            atomicSwapRootfs(stagingDir, targetRootfsDir)
+            onProgress(TransferProgress("克隆完成", 100))
+        } catch (t: Throwable) {
+            deleteRecursive(stagingDir)
+            throw t
+        }
+    }
+
+    private fun hasAnyDynamicLinker(dir: File): Boolean {
+        val candidates = listOf(
+            "lib/ld-linux-aarch64.so.1",
+            "lib/ld-musl-aarch64.so.1",
+            "lib64/ld-linux-x86-64.so.2",
+            "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "lib/ld-musl-x86_64.so.1"
+        )
+        return candidates.any { File(dir, it).exists() }
+    }
+
+    fun hasSvgPixbufLoader(targetDir: File = ubuntuRootfsDir): Boolean {
         val candidates = listOf(
             "usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so",
             "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
         )
-        return candidates.any { File(ubuntuRootfsDir, it).exists() }
+        return candidates.any { File(targetDir, it).exists() }
+    }
+
+    fun ensureContainerConfig(
+        targetDir: File,
+        distro: ContainerDistro,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        uiScale: Float = 1.0f,
+        xftDpi: Int = 96
+    ) {
+        if (!targetDir.exists()) return
+        ensureUbuntuConfigInternal(
+            targetDir = targetDir,
+            aptMirror = aptMirror,
+            uiScale = uiScale,
+            xftDpi = xftDpi,
+            configureUbuntuApt = distro == ContainerDistro.UBUNTU
+        )
     }
 
     fun ensureUbuntuConfig(
         aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
-        uiScale: Int = 1,
+        uiScale: Float = 1.0f,
         xftDpi: Int = 96
     ) {
         if (!ubuntuRootfsDir.exists()) return
-        ensureUbuntuConfigInternal(ubuntuRootfsDir, aptMirror, uiScale, xftDpi)
+        ensureUbuntuConfigInternal(ubuntuRootfsDir, aptMirror, uiScale, xftDpi, configureUbuntuApt = true)
     }
 
     private fun ensureUbuntuConfigInternal(
         targetDir: File,
         aptMirror: AptMirrorPreset,
-        uiScale: Int = 1,
-        xftDpi: Int = 96
+        uiScale: Float = 1.0f,
+        xftDpi: Int = 96,
+        configureUbuntuApt: Boolean = true
     ) {
         val dirs = listOf(
             "tmp",
@@ -600,17 +954,83 @@ class RootfsManager(private val context: Context) {
             machineIdFile.writeText("$id\n", Charsets.UTF_8)
         }
 
-        RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror, GuestArch.host())
-        val desktop = detectDesktopInDir(targetDir, DesktopEnvironment.XFCE)
-        if (desktop == DesktopEnvironment.KDE) {
-            applyKdeDisplaySettings(targetDir, uiScale.coerceIn(1, 3), xftDpi.coerceIn(96, 240))
-        } else {
-            applyXfceDisplaySettings(targetDir, uiScale.coerceIn(1, 3), xftDpi.coerceIn(96, 240))
+        if (configureUbuntuApt) {
+            RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror, GuestArch.host())
         }
-        applyBrowserConfig(targetDir, uiScale.coerceIn(1, 3))
-        applyGtk3CsdFix(targetDir)
-        syncGuestVulkanIcd(targetDir)
-        patchSessionStartGpuMode(targetDir)
+        val desktop = detectDesktopInDir(targetDir, DesktopEnvironment.NONE)
+        if (desktop == DesktopEnvironment.KDE) {
+            applyKdeDisplaySettings(targetDir, uiScale.coerceIn(1.0f, 3.0f), xftDpi.coerceIn(96, 240))
+            applyBrowserConfig(targetDir, uiScale.coerceIn(1.0f, 3.0f))
+            applyGtk3CsdFix(targetDir)
+            syncPocketLxWallpaper(targetDir)
+            syncGuestVulkanIcd(targetDir)
+            ensureFallbackSessionStartScript(targetDir)
+            patchSessionStartGpuMode(targetDir)
+        } else if (desktop == DesktopEnvironment.XFCE) {
+            applyXfceDisplaySettings(targetDir, uiScale.coerceIn(1.0f, 3.0f), xftDpi.coerceIn(96, 240))
+            applyBrowserConfig(targetDir, uiScale.coerceIn(1.0f, 3.0f))
+            applyGtk3CsdFix(targetDir)
+            syncPocketLxWallpaper(targetDir)
+            syncGuestVulkanIcd(targetDir)
+            ensureFallbackSessionStartScript(targetDir)
+            patchSessionStartGpuMode(targetDir)
+        }
+    }
+
+    private fun ensureFallbackSessionStartScript(targetDir: File) {
+        val scriptFile = File(targetDir, "usr/local/bin/pocketlx-session-start")
+        if (scriptFile.exists() && scriptFile.isFile) return
+        try {
+            scriptFile.parentFile?.mkdirs()
+            val script = """
+                #!/bin/bash
+                set -u
+                export HOME="/root"
+                export USER="root"
+                export XDG_RUNTIME_DIR="${'$'}{XDG_RUNTIME_DIR:-/tmp/runtime-root}"
+                mkdir -p "${'$'}XDG_RUNTIME_DIR" /tmp/.X11-unix
+                chmod 700 "${'$'}XDG_RUNTIME_DIR" 2>/dev/null || true
+                export DISPLAY="${'$'}{DISPLAY:-:0}"
+                export WAYLAND_DISPLAY="${'$'}{WAYLAND_DISPLAY:-wayland-0}"
+                export POCKETLX_GPU_MODE="${'$'}{POCKETLX_GPU_MODE:-zink}"
+                export GDK_BACKEND="x11"
+                export QT_QPA_PLATFORM="xcb"
+                export XDG_SESSION_TYPE="x11"
+                export LANG="${'$'}{LANG:-zh_CN.UTF-8}"
+                export LC_ALL="${'$'}{LC_ALL:-zh_CN.UTF-8}"
+
+                if command -v Xwayland >/dev/null 2>&1; then
+                    Xwayland "${'$'}DISPLAY" -retro -nolisten tcp -noreset >/tmp/pocketlx_session.log 2>&1 &
+                    for i in ${'$'}(seq 1 50); do
+                        [ -S "/tmp/.X11-unix/X0" ] && break
+                        sleep 0.1
+                    done
+                    echo "Xwayland ready"
+                fi
+
+                if [ "${'$'}{POCKETLX_DESKTOP:-xfce}" = "kde" ] && command -v startplasma-x11 >/dev/null 2>&1; then
+                    echo "Launching startplasma-x11"
+                    if command -v dbus-run-session >/dev/null 2>&1; then
+                        exec dbus-run-session startplasma-x11 >>/tmp/pocketlx_session.log 2>&1
+                    else
+                        exec startplasma-x11 >>/tmp/pocketlx_session.log 2>&1
+                    fi
+                elif command -v startxfce4 >/dev/null 2>&1; then
+                    echo "Launching startxfce4"
+                    if command -v dbus-run-session >/dev/null 2>&1; then
+                        exec dbus-run-session startxfce4 >>/tmp/pocketlx_session.log 2>&1
+                    else
+                        exec startxfce4 >>/tmp/pocketlx_session.log 2>&1
+                    fi
+                fi
+                exec /bin/sh -l
+            """.trimIndent() + "\n"
+            scriptFile.writeText(script, Charsets.UTF_8)
+            tryChmod(scriptFile.path, 0b111_101_101)
+            Log.i(TAG, "Generated fallback pocketlx-session-start in ${targetDir.absolutePath}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "ensureFallbackSessionStartScript failed: ${t.message}")
+        }
     }
 
     private fun patchSessionStartGpuMode(targetDir: File) {
@@ -701,11 +1121,23 @@ fi
 
             val dbusLineRegex = Regex("""(?m)^(\s*dbus-update-activation-environment\s+)(.*)$""")
             updated = dbusLineRegex.replace(updated) { match ->
-                val args = match.groupValues[2]
-                if (args.contains("QT_XCB_GL_INTEGRATION")) {
-                    match.value
-                } else {
-                    match.groupValues[1] + "QT_XCB_GL_INTEGRATION " + args
+                var args = match.groupValues[2]
+                if (!args.contains("QT_XCB_GL_INTEGRATION")) {
+                    args = "QT_XCB_GL_INTEGRATION $args"
+                }
+                if (!args.contains("XCURSOR_SIZE")) {
+                    args = "XCURSOR_SIZE XCURSOR_THEME $args"
+                }
+                match.groupValues[1] + args
+            }
+
+            if (!updated.contains("xrdb -merge")) {
+                val xwaylandReady = """log_msg "Xwayland ready on ${'$'}DISPLAY (pid=${'$'}XWAYLAND_PID)""""
+                if (updated.contains(xwaylandReady)) {
+                    updated = updated.replace(
+                        xwaylandReady,
+                        xwaylandReady + "\n\nif command -v xrdb >/dev/null 2>&1 && [ -f \"${'$'}HOME/.Xresources\" ]; then\n    xrdb -merge \"${'$'}HOME/.Xresources\" 2>/dev/null || true\nfi"
+                    )
                 }
             }
 
@@ -800,13 +1232,30 @@ fi
         }
     }
 
-    private fun applyKdeDisplaySettings(targetDir: File, uiScale: Int, xftDpi: Int) {
+    private fun applyKdeDisplaySettings(targetDir: File, uiScale: Float, xftDpi: Int) {
         val configDir = File(targetDir, "root/.config")
         if (!configDir.exists()) configDir.mkdirs()
 
         // Self-heal dangling symlinks previously left by QSaveFile O_TMPFILE + linkat fallback.
         cleanDanglingSymlinks(configDir)
         cleanDanglingSymlinks(File(targetDir, "root/.cache"))
+
+        val scaleStr = io.github.wkbin.pocketlx.display.DesktopResolutionScaler.formatUiScale(uiScale)
+        val cursorSize = when {
+            uiScale >= 1.95f -> 48
+            uiScale >= 1.35f -> 36
+            else -> 24
+        }
+        val wmFontPt = when {
+            uiScale >= 1.95f -> 16
+            uiScale >= 1.35f -> 13
+            else -> 10
+        }
+        val breezeButtonSize = when {
+            uiScale >= 1.95f -> "ButtonVeryLarge"
+            uiScale >= 1.35f -> "ButtonLarge"
+            else -> "ButtonDefault"
+        }
 
         File(configDir, "startkderc").writeText(
             "[General]\nsystemdBoot=false\n",
@@ -816,7 +1265,32 @@ fi
             "[Compositing]\nEnabled=false\nOpenGLIsUnsafe=true\n\n[Windows]\nPlacement=Centered\n",
             Charsets.UTF_8
         )
-        val dpi = if (uiScale >= 2) 96 else xftDpi
+        File(configDir, "kwinrulesrc").writeText(
+            """
+            [General]
+            count=1
+            rules=pocketlx-centered-workarea
+
+            [pocketlx-centered-workarea]
+            Description=PocketLX Center Windows In Work Area
+            ignoregeometry=true
+            ignoregeometryrule=3
+            placement=5
+            placementrule=2
+            types=1
+            wmclassmatch=0
+            """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+        File(configDir, "breezerc").writeText(
+            "[Common]\nOutlineCloseButton=true\n\n[Windeco]\nButtonSize=$breezeButtonSize\n",
+            Charsets.UTF_8
+        )
+        File(configDir, "kcminputrc").writeText(
+            "[Mouse]\ncursorSize=$cursorSize\ncursorTheme=breeze_cursors\n",
+            Charsets.UTF_8
+        )
+        val dpi = if (uiScale > 1.05f) 96 else xftDpi
         File(configDir, "kcmfonts").writeText(
             "[General]\nforceFontDPI=$dpi\n",
             Charsets.UTF_8
@@ -848,12 +1322,59 @@ fi
             widgetStyle=Breeze
 
             [KScreen]
-            ScaleFactor=$uiScale
+            ScaleFactor=$scaleStr
+
+            [WM]
+            activeFont=Noto Sans CJK SC,$wmFontPt,-1,5,50,0,0,0,0,0
             """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+        val rootDir = File(targetDir, "root")
+        if (!rootDir.exists()) rootDir.mkdirs()
+        File(rootDir, ".Xresources").writeText(
+            "Xcursor.theme: breeze_cursors\nXcursor.size: $cursorSize\n",
             Charsets.UTF_8
         )
 
         patchKdeWallpaperHiDpi(targetDir, configDir)
+    }
+
+    private fun syncPocketLxWallpaper(targetDir: File) {
+        val assetBytes = runCatching {
+            context.assets.open("wallpapers/pocketlx_wallpaper.jpg").use { it.readBytes() }
+        }.getOrNull() ?: return
+
+        val kdeImg = File(targetDir, "usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg")
+        val kdeDir = kdeImg.parentFile
+        if (kdeDir != null && !kdeDir.exists()) kdeDir.mkdirs()
+        if (!kdeImg.exists() || kdeImg.length() != assetBytes.size.toLong()) {
+            runCatching { kdeImg.writeBytes(assetBytes) }
+                .onFailure { Log.w(TAG, "Failed to write KDE wallpaper: ${it.message}") }
+        }
+        val metaFile = File(targetDir, "usr/share/wallpapers/PocketLX/metadata.json")
+        if (!metaFile.exists()) {
+            runCatching {
+                metaFile.writeText(
+                    """
+                    {
+                        "KPlugin": {
+                            "Id": "PocketLX",
+                            "Name": "PocketLX"
+                        }
+                    }
+                    """.trimIndent() + "\n",
+                    Charsets.UTF_8
+                )
+            }
+        }
+
+        val xfceImg = File(targetDir, "usr/share/backgrounds/pocketlx_wallpaper.jpg")
+        val xfceDir = xfceImg.parentFile
+        if (xfceDir != null && !xfceDir.exists()) xfceDir.mkdirs()
+        if (!xfceImg.exists() || xfceImg.length() != assetBytes.size.toLong()) {
+            runCatching { xfceImg.writeBytes(assetBytes) }
+                .onFailure { Log.w(TAG, "Failed to write XFCE wallpaper: ${it.message}") }
+        }
     }
 
     private fun patchKdeWallpaperHiDpi(targetDir: File, configDir: File) {
@@ -863,11 +1384,14 @@ fi
         )
         if (staticImageQml.exists() && staticImageQml.isFile) {
             runCatching {
-                val content = staticImageQml.readText(Charsets.UTF_8)
+                var content = staticImageQml.readText(Charsets.UTF_8)
+                var changed = false
                 if (!content.contains("PocketLX HiDPI crop fix") &&
                     content.contains("sourceSize: staticImageComponent.sourceSize")
                 ) {
                     val replacement = """
+        smooth: true
+        mipmap: true
         source: String(staticImageComponent.source).replace(/\/(440x247|360x720|720x1440)\.png$/, "/3840x2160.png")
         // PocketLX HiDPI crop fix: Qt5 sourceSize fits inside (KeepAspectRatio),
         // which downscales 16:9 wallpapers on 20:9 portrait/landscape screens before cropping.
@@ -883,20 +1407,50 @@ fi
                         replacement
                     )
                     if (patched != content) {
-                        staticImageQml.writeText(patched, Charsets.UTF_8)
-                        Log.i(TAG, "Patched StaticImageComponent.qml for HiDPI 4K wallpaper decoding")
+                        content = patched
+                        changed = true
                     }
+                }
+                if (!content.contains("mipmap: true") && content.contains("fillMode: staticImageComponent.fillMode")) {
+                    content = content.replaceFirst(
+                        "fillMode: staticImageComponent.fillMode",
+                        "fillMode: staticImageComponent.fillMode\n        smooth: true\n        mipmap: true"
+                    )
+                    changed = true
+                }
+                if (changed) {
+                    staticImageQml.writeText(content, Charsets.UTF_8)
+                    Log.i(TAG, "Patched StaticImageComponent.qml for HiDPI + mipmap wallpaper rendering")
                 }
             }.onFailure {
                 Log.w(TAG, "Failed to patch StaticImageComponent.qml: ${it.message}")
             }
         }
 
-        val hiResWallpaper = File(targetDir, "usr/share/wallpapers/Next/contents/images_dark/3840x2160.png")
+        val pocketLxWallpaper = File(targetDir, "usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg")
+        val targetWallpaperUri = if (pocketLxWallpaper.exists()) {
+            "file:///usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg"
+        } else if (File(targetDir, "usr/share/wallpapers/Next/contents/images_dark/3840x2160.png").exists()) {
+            "file:///usr/share/wallpapers/Next/contents/images_dark/3840x2160.png"
+        } else {
+            return
+        }
+
         val appletsRc = File(configDir, "plasma-org.kde.plasma.desktop-appletsrc")
-        if (hiResWallpaper.exists() && appletsRc.exists() && appletsRc.isFile) {
+        if (appletsRc.exists() && appletsRc.isFile) {
             runCatching {
                 val rcText = appletsRc.readText(Charsets.UTF_8)
+                val defaultNextRegex = Regex(
+                    """(?m)^(Image=file:///usr/share/wallpapers/Next/\S+)\s*$"""
+                )
+                if (pocketLxWallpaper.exists() && defaultNextRegex.containsMatchIn(rcText)) {
+                    val updated = defaultNextRegex.replace(rcText, "Image=$targetWallpaperUri")
+                    if (updated != rcText) {
+                        appletsRc.writeText(updated, Charsets.UTF_8)
+                        Log.i(TAG, "Upgraded KDE default wallpaper from Next to PocketLX 2688x1512")
+                    }
+                    return@runCatching
+                }
                 val hasCustomWallpaper = Regex("""(?ms)\[Wallpaper\]\[org\.kde\.image\]\[General\].*?^Image=\S+""")
                     .containsMatchIn(rcText)
                 val desktopContainmentMatch = Regex("""(?m)^\[Containments\]\[(\d+)\]\s*$""")
@@ -912,22 +1466,23 @@ fi
                     val cid = desktopContainmentMatch.groupValues[1]
                     val sep = if (rcText.endsWith("\n")) "\n" else "\n\n"
                     val addition = "${sep}[Containments][$cid][Wallpaper][org.kde.image][General]\n" +
-                        "Image=file:///usr/share/wallpapers/Next/contents/images_dark/3840x2160.png\n"
+                        "Image=$targetWallpaperUri\n"
                     appletsRc.writeText(rcText + addition, Charsets.UTF_8)
-                    Log.i(TAG, "Pinned KDE default wallpaper containment [$cid] to 3840x2160.png")
+                    Log.i(TAG, "Pinned KDE default wallpaper containment [$cid] to $targetWallpaperUri")
                 }
             }.onFailure {
-                Log.w(TAG, "Failed to pin 4K wallpaper in plasma-org.kde.plasma.desktop-appletsrc: ${it.message}")
+                Log.w(TAG, "Failed to pin wallpaper in plasma-org.kde.plasma.desktop-appletsrc: ${it.message}")
             }
         }
     }
 
-    private fun applyBrowserConfig(targetDir: File, uiScale: Int) {
+    private fun applyBrowserConfig(targetDir: File, uiScale: Float) {
+        val scaleStr = io.github.wkbin.pocketlx.display.DesktopResolutionScaler.formatUiScale(uiScale)
         val chromiumDir = File(targetDir, "etc/chromium.d")
         if (!chromiumDir.exists()) chromiumDir.mkdirs()
         val chromiumFlags = """
             # PocketLX rootless Android runtime flags for Chromium
-            export CHROMIUM_FLAGS="${'$'}CHROMIUM_FLAGS --no-sandbox --no-zygote --disable-seccomp-filter-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --no-first-run --test-type --force-device-scale-factor=$uiScale"
+            export CHROMIUM_FLAGS="${'$'}CHROMIUM_FLAGS --no-sandbox --no-zygote --disable-seccomp-filter-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --no-first-run --test-type --force-device-scale-factor=$scaleStr"
         """.trimIndent() + "\n"
         File(chromiumDir, "99-pocketlx").writeText(chromiumFlags, Charsets.UTF_8)
 
@@ -946,7 +1501,14 @@ fi
         }
     }
 
-    private fun applyXfceDisplaySettings(targetDir: File, uiScale: Int, xftDpi: Int) {
+    private fun applyXfceDisplaySettings(targetDir: File, uiScale: Float, xftDpi: Int) {
+        val gdkIntScale = if (uiScale >= 1.95f) 2 else 1
+        val cursorSize = when {
+            uiScale >= 1.95f -> 48
+            uiScale >= 1.35f -> 36
+            else -> 24
+        }
+        val effectiveXftDpi = if (uiScale >= 1.95f) 96 else xftDpi
         val xsettingsXml = """
             <?xml version="1.0" encoding="UTF-8"?>
             <channel name="xsettings" version="1.0">
@@ -957,15 +1519,15 @@ fi
                 <property name="DoubleClickDistance" type="int" value="5"/>
                 <property name="DndDragThreshold" type="int" value="8"/>
                 <property name="CursorThemeName" type="string" value="Adwaita"/>
-                <property name="CursorThemeSize" type="int" value="24"/>
+                <property name="CursorThemeSize" type="int" value="$cursorSize"/>
                 <property name="EnableEventSounds" type="bool" value="false"/>
                 <property name="EnableInputFeedbackSounds" type="bool" value="false"/>
               </property>
               <property name="Gdk" type="empty">
-                <property name="WindowScalingFactor" type="int" value="$uiScale"/>
+                <property name="WindowScalingFactor" type="int" value="$gdkIntScale"/>
               </property>
               <property name="Xft" type="empty">
-                <property name="DPI" type="int" value="$xftDpi"/>
+                <property name="DPI" type="int" value="$effectiveXftDpi"/>
                 <property name="Antialias" type="int" value="1"/>
                 <property name="Hinting" type="int" value="1"/>
                 <property name="HintStyle" type="string" value="hintslight"/>
@@ -975,12 +1537,25 @@ fi
                 <property name="FontName" type="string" value="Noto Sans CJK SC 10"/>
                 <property name="MonospaceFontName" type="string" value="Noto Sans Mono CJK SC 10"/>
                 <property name="CursorThemeName" type="string" value="Adwaita"/>
-                <property name="CursorThemeSize" type="int" value="24"/>
+                <property name="CursorThemeSize" type="int" value="$cursorSize"/>
                 <property name="DecorationLayout" type="string" value="menu:minimize,maximize,close"/>
               </property>
             </channel>
         """.trimIndent() + "\n"
+        val rootDir = File(targetDir, "root")
+        if (!rootDir.exists()) rootDir.mkdirs()
+        File(rootDir, ".Xresources").writeText(
+            "Xcursor.theme: Adwaita\nXcursor.size: $cursorSize\n",
+            Charsets.UTF_8
+        )
 
+        val hasPocketLxWp = File(targetDir, "usr/share/backgrounds/pocketlx_wallpaper.jpg").exists()
+        val xfceImgStyle = if (hasPocketLxWp) 5 else 0
+        val xfceLastImgProp = if (hasPocketLxWp) {
+            "\n                      <property name=\"last-image\" type=\"string\" value=\"/usr/share/backgrounds/pocketlx_wallpaper.jpg\"/>"
+        } else {
+            ""
+        }
         val desktopXml = """
             <?xml version="1.0" encoding="UTF-8"?>
             <channel name="xfce4-desktop" version="1.0">
@@ -989,17 +1564,17 @@ fi
                   <property name="monitor0" type="empty">
                     <property name="workspace0" type="empty">
                       <property name="color-style" type="int" value="1"/>
-                      <property name="image-style" type="int" value="0"/>
+                      <property name="image-style" type="int" value="$xfceImgStyle"/>$xfceLastImgProp
                       <property name="rgba1" type="array">
-                        <value type="double" value="0.066667"/>
-                        <value type="double" value="0.094118"/>
-                        <value type="double" value="0.152941"/>
+                        <value type="double" value="0.031373"/>
+                        <value type="double" value="0.047059"/>
+                        <value type="double" value="0.078431"/>
                         <value type="double" value="1.000000"/>
                       </property>
                       <property name="rgba2" type="array">
-                        <value type="double" value="0.117647"/>
-                        <value type="double" value="0.160784"/>
-                        <value type="double" value="0.231373"/>
+                        <value type="double" value="0.086275"/>
+                        <value type="double" value="0.149020"/>
+                        <value type="double" value="0.207843"/>
                         <value type="double" value="1.000000"/>
                       </property>
                     </property>
@@ -1007,17 +1582,17 @@ fi
                   <property name="monitorXWAYLAND0" type="empty">
                     <property name="workspace0" type="empty">
                       <property name="color-style" type="int" value="1"/>
-                      <property name="image-style" type="int" value="0"/>
+                      <property name="image-style" type="int" value="$xfceImgStyle"/>$xfceLastImgProp
                       <property name="rgba1" type="array">
-                        <value type="double" value="0.066667"/>
-                        <value type="double" value="0.094118"/>
-                        <value type="double" value="0.152941"/>
+                        <value type="double" value="0.031373"/>
+                        <value type="double" value="0.047059"/>
+                        <value type="double" value="0.078431"/>
                         <value type="double" value="1.000000"/>
                       </property>
                       <property name="rgba2" type="array">
-                        <value type="double" value="0.117647"/>
-                        <value type="double" value="0.160784"/>
-                        <value type="double" value="0.231373"/>
+                        <value type="double" value="0.086275"/>
+                        <value type="double" value="0.149020"/>
+                        <value type="double" value="0.207843"/>
                         <value type="double" value="1.000000"/>
                       </property>
                     </property>
@@ -1080,7 +1655,7 @@ fi
             </channel>
         """.trimIndent() + "\n"
 
-        val xfwmTheme = if (uiScale >= 2) {
+        val xfwmTheme = if (uiScale >= 1.35f) {
             val themeName = io.github.wkbin.pocketlx.display.HiDpiXfwmThemeGenerator.THEME_NAME
             io.github.wkbin.pocketlx.display.HiDpiXfwmThemeGenerator.installTheme(
                 File(targetDir, "root/.local/share/themes/$themeName/xfwm4")
@@ -1151,7 +1726,8 @@ fi
     }
 
     private fun atomicSwapRootfs(stagingDir: File, targetDir: File) {
-        val backupDir = File(context.filesDir, "${targetDir.name}.old")
+        val parent = targetDir.parentFile ?: context.filesDir
+        val backupDir = File(parent, "${targetDir.name}.old")
         if (backupDir.exists()) {
             deleteRecursive(backupDir)
         }

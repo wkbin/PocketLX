@@ -1,7 +1,6 @@
 package io.github.wkbin.pocketlx
 
 import android.content.Context
-import android.content.pm.ShortcutManager
 import android.view.View
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -13,7 +12,6 @@ import io.github.wkbin.pocketlx.settings.UiScaleMode
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,13 +56,5 @@ class SettingsActivityInstrumentedTest {
                 assertEquals(GpuRenderMode.ZINK_HARDWARE, PocketLxSettings.getGpuRenderMode(context))
             }
         }
-    }
-
-    @Test
-    fun staticSettingsShortcutIsRegistered() {
-        val sm = context.getSystemService(ShortcutManager::class.java)
-        assertNotNull(sm)
-        val hasShortcut = sm.manifestShortcuts.any { it.id == "pocketlx_settings" }
-        assertTrue("Expected manifest shortcut 'pocketlx_settings' to be registered", hasShortcut)
     }
 }

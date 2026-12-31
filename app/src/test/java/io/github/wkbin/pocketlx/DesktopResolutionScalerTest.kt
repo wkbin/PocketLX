@@ -8,23 +8,23 @@ import org.junit.Test
 class DesktopResolutionScalerTest {
 
     @Test
-    fun phonePortrait_rendersNativeOneToOneWith2xHiDpi() {
+    fun phonePortrait_rendersNativeOneToOneWith15xBalancedHiDpi() {
         val res = DesktopResolutionScaler.compute(1002, 2198, 480, isExternalDisplay = false)
         assertEquals(1002, res.logicalWidth)
         assertEquals(2198, res.logicalHeight)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(2, res.uiScale)
-        assertEquals(96, res.xftDpi)
+        assertEquals(1.5f, res.uiScale, 0.001f)
+        assertEquals(144, res.xftDpi)
     }
 
     @Test
-    fun phoneLandscape_rendersNativeOneToOneWith2xHiDpi() {
+    fun phoneLandscape_rendersNativeOneToOneWith15xBalancedHiDpi() {
         val res = DesktopResolutionScaler.compute(2198, 1002, 480, isExternalDisplay = false)
         assertEquals(2198, res.logicalWidth)
         assertEquals(1002, res.logicalHeight)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(2, res.uiScale)
-        assertEquals(96, res.xftDpi)
+        assertEquals(1.5f, res.uiScale, 0.001f)
+        assertEquals(144, res.xftDpi)
     }
 
     @Test
@@ -33,7 +33,7 @@ class DesktopResolutionScalerTest {
         assertEquals(2560, res.logicalWidth)
         assertEquals(1600, res.logicalHeight)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(2, res.uiScale)
+        assertEquals(2.0f, res.uiScale, 0.001f)
         assertEquals(96, res.xftDpi)
     }
 
@@ -43,7 +43,7 @@ class DesktopResolutionScalerTest {
         assertEquals(1920, res.logicalWidth)
         assertEquals(1080, res.logicalHeight)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(1, res.uiScale)
+        assertEquals(1.0f, res.uiScale, 0.001f)
         assertEquals(96, res.xftDpi)
     }
 
@@ -53,7 +53,7 @@ class DesktopResolutionScalerTest {
         assertEquals(3840, res.logicalWidth)
         assertEquals(2160, res.logicalHeight)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(2, res.uiScale)
+        assertEquals(2.0f, res.uiScale, 0.001f)
         assertEquals(96, res.xftDpi)
     }
 
@@ -63,7 +63,7 @@ class DesktopResolutionScalerTest {
         assertEquals(720, res.logicalWidth)
         assertEquals(1520, res.logicalHeight)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(1, res.uiScale)
+        assertEquals(1.0f, res.uiScale, 0.001f)
         assertEquals(128, res.xftDpi)
     }
 
@@ -73,7 +73,7 @@ class DesktopResolutionScalerTest {
         assertEquals(800, res.logicalWidth)
         assertEquals(480, res.logicalHeight)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(1, res.uiScale)
+        assertEquals(1.0f, res.uiScale, 0.001f)
         assertEquals(96, res.xftDpi)
     }
 
@@ -92,7 +92,7 @@ class DesktopResolutionScalerTest {
         assertTrue(res.logicalWidth >= 1)
         assertTrue(res.logicalHeight >= 1)
         assertEquals(1.0f, res.scale, 0.001f)
-        assertEquals(1, res.uiScale)
+        assertEquals(1.0f, res.uiScale, 0.001f)
         assertEquals(96, res.xftDpi)
     }
 

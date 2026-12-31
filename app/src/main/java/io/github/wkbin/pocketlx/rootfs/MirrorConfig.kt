@@ -79,6 +79,14 @@ enum class DesktopEnvironment(
         shortName = "KDE Plasma",
         minFreeBytes = 5_000_000_000L,
         downloadMinFreeBytes = 6_200_000_000L
+    ),
+    NONE(
+        id = "none",
+        archiveSlug = "cli",
+        displayName = "仅终端（无桌面）",
+        shortName = "仅终端",
+        minFreeBytes = 128_000_000L,
+        downloadMinFreeBytes = 160_000_000L
     );
 
     companion object {
@@ -86,6 +94,7 @@ enum class DesktopEnvironment(
             return when (id?.trim()?.lowercase()) {
                 "kde", "plasma", "kde-plasma" -> KDE
                 "xfce", "xfce4" -> XFCE
+                "none", "cli", "terminal" -> NONE
                 else -> XFCE
             }
         }
@@ -102,7 +111,8 @@ data class MirrorPreset(
     val id: String,
     val name: String,
     val region: MirrorRegion,
-    val baseUrl: String
+    val baseUrl: String,
+    val displayNameZh: String = name
 )
 
 data class AptMirrorPreset(
@@ -110,7 +120,8 @@ data class AptMirrorPreset(
     val name: String,
     val uri: String,
     val isChinaMirror: Boolean,
-    val amd64Uri: String = deriveAmd64Uri(uri)
+    val amd64Uri: String = deriveAmd64Uri(uri),
+    val displayNameZh: String = name
 ) {
     fun uriFor(arch: GuestArch = GuestArch.host()): String = when (arch) {
         GuestArch.ARM64 -> uri
@@ -162,21 +173,24 @@ object MirrorConfig {
         id = "gh-proxy",
         name = "China Accelerated (gh-proxy.com)",
         region = MirrorRegion.CHINA,
-        baseUrl = "https://gh-proxy.com/$GITHUB_RELEASE_BASE_URL"
+        baseUrl = "https://gh-proxy.com/$GITHUB_RELEASE_BASE_URL",
+        displayNameZh = "国内加速（gh-proxy.com）"
     )
 
     val PRESET_GHFAST = MirrorPreset(
         id = "ghfast",
         name = "China Accelerated (ghfast.top)",
         region = MirrorRegion.CHINA,
-        baseUrl = "https://ghfast.top/$GITHUB_RELEASE_BASE_URL"
+        baseUrl = "https://ghfast.top/$GITHUB_RELEASE_BASE_URL",
+        displayNameZh = "国内加速（ghfast.top）"
     )
 
     val PRESET_GITHUB_DIRECT = MirrorPreset(
         id = "github-direct",
         name = "Global Direct (GitHub Releases)",
         region = MirrorRegion.GLOBAL,
-        baseUrl = GITHUB_RELEASE_BASE_URL
+        baseUrl = GITHUB_RELEASE_BASE_URL,
+        displayNameZh = "GitHub 官方直连"
     )
 
     val DEFAULT_DOWNLOAD_MIRRORS: List<MirrorPreset> = listOf(
@@ -190,7 +204,8 @@ object MirrorConfig {
         name = "Tsinghua TUNA (China)",
         uri = "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports",
         isChinaMirror = true,
-        amd64Uri = "https://mirrors.tuna.tsinghua.edu.cn/ubuntu"
+        amd64Uri = "https://mirrors.tuna.tsinghua.edu.cn/ubuntu",
+        displayNameZh = "清华大学 TUNA"
     )
 
     val APT_USTC = AptMirrorPreset(
@@ -198,7 +213,8 @@ object MirrorConfig {
         name = "USTC (China)",
         uri = "https://mirrors.ustc.edu.cn/ubuntu-ports",
         isChinaMirror = true,
-        amd64Uri = "https://mirrors.ustc.edu.cn/ubuntu"
+        amd64Uri = "https://mirrors.ustc.edu.cn/ubuntu",
+        displayNameZh = "中科大 USTC"
     )
 
     val APT_ALIYUN = AptMirrorPreset(
@@ -206,7 +222,8 @@ object MirrorConfig {
         name = "Aliyun (China)",
         uri = "https://mirrors.aliyun.com/ubuntu-ports",
         isChinaMirror = true,
-        amd64Uri = "https://mirrors.aliyun.com/ubuntu"
+        amd64Uri = "https://mirrors.aliyun.com/ubuntu",
+        displayNameZh = "阿里云镜像"
     )
 
     val APT_OFFICIAL = AptMirrorPreset(
@@ -214,7 +231,8 @@ object MirrorConfig {
         name = "Ubuntu Official (Global)",
         uri = "http://ports.ubuntu.com/ubuntu-ports",
         isChinaMirror = false,
-        amd64Uri = "http://archive.ubuntu.com/ubuntu"
+        amd64Uri = "http://archive.ubuntu.com/ubuntu",
+        displayNameZh = "Ubuntu 官方源"
     )
 
     val DEFAULT_APT_MIRRORS: List<AptMirrorPreset> = listOf(

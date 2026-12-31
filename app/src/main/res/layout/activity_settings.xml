@@ -319,6 +319,13 @@
                             android:text="@string/settings_ui_scale_1x" />
 
                         <com.google.android.material.chip.Chip
+                            android:id="@+id/chipScale15x"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_ui_scale_1_5x" />
+
+                        <com.google.android.material.chip.Chip
                             android:id="@+id/chipScale2x"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"

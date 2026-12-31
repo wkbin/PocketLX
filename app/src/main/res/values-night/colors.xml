@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PocketLX Distro-Neutral Polar Obsidian + Arctic Cyan (Material 3 Expressive Dark) -->
+    <color name="bg_root">#0E1118</color>
+    <color name="splash_bg">#080C14</color>
+    <color name="bg_surface">#161B26</color>
+    <color name="bg_elevated">#202736</color>
+    <color name="bg_card">#181D29</color>
+    <color name="bg_card_tonal">#232B3E</color>
+    <color name="bg_card_selected">#27324A</color>
+    <color name="bg_pill">#252D40</color>
+    <color name="bg_circle_badge">#262F44</color>
+    <color name="bg_circle_btn">#232A3A</color>
+    <color name="border_subtle">#2A3346</color>
+    <color name="border_active">#38BDF8</color>
+    <color name="card_stroke">#232B3D</color>
+    <color name="progress_track">#262E40</color>
+    <color name="ripple_subtle">#22B9D6F8</color>
+    <color name="brand_hero_bg">#4E5875</color>
+
+    <!-- Droidmony-inspired soft ice-blue Material 3 Expressive pill palette -->
+    <color name="m3_primary_pill">#B9D6F8</color>
+    <color name="m3_on_primary_pill">#0C1B2E</color>
+    <color name="m3_secondary_pill">#283145</color>
+    <color name="m3_on_secondary_pill">#DCE7F8</color>
+    <color name="m3_fab_bg">#2B3850</color>
+    <color name="m3_fab_fg">#DCE7F8</color>
+    <color name="m3_nav_indicator">#27344B</color>
+    <color name="m3_nav_bg">#121620</color>
+
+    <!-- Legacy names remapped to distro-neutral Linux Tux Arctic Cyan palette -->
+    <color name="ubuntu_orange">#38BDF8</color>
+    <color name="ubuntu_orange_dark">#0284C7</color>
+    <color name="ubuntu_aubergine_start">#10233D</color>
+    <color name="ubuntu_aubergine_end">#0E1118</color>
+
+    <color name="text_primary">#ECF2FA</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_on_accent">#0C1B2E</color>
+
+    <color name="accent_cyan">#38BDF8</color>
+    <color name="accent_blue">#60A5FA</color>
+    <color name="accent_green">#3FB950</color>
+    <color name="accent_amber">#F59E0B</color>
+    <color name="accent_red">#F87171</color>
+
+    <color name="badge_ok_bg">#142E21</color>
+    <color name="badge_warn_bg">#332610</color>
+    <color name="badge_err_bg">#381A1D</color>
+    <color name="badge_neutral_bg">#232B3B</color>
+
+    <color name="shell_console_bg">#090C12</color>
+    <color name="shell_console_text">#ECF2FA</color>
+</resources>

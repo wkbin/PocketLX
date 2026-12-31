@@ -17,6 +17,7 @@ import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.display.GpuDiagnostics
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import java.io.File
@@ -280,13 +281,26 @@ object DiagnosticsExporter {
 
         sb.appendLine("=== Rootfs & Runtime Sockets ===")
         appendRootfsSummary(sb, "Target Rootfs", rootfsDir)
+        val containerStore = ContainerStore(context)
+        val containers = runCatching { containerStore.listContainers() }.getOrDefault(emptyList())
+        if (containers.isNotEmpty()) {
+            sb.appendLine("Isolated Containers (${containers.size}):")
+            for (c in containers) {
+                val cRootfs = containerStore.rootfsDir(c.id)
+                appendRootfsSummary(
+                    sb,
+                    "Container ${c.id} (${c.name} / ${c.distro.id} / ${c.desktop.id} / gpu=${c.gpuMode.id} / scale=${c.uiScaleMode.id})",
+                    cRootfs
+                )
+            }
+        }
         val alpineDir = File(context.filesDir, "rootfs")
         val ubuntuDir = File(context.filesDir, "rootfs_ubuntu")
-        if (alpineDir.absolutePath != rootfsDir.absolutePath) {
-            appendRootfsSummary(sb, "Alpine Rootfs", alpineDir)
+        if (alpineDir.exists() && alpineDir.absolutePath != rootfsDir.absolutePath) {
+            appendRootfsSummary(sb, "Legacy Alpine Rootfs", alpineDir)
         }
-        if (ubuntuDir.absolutePath != rootfsDir.absolutePath) {
-            appendRootfsSummary(sb, "Ubuntu Rootfs", ubuntuDir)
+        if (ubuntuDir.exists() && ubuntuDir.absolutePath != rootfsDir.absolutePath) {
+            appendRootfsSummary(sb, "Legacy Ubuntu Rootfs", ubuntuDir)
         }
         sb.appendLine()
 
