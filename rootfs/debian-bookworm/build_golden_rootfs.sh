@@ -72,10 +72,17 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "==> [1/8] Bootstrapping Debian $SUITE ($ARCH) into $ROOTFS"
+DEBIAN_KEYRING="${DEBIAN_KEYRING:-/usr/share/keyrings/debian-archive-keyring.gpg}"
+KEYRING_ARGS=()
+if [ -f "$DEBIAN_KEYRING" ]; then
+    KEYRING_ARGS+=(--keyring="$DEBIAN_KEYRING")
+fi
+
 if command -v mmdebstrap >/dev/null 2>&1; then
     mmdebstrap \
         --arch="$ARCH" \
         --variant=minbase \
+        "${KEYRING_ARGS[@]+"${KEYRING_ARGS[@]}"}" \
         --include="ca-certificates,apt-utils,gnupg,curl,debian-archive-keyring" \
         "$SUITE" \
         "$ROOTFS" \
@@ -84,6 +91,7 @@ elif command -v debootstrap >/dev/null 2>&1; then
     debootstrap \
         --arch="$ARCH" \
         --variant=minbase \
+        "${KEYRING_ARGS[@]+"${KEYRING_ARGS[@]}"}" \
         --include="ca-certificates,apt-utils,gnupg,curl,debian-archive-keyring" \
         "$SUITE" \
         "$ROOTFS" \
