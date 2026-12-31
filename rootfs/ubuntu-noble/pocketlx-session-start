@@ -356,6 +356,7 @@ elif [ "$SESSION_DESKTOP" = "dde" ]; then
         mkdir -p /run/dbus /run/dde-daemon /run/polkit-1 \
             /var/lib/dde-dconfig-daemon /var/lib/dde-daemon \
             /var/cache/deepin /var/log/deepin
+        export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/run/dbus/system_bus_socket"
         if [ ! -S /run/dbus/system_bus_socket ]; then
             SYS_BUS_CONF=/tmp/pocketlx-dbus-system.conf
             printf '%s\n' \
@@ -398,9 +399,7 @@ elif [ "$SESSION_DESKTOP" = "dde" ]; then
                 sleep 0.1
             done
         fi
-        if [ -S /run/dbus/system_bus_socket ]; then
-            export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/run/dbus/system_bus_socket"
-        else
+        if [ ! -S /run/dbus/system_bus_socket ]; then
             log_msg "WARNING /run/dbus/system_bus_socket unavailable; DConfig and system services will be limited"
         fi
 
