@@ -94,7 +94,11 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     export QT_AUTO_SCREEN_SCALE_FACTOR="0"
     export KWIN_COMPOSE="N"
     export QV4_FORCE_INTERPRETER="1"
-    export XLIB_SKIP_ARGB_VISUALS="1"
+    if ! command -v pocketlx-xcomp >/dev/null 2>&1; then
+        export XLIB_SKIP_ARGB_VISUALS="1"
+    else
+        unset XLIB_SKIP_ARGB_VISUALS || true
+    fi
     export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"
 else
     export XDG_CURRENT_DESKTOP="XFCE"
@@ -269,6 +273,13 @@ sync_runtime_symlinks
 
 # Launch selected desktop session (XFCE4 default or KDE Plasma X11)
 if [ "$SESSION_DESKTOP" = "kde" ]; then
+    if command -v pocketlx-xcomp >/dev/null 2>&1; then
+        pocketlx-xcomp >/tmp/pocketlx-xcomp.log 2>&1 &
+        XCOMP_PID=$!
+        CHILD_PIDS+=("$XCOMP_PID")
+        log_msg "Started pocketlx-xcomp (pid=$XCOMP_PID)"
+        sleep 0.15
+    fi
     log_msg "Launching startplasma-x11..."
     startplasma-x11 >>"$LOG_FILE" 2>&1 &
 else

@@ -401,6 +401,39 @@ fi
             )
             updated = updated.replace(Regex("""(?m)^[ \t]*export QT_QUICK_BACKEND="[^\r\n]*"\r?\n"""), "")
 
+            // Allow 32-bit ARGB visuals when pocketlx-xcomp XRender compositor is present so
+            // Qt/GTK/Electron windows alpha-blend instead of drawing solid black shadow borders.
+            if (!updated.contains("if ! command -v pocketlx-xcomp")) {
+                val xlibLineRegex = Regex("""(?m)^([ \t]*)export XLIB_SKIP_ARGB_VISUALS="1"[ \t]*$""")
+                updated = xlibLineRegex.replace(updated) { match ->
+                    val ind = match.groupValues[1]
+                    "${ind}if ! command -v pocketlx-xcomp >/dev/null 2>&1; then\n" +
+                        "${ind}    export XLIB_SKIP_ARGB_VISUALS=\"1\"\n" +
+                        "${ind}else\n" +
+                        "${ind}    unset XLIB_SKIP_ARGB_VISUALS || true\n" +
+                        "${ind}fi"
+                }
+            }
+
+            if (!updated.contains("pocketlx-xcomp >/tmp/pocketlx-xcomp.log")) {
+                val launchKdeRegex = Regex("""(?m)^([ \t]*)log_msg "Launching startplasma-x11\.\.\."$""")
+                updated = launchKdeRegex.replace(updated) { match ->
+                    val ind = match.groupValues[1]
+                    "${ind}if command -v pocketlx-xcomp >/dev/null 2>&1; then\n" +
+                        "${ind}    pocketlx-xcomp >/tmp/pocketlx-xcomp.log 2>&1 &\n" +
+                        "${ind}    XCOMP_PID=\$!\n" +
+                        "${ind}    CHILD_PIDS+=(\"\$XCOMP_PID\")\n" +
+                        "${ind}    log_msg \"Started pocketlx-xcomp (pid=\$XCOMP_PID)\"\n" +
+                        "${ind}    sleep 0.15\n" +
+                        "${ind}fi\n" +
+                        match.value
+                }
+            }
+            // Self-heal scripts previously patched with literal ${'$'}! / ${'$'}XCOMP_PID
+            updated = updated
+                .replace("\${'\$'}!", "\$!")
+                .replace("\${'\$'}XCOMP_PID", "\$XCOMP_PID")
+
             // Avoid bash `set -u` unbound variable crash when software mode unsets VK_ICD_FILENAMES
             updated = updated.replace(
                 "VK_ICD_FILENAMES=\$VK_ICD_FILENAMES",
@@ -2151,15 +2184,20 @@ fi
         if (distro == ContainerDistro.ALPINE || File(targetDir, "etc/alpine-release").exists()) {
             return
         }
+        syncGuestBridgeBinary(targetDir, "pocketlx-ime-bridge")
+        syncGuestBridgeBinary(targetDir, "pocketlx-xcomp")
+    }
+
+    private fun syncGuestBridgeBinary(targetDir: File, binaryName: String) {
         val assetPath = when (GuestArch.host()) {
-            GuestArch.ARM64 -> "guest-bridges/aarch64/pocketlx-ime-bridge"
-            GuestArch.AMD64 -> "guest-bridges/x86_64/pocketlx-ime-bridge"
+            GuestArch.ARM64 -> "guest-bridges/aarch64/$binaryName"
+            GuestArch.AMD64 -> "guest-bridges/x86_64/$binaryName"
         }
         val assetBytes = runCatching {
             context.assets.open(assetPath).use { it.readBytes() }
         }.getOrNull() ?: return
 
-        val dest = File(targetDir, "usr/local/bin/pocketlx-ime-bridge")
+        val dest = File(targetDir, "usr/local/bin/$binaryName")
         val parent = dest.parentFile ?: return
         if (!parent.exists()) parent.mkdirs()
 
@@ -2186,7 +2224,7 @@ fi
                     )
                 }
             } catch (t: Throwable) {
-                Log.w(TAG, "Failed to sync guest IME bridge to ${dest.path}: ${t.message}")
+                Log.w(TAG, "Failed to sync guest bridge $binaryName to ${dest.path}: ${t.message}")
                 runCatching { tmp.delete() }
             }
         }

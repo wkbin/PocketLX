@@ -378,7 +378,6 @@ class PocketLxSession(
             envMap["QT_AUTO_SCREEN_SCALE_FACTOR"] = "0"
             envMap["KWIN_COMPOSE"] = "N"
             envMap["QV4_FORCE_INTERPRETER"] = "1"
-            envMap["XLIB_SKIP_ARGB_VISUALS"] = "1"
             envMap.putIfAbsent("QSG_RENDER_LOOP", "basic")
         }
 

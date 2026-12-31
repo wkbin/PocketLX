@@ -5091,7 +5091,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL plx_vkGetPhysicalDeviceSurfaceCapabilities
     pSurfaceCapabilities->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     pSurfaceCapabilities->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     pSurfaceCapabilities->supportedCompositeAlpha =
-        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR |
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR |
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     pSurfaceCapabilities->supportedUsageFlags =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -5557,6 +5559,7 @@ static void plx_present_x11_blit(PocketLxQueue* q, PocketLxSwapchain* sc, uint32
         plx_query_surface_extent(surf, &qw, &qh);
     }
     uint8_t depth = surf->xcb_depth ? surf->xcb_depth : 24u;
+    bool keep_alpha = (depth == 32u);
     size_t px_count = (size_t)w * h;
     size_t total_bytes = px_count * 4u;
     bool is_bgra = (sc->format == VK_FORMAT_B8G8R8A8_UNORM || sc->format == VK_FORMAT_B8G8R8A8_SRGB);
@@ -5565,12 +5568,21 @@ static void plx_present_x11_blit(PocketLxQueue* q, PocketLxSwapchain* sc, uint32
     if (sc->xcb_shm_ok && sc->xcb_shm_ptr && g_xcb.shm_put_image &&
         w == sc->width && h == sc->height && sc->xcb_shm_size >= total_bytes) {
         uint8_t* dst = sc->xcb_shm_ptr;
-        if (is_bgra) {
+        if (is_bgra && keep_alpha) {
+            memcpy(dst, src, total_bytes);
+        } else if (is_bgra) {
             for (size_t i = 0; i < px_count; ++i) {
                 dst[i * 4 + 0] = src[i * 4 + 0];
                 dst[i * 4 + 1] = src[i * 4 + 1];
                 dst[i * 4 + 2] = src[i * 4 + 2];
                 dst[i * 4 + 3] = 0xFF;
+            }
+        } else if (keep_alpha) {
+            for (size_t i = 0; i < px_count; ++i) {
+                dst[i * 4 + 0] = src[i * 4 + 2];
+                dst[i * 4 + 1] = src[i * 4 + 1];
+                dst[i * 4 + 2] = src[i * 4 + 0];
+                dst[i * 4 + 3] = src[i * 4 + 3];
             }
         } else {
             for (size_t i = 0; i < px_count; ++i) {
@@ -5595,12 +5607,21 @@ static void plx_present_x11_blit(PocketLxQueue* q, PocketLxSwapchain* sc, uint32
 
     uint8_t* dst = sc->x11_bgra_tmp ? sc->x11_bgra_tmp : (uint8_t*)sc->x11_stage_ptr;
     if (sc->x11_bgra_tmp) {
-        if (is_bgra) {
+        if (is_bgra && keep_alpha) {
+            memcpy(dst, src, total_bytes);
+        } else if (is_bgra) {
             for (size_t i = 0; i < px_count; ++i) {
                 dst[i * 4 + 0] = src[i * 4 + 0];
                 dst[i * 4 + 1] = src[i * 4 + 1];
                 dst[i * 4 + 2] = src[i * 4 + 2];
                 dst[i * 4 + 3] = 0xFF;
+            }
+        } else if (keep_alpha) {
+            for (size_t i = 0; i < px_count; ++i) {
+                dst[i * 4 + 0] = src[i * 4 + 2];
+                dst[i * 4 + 1] = src[i * 4 + 1];
+                dst[i * 4 + 2] = src[i * 4 + 0];
+                dst[i * 4 + 3] = src[i * 4 + 3];
             }
         } else {
             for (size_t i = 0; i < px_count; ++i) {

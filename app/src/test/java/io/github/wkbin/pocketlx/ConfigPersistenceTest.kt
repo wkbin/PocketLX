@@ -150,4 +150,41 @@ class ConfigPersistenceTest {
         assertTrue(out.contains("VK_ICD_FILENAMES=\${VK_ICD_FILENAMES:-none}"))
         assertTrue(out.contains("GALLIUM_DRIVER=\${GALLIUM_DRIVER:-}"))
     }
+
+    @Test
+    fun patchSessionStartScriptContentInjectsPocketLxXcompIdempotently() {
+        val input = """
+            if [ "${'$'}SESSION_DESKTOP" = "kde" ]; then
+                export KWIN_COMPOSE="N"
+                export QV4_FORCE_INTERPRETER="1"
+                export XLIB_SKIP_ARGB_VISUALS="1"
+                export QSG_RENDER_LOOP="${'$'}{QSG_RENDER_LOOP:-basic}"
+            fi
+            if [ "${'$'}SESSION_DESKTOP" = "kde" ]; then
+                log_msg "Launching startplasma-x11..."
+                startplasma-x11 >>"${'$'}LOG_FILE" 2>&1 &
+            fi
+        """.trimIndent() + "\n"
+
+        val once = RootfsManager.patchSessionStartScriptContent(input)
+        assertTrue(once.contains("if ! command -v pocketlx-xcomp >/dev/null 2>&1; then"))
+        assertTrue(once.contains("unset XLIB_SKIP_ARGB_VISUALS || true"))
+        assertTrue(once.contains("pocketlx-xcomp >/tmp/pocketlx-xcomp.log 2>&1 &"))
+        assertTrue(once.contains("XCOMP_PID=\$!"))
+        assertTrue(once.contains("CHILD_PIDS+=(\"\$XCOMP_PID\")"))
+        assertTrue(once.contains("log_msg \"Started pocketlx-xcomp (pid=\$XCOMP_PID)\""))
+        assertFalse("patched script must never contain literal \${'\$'}", once.contains("\${'\$'}"))
+        val xcompIdx = once.indexOf("pocketlx-xcomp >/tmp/pocketlx-xcomp.log")
+        val kdeIdx = once.indexOf("Launching startplasma-x11...")
+        assertTrue("pocketlx-xcomp must launch before startplasma-x11", xcompIdx in 0 until kdeIdx)
+
+        val twice = RootfsManager.patchSessionStartScriptContent(once)
+        assertEquals("patching must be idempotent", once, twice)
+
+        val corrupted = once
+            .replace("XCOMP_PID=\$!", "XCOMP_PID=\${'\$'}!")
+            .replace("\$XCOMP_PID", "\${'\$'}XCOMP_PID")
+        assertTrue(corrupted.contains("\${'\$'}!"))
+        assertEquals("corrupted script must self-heal", once, RootfsManager.patchSessionStartScriptContent(corrupted))
+    }
 }
