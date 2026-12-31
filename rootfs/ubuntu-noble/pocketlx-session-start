@@ -14,6 +14,24 @@ log_msg() {
     printf '[%s] pocketlx-session-start: %s\n' "$ts" "$*" | tee -a "$LOG_FILE" >&2
 }
 
+# Wait until any of the given space-separated names appears on the given bus
+# ("session" or "system").
+wait_bus_name() {
+    local bus="$1" names="$2" tries="${3:-40}"
+    local i name
+    command -v dbus-send >/dev/null 2>&1 || return 0
+    for i in $(seq 1 "$tries"); do
+        for name in $names; do
+            if dbus-send "--${bus}" --print-reply --dest=org.freedesktop.DBus / \
+                org.freedesktop.DBus.NameHasOwner "string:${name}" 2>/dev/null | grep -q "boolean true"; then
+                return 0
+            fi
+        done
+        sleep 0.15
+    done
+    return 1
+}
+
 export HOME="${HOME:-/root}"
 export USER="${USER:-root}"
 export LOGNAME="${LOGNAME:-$USER}"
@@ -115,6 +133,8 @@ elif [ "$SESSION_DESKTOP" = "dde" ]; then
     export KWIN_COMPOSE="${KWIN_COMPOSE:-N}"
     export QV4_FORCE_INTERPRETER="${QV4_FORCE_INTERPRETER:-1}"
     export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"
+    # DConfig catalogs shipped by DDE packages live in /usr/share/dsg.
+    export DSG_DATA_DIRS="${DSG_DATA_DIRS:-/usr/share/dsg:/var/lib/linglong/entries/share/dsg}"
 else
     export XDG_CURRENT_DESKTOP="XFCE"
     export DESKTOP_SESSION="xfce"
@@ -304,10 +324,15 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     startplasma-x11 >>"$LOG_FILE" 2>&1 &
 elif [ "$SESSION_DESKTOP" = "dde" ]; then
     # Deepin 27 DDE normally boots dde-session.target through systemd --user.
-    # lxkernel has no systemd --user, so launch the same X11 components directly
-    # on the session D-Bus: dde-session-daemon (provides XSettings1), kwin_x11 as
-    # the window manager, dde-shell (dock/tray/applets), the desktop plugin and
-    # dde-autostart (replaces systemd's XDG autostart generator).
+    # lxkernel has neither systemd nor a user instance, so bring up the same
+    # component graph by hand on the two D-Bus daemons:
+    #   system bus : dde-dconfig-daemon (org.desktopspec.ConfigManager -> DConfig),
+    #                polkitd, dde-system-daemon (Accounts/Display/Power/... services)
+    #   session bus: dde-session-daemon (XSettings/Audio/...),
+    #                deepin-service-manager + "dde" group (Appearance1, theme, ...),
+    #                dde-application-manager (app list + launching),
+    #                kwin_x11, dde-shell (dock + desktop), dde-polkit-agent,
+    #                dde-file-manager-daemon, dde-autostart.
     DDE_KWIN="$(command -v kwin_x11 2>/dev/null || true)"
     DDE_SHELL="$(command -v dde-shell 2>/dev/null || true)"
     DDE_DAEMON=""
@@ -323,23 +348,156 @@ elif [ "$SESSION_DESKTOP" = "dde" ]; then
         DESKTOP_PID=$!
         CHILD_PIDS+=("$DESKTOP_PID")
     else
+        # --- System D-Bus -------------------------------------------------
+        # DConfig (dde-dconfig-daemon) and the dde-daemon system services live
+        # on the system bus. The container is single-user root and lxkernel has
+        # no working setuid service helper, so run a permissive bus without
+        # user switching on the standard socket path.
+        mkdir -p /run/dbus /run/dde-daemon /run/polkit-1 \
+            /var/lib/dde-dconfig-daemon /var/lib/dde-daemon \
+            /var/cache/deepin /var/log/deepin
+        if [ ! -S /run/dbus/system_bus_socket ]; then
+            SYS_BUS_CONF=/tmp/pocketlx-dbus-system.conf
+            printf '%s\n' \
+                '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"' \
+                ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">' \
+                '<busconfig>' \
+                '  <type>system</type>' \
+                '  <fork/>' \
+                '  <listen>unix:path=/run/dbus/system_bus_socket</listen>' \
+                '  <auth>EXTERNAL</auth>' \
+                '  <standard_system_servicedirs/>' \
+                '  <policy context="default">' \
+                '    <allow user="*"/>' \
+                '    <allow own="*"/>' \
+                '    <allow send_destination="*"/>' \
+                '    <allow receive_sender="*"/>' \
+                '    <allow send_type="method_call"/>' \
+                '    <allow send_type="signal"/>' \
+                '    <allow send_type="method_return"/>' \
+                '    <allow send_type="error"/>' \
+                '    <allow receive_type="method_call"/>' \
+                '    <allow receive_type="method_return"/>' \
+                '    <allow receive_type="error"/>' \
+                '    <allow receive_type="signal"/>' \
+                '  </policy>' \
+                '</busconfig>' > "$SYS_BUS_CONF"
+            rm -f /run/dbus/system_bus_socket /run/dbus/pid
+            if dbus-daemon --config-file="$SYS_BUS_CONF" --fork --nopidfile --print-pid=1 \
+                >/tmp/pocketlx_system_bus.pid 2>>"$LOG_FILE"; then
+                SYS_DBUS_PID="$(head -n 1 /tmp/pocketlx_system_bus.pid 2>/dev/null | tr -dc '0-9' || true)"
+                if [ -n "$SYS_DBUS_PID" ]; then
+                    CHILD_PIDS+=("$SYS_DBUS_PID")
+                fi
+                log_msg "Started system D-Bus (pid=${SYS_DBUS_PID:-unknown})"
+            else
+                log_msg "WARNING failed to start system D-Bus"
+            fi
+            for _ in $(seq 1 30); do
+                [ -S /run/dbus/system_bus_socket ] && break
+                sleep 0.1
+            done
+        fi
+        if [ -S /run/dbus/system_bus_socket ]; then
+            export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/run/dbus/system_bus_socket"
+        else
+            log_msg "WARNING /run/dbus/system_bus_socket unavailable; DConfig and system services will be limited"
+        fi
+
+        # --- DConfig backend on the system bus ----------------------------
+        if [ -x /usr/bin/dde-dconfig-daemon ] && [ -S /run/dbus/system_bus_socket ]; then
+            /usr/bin/dde-dconfig-daemon >>"$LOG_FILE" 2>&1 &
+            DDE_DCONFIG_PID=$!
+            CHILD_PIDS+=("$DDE_DCONFIG_PID")
+            log_msg "Started dde-dconfig-daemon (pid=$DDE_DCONFIG_PID)"
+            if wait_bus_name system org.desktopspec.ConfigManager 40; then
+                log_msg "org.desktopspec.ConfigManager is ready"
+            else
+                log_msg "WARNING org.desktopspec.ConfigManager did not appear"
+            fi
+        fi
+
+        # --- PolicyKit daemon (root container: uid 0 is implicitly authorized) ---
+        if [ -x /usr/lib/polkit-1/polkitd ] && [ -S /run/dbus/system_bus_socket ]; then
+            /usr/lib/polkit-1/polkitd --no-debug >>"$LOG_FILE" 2>&1 &
+            POLKITD_PID=$!
+            CHILD_PIDS+=("$POLKITD_PID")
+            log_msg "Started polkitd (pid=$POLKITD_PID)"
+        fi
+
+        # --- dde-system-daemon (Accounts/Display/Power/Timedate/...) ---
+        if [ -x /usr/lib/deepin-daemon/dde-system-daemon ] && [ -S /run/dbus/system_bus_socket ]; then
+            GVFS_DISABLE_FUSE=1 GIO_USE_VFS=local \
+                /usr/lib/deepin-daemon/dde-system-daemon >>"$LOG_FILE" 2>&1 &
+            DDE_SYSTEM_DAEMON_PID=$!
+            CHILD_PIDS+=("$DDE_SYSTEM_DAEMON_PID")
+            log_msg "Started dde-system-daemon (pid=$DDE_SYSTEM_DAEMON_PID)"
+            if wait_bus_name system org.deepin.dde.Display1 30; then
+                log_msg "org.deepin.dde.Display1 is ready"
+            else
+                log_msg "WARNING org.deepin.dde.Display1 did not appear"
+            fi
+        fi
+
+        # --- Session daemon (XSettings1, Audio1, InputDevices1, ...) ---
         if [ -n "$DDE_DAEMON" ]; then
             "$DDE_DAEMON" >>"$LOG_FILE" 2>&1 &
             DDE_DAEMON_PID=$!
             CHILD_PIDS+=("$DDE_DAEMON_PID")
             log_msg "Started dde-session-daemon (pid=$DDE_DAEMON_PID)"
         fi
-        # Wait for XSettings1 on the session bus; dde-autostart and DDE apps key off it.
-        if command -v dbus-send >/dev/null 2>&1; then
-            for _ in $(seq 1 40); do
-                if dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
-                    org.freedesktop.DBus.NameHasOwner string:org.deepin.dde.XSettings1 2>/dev/null | grep -q "true"; then
-                    log_msg "org.deepin.dde.XSettings1 is ready"
-                    break
-                fi
-                sleep 0.2
-            done
+        if wait_bus_name session org.deepin.dde.XSettings1 40; then
+            log_msg "org.deepin.dde.XSettings1 is ready"
+        else
+            log_msg "WARNING org.deepin.dde.XSettings1 did not appear"
         fi
+
+        # --- deepin-service-manager (Appearance1/theme/power-session plugins) ---
+        if command -v deepin-service-manager >/dev/null 2>&1; then
+            deepin-service-manager >>"$LOG_FILE" 2>&1 &
+            DSM_PID=$!
+            CHILD_PIDS+=("$DSM_PID")
+            log_msg "Started deepin-service-manager (pid=$DSM_PID)"
+            sleep 0.3
+            # systemd --user would start deepin-service-group@dde.service; launch
+            # the group process directly so the dde plugin group gets loaded.
+            deepin-service-manager -g dde >>"$LOG_FILE" 2>&1 &
+            DSM_GROUP_PID=$!
+            CHILD_PIDS+=("$DSM_GROUP_PID")
+            log_msg "Started deepin-service-manager group dde (pid=$DSM_GROUP_PID)"
+            if wait_bus_name session org.deepin.dde.Appearance1 30; then
+                log_msg "org.deepin.dde.Appearance1 is ready"
+            else
+                log_msg "WARNING org.deepin.dde.Appearance1 did not appear"
+            fi
+        fi
+
+        # --- Application manager (app list + launching) ---
+        if [ -x /usr/bin/dde-application-manager ]; then
+            /usr/bin/dde-application-manager >>"$LOG_FILE" 2>&1 &
+            DDE_AM_PID=$!
+            CHILD_PIDS+=("$DDE_AM_PID")
+            log_msg "Started dde-application-manager (pid=$DDE_AM_PID)"
+            if wait_bus_name session org.desktopspec.ApplicationManager1 40; then
+                log_msg "org.desktopspec.ApplicationManager1 is ready"
+            else
+                log_msg "WARNING org.desktopspec.ApplicationManager1 not ready; retrying with offscreen Qt platform"
+                if kill -0 "$DDE_AM_PID" 2>/dev/null; then
+                    kill "$DDE_AM_PID" 2>/dev/null || true
+                    sleep 0.2
+                fi
+                QT_QPA_PLATFORM=offscreen /usr/bin/dde-application-manager >>"$LOG_FILE" 2>&1 &
+                DDE_AM_PID=$!
+                CHILD_PIDS+=("$DDE_AM_PID")
+                log_msg "Started dde-application-manager with QT_QPA_PLATFORM=offscreen (pid=$DDE_AM_PID)"
+                if wait_bus_name session org.desktopspec.ApplicationManager1 40; then
+                    log_msg "org.desktopspec.ApplicationManager1 is ready (offscreen)"
+                else
+                    log_msg "WARNING org.desktopspec.ApplicationManager1 still not ready"
+                fi
+            fi
+        fi
+
         # XRender compositor for ARGB visuals while KWin compositing is off.
         if command -v pocketlx-xcomp >/dev/null 2>&1; then
             pocketlx-xcomp >/tmp/pocketlx-xcomp.log 2>&1 &
@@ -357,11 +515,28 @@ elif [ "$SESSION_DESKTOP" = "dde" ]; then
         "$DDE_SHELL" -C DDE --serviceName=org.deepin.dde.shell -d org.deepin.ds.desktop >>"$LOG_FILE" 2>&1 &
         DESKTOP_PID=$!
         CHILD_PIDS+=("$DESKTOP_PID")
-        sleep 0.5
+        if wait_bus_name session "org.deepin.dde.Dock1 org.deepin.dde.shell" 50; then
+            log_msg "DDE shell dock is ready"
+        else
+            log_msg "WARNING DDE shell dock did not register on the session bus"
+        fi
         log_msg "Launching dde-shell desktop plugin..."
         "$DDE_SHELL" -p org.deepin.ds.desktop >>"$LOG_FILE" 2>&1 &
         DDE_DESKTOP_PID=$!
         CHILD_PIDS+=("$DDE_DESKTOP_PID")
+        # --- Post-dock helpers normally pulled in by dde-session-initialized ---
+        if [ -x /usr/lib/polkit-1-dde/dde-polkit-agent ]; then
+            /usr/lib/polkit-1-dde/dde-polkit-agent >>"$LOG_FILE" 2>&1 &
+            DDE_POLKIT_PID=$!
+            CHILD_PIDS+=("$DDE_POLKIT_PID")
+            log_msg "Started dde-polkit-agent (pid=$DDE_POLKIT_PID)"
+        fi
+        if command -v dde-file-manager-daemon >/dev/null 2>&1; then
+            dde-file-manager-daemon >>"$LOG_FILE" 2>&1 &
+            DDE_FM_PID=$!
+            CHILD_PIDS+=("$DDE_FM_PID")
+            log_msg "Started dde-file-manager-daemon (pid=$DDE_FM_PID)"
+        fi
         if [ -x /usr/libexec/deepin/application-manager/dde-autostart ]; then
             sleep 0.5
             /usr/libexec/deepin/application-manager/dde-autostart >>"$LOG_FILE" 2>&1 &

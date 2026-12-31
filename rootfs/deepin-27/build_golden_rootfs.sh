@@ -203,8 +203,12 @@ chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail 
         dde-control-center
         dde-daemon
         dde-appearance
+        dde-application-manager
+        dde-dconfig-daemon
         dde-clipboard
         dde-grand-search
+        deepin-service-manager
+        polkitd
         deepin-terminal
         deepin-desktop-base
         deepin-desktop-schemas
@@ -241,6 +245,21 @@ if [ "${FOUND_DDE_DAEMON:-0}" != "1" ]; then
     echo "ERROR: dde-session-daemon (dde-daemon) not found in installed rootfs!" >&2
     exit 1
 fi
+if [ ! -x "$ROOTFS/usr/lib/deepin-daemon/dde-system-daemon" ]; then
+    echo "ERROR: dde-system-daemon (dde-daemon) not found in installed rootfs!" >&2
+    exit 1
+fi
+for dde_required in \
+    usr/bin/dde-dconfig-daemon \
+    usr/bin/dde-application-manager \
+    usr/bin/deepin-service-manager \
+    usr/lib/polkit-1/polkitd \
+    usr/lib/polkit-1-dde/dde-polkit-agent; do
+    if [ ! -x "$ROOTFS/$dde_required" ]; then
+        echo "ERROR: required DDE component missing: $dde_required" >&2
+        exit 1
+    fi
+done
 for linker in "$LIB_SUBDIR/ld-linux-aarch64.so.1" "$LIB_SUBDIR/ld-linux-x86-64.so.2" "lib/$GNU_TRIPLET/ld-linux-aarch64.so.1" "lib64/ld-linux-x86-64.so.2"; do
     if [ -e "$ROOTFS/$linker" ]; then
         FOUND_LINKER=1
