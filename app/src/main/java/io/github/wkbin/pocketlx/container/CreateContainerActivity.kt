@@ -1,16 +1,22 @@
 package io.github.wkbin.pocketlx.container
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.RadioButton
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -44,6 +50,8 @@ class CreateContainerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_CLONE_SOURCE_ID = "extra_clone_source_id"
         const val EXTRA_LAUNCH_CONTAINER_ID = "extra_launch_container_id"
+        const val EXTRA_CHECK_ONLY = "extra_check_only"
+        private const val TOTAL_STEPS = 5
     }
 
     private enum class SourceType {
@@ -65,9 +73,15 @@ class CreateContainerActivity : AppCompatActivity() {
     private lateinit var containerStore: ContainerStore
     private lateinit var rootfsManager: RootfsManager
     private val executor = Executors.newSingleThreadExecutor()
+    private val envCheckExecutor = Executors.newSingleThreadExecutor()
     private val cancelFlag = AtomicBoolean(false)
 
     private var currentStep = 1
+    private var checkOnlyMode = false
+    private var startedForClone = false
+    private var checkingEnv = false
+    private var hasRunEnvCheckOnce = false
+    private var lastEnvReport: ReadinessChecker.EnvironmentPreflightReport? = null
     private var sourceType = SourceType.DOWNLOAD
     private var onlinePreset = OnlinePreset.UBUNTU_KDE
     private var selectedMirrorId = ""
@@ -83,11 +97,21 @@ class CreateContainerActivity : AppCompatActivity() {
 
     private lateinit var wizardRoot: LinearLayout
     private lateinit var wizardTopBar: LinearLayout
+    private lateinit var wizardScrollView: ScrollView
     private lateinit var wizardFooter: FrameLayout
     private lateinit var btnWizardClose: ImageButton
     private lateinit var progressWizardTop: LinearProgressIndicator
     private lateinit var tvWizardStepCount: TextView
     private lateinit var btnWizardPrimary: MaterialButton
+
+    private lateinit var stepCheckView: LinearLayout
+    private lateinit var btnRecheckEnv: ImageButton
+    private lateinit var cardEnvSummary: MaterialCardView
+    private lateinit var progressEnvChecking: CircularProgressIndicator
+    private lateinit var tvEnvSummaryIcon: TextView
+    private lateinit var tvEnvSummaryTitle: TextView
+    private lateinit var tvEnvSummarySub: TextView
+    private lateinit var layoutEnvCheckItems: LinearLayout
 
     private lateinit var step1View: LinearLayout
     private lateinit var cardSrcDownload: MaterialCardView
@@ -157,27 +181,55 @@ class CreateContainerActivity : AppCompatActivity() {
         applyEdgeToEdgeInsets()
         setupListeners()
 
+        checkOnlyMode = intent.getBooleanExtra(EXTRA_CHECK_ONLY, false)
         val cloneExtra = intent.getStringExtra(EXTRA_CLONE_SOURCE_ID)
-        if (!cloneExtra.isNullOrBlank() && existingContainers.any { it.id == cloneExtra }) {
+        startedForClone = !checkOnlyMode &&
+            !cloneExtra.isNullOrBlank() &&
+            existingContainers.any { it.id == cloneExtra }
+
+        if (checkOnlyMode) {
+            progressWizardTop.visibility = View.INVISIBLE
+            tvWizardStepCount.visibility = View.INVISIBLE
+            goToStep(1)
+            runEnvironmentCheck()
+        } else if (startedForClone) {
             sourceType = SourceType.CLONE
             cloneSourceId = cloneExtra
             renderSourceSelection()
-            goToStep(3)
+            goToStep(4)
         } else {
             cloneSourceId = existingContainers.firstOrNull()?.id
             renderSourceSelection()
             goToStep(1)
+            runEnvironmentCheck()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (currentStep == 1 && !checkingEnv && hasRunEnvCheckOnce) {
+            runEnvironmentCheck()
         }
     }
 
     private fun bindViews() {
         wizardRoot = findViewById(R.id.wizardRoot)
         wizardTopBar = findViewById(R.id.wizardTopBar)
+        wizardScrollView = findViewById(R.id.wizardScrollView)
         wizardFooter = findViewById(R.id.wizardFooter)
         btnWizardClose = findViewById(R.id.btnWizardClose)
         progressWizardTop = findViewById(R.id.progressWizardTop)
         tvWizardStepCount = findViewById(R.id.tvWizardStepCount)
         btnWizardPrimary = findViewById(R.id.btnWizardPrimary)
+
+        stepCheckView = findViewById(R.id.wizardStepCheck)
+        btnRecheckEnv = findViewById(R.id.btnRecheckEnv)
+        cardEnvSummary = findViewById(R.id.cardEnvSummary)
+        progressEnvChecking = findViewById(R.id.progressEnvChecking)
+        tvEnvSummaryIcon = findViewById(R.id.tvEnvSummaryIcon)
+        tvEnvSummaryTitle = findViewById(R.id.tvEnvSummaryTitle)
+        tvEnvSummarySub = findViewById(R.id.tvEnvSummarySub)
+        layoutEnvCheckItems = findViewById(R.id.layoutEnvCheckItems)
 
         step1View = findViewById(R.id.wizardStep1)
         cardSrcDownload = findViewById(R.id.cardSrcDownload)
@@ -265,6 +317,8 @@ class CreateContainerActivity : AppCompatActivity() {
             }
         })
 
+        btnRecheckEnv.setOnClickListener { runEnvironmentCheck() }
+
         cardSrcDownload.setOnClickListener {
             sourceType = SourceType.DOWNLOAD
             renderSourceSelection()
@@ -275,7 +329,7 @@ class CreateContainerActivity : AppCompatActivity() {
         }
         cardSrcClone.setOnClickListener {
             if (existingContainers.isEmpty()) {
-                Toast.makeText(this, "当前没有可克隆的已有容器", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.wizard_err_no_clone, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             sourceType = SourceType.CLONE
@@ -342,20 +396,29 @@ class CreateContainerActivity : AppCompatActivity() {
 
     private fun onPrimaryClicked() {
         when (currentStep) {
-            1 -> goToStep(2)
-            2 -> {
+            1 -> {
+                if (checkOnlyMode) {
+                    finish()
+                    return
+                }
+                val report = lastEnvReport
+                if (checkingEnv || report == null || report.hasBlocker) return
+                goToStep(2)
+            }
+            2 -> goToStep(3)
+            3 -> {
                 if (sourceType == SourceType.LOCAL_ARCHIVE && pickedArchiveUri == null) {
-                    Toast.makeText(this, "请先选择本地镜像包文件", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, R.string.wizard_err_no_file, Toast.LENGTH_SHORT).show()
                     return
                 }
                 if (sourceType == SourceType.CLONE && cloneSourceId.isNullOrBlank()) {
-                    Toast.makeText(this, "请先选择要克隆的容器", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, R.string.wizard_err_no_clone_src, Toast.LENGTH_SHORT).show()
                     return
                 }
-                goToStep(3)
-            }
-            3 -> {
                 goToStep(4)
+            }
+            4 -> {
+                goToStep(5)
                 startCreation()
             }
         }
@@ -364,7 +427,9 @@ class CreateContainerActivity : AppCompatActivity() {
     private fun handleWizardBackOrClose() {
         if (creating) {
             cancelFlag.set(true)
-        } else if (currentStep in 2..3) {
+        } else if (checkOnlyMode || (startedForClone && currentStep == 4)) {
+            finish()
+        } else if (currentStep in 2..4) {
             goToStep(currentStep - 1)
         } else {
             finish()
@@ -373,29 +438,254 @@ class CreateContainerActivity : AppCompatActivity() {
 
     private fun goToStep(step: Int) {
         currentStep = step
+        progressWizardTop.max = TOTAL_STEPS
         progressWizardTop.progress = step
-        tvWizardStepCount.text = "$step / 4"
+        tvWizardStepCount.text = "$step / $TOTAL_STEPS"
+        val showBackArrow = !checkOnlyMode && !startedForClone && step in 2..4
         btnWizardClose.setImageResource(
-            if (step in 2..3) R.drawable.ic_arrow_back else R.drawable.ic_close
+            if (showBackArrow) R.drawable.ic_arrow_back else R.drawable.ic_close
         )
 
-        step1View.visibility = if (step == 1) View.VISIBLE else View.GONE
-        step2View.visibility = if (step == 2) View.VISIBLE else View.GONE
-        step3View.visibility = if (step == 3) View.VISIBLE else View.GONE
-        step4View.visibility = if (step == 4) View.VISIBLE else View.GONE
-        wizardFooter.visibility = if (step < 4) View.VISIBLE else View.GONE
+        stepCheckView.visibility = if (step == 1) View.VISIBLE else View.GONE
+        step1View.visibility = if (step == 2) View.VISIBLE else View.GONE
+        step2View.visibility = if (step == 3) View.VISIBLE else View.GONE
+        step3View.visibility = if (step == 4) View.VISIBLE else View.GONE
+        step4View.visibility = if (step == 5) View.VISIBLE else View.GONE
+        wizardFooter.visibility = if (step < 5) View.VISIBLE else View.GONE
+        wizardScrollView.post { wizardScrollView.scrollTo(0, 0) }
 
         when (step) {
-            1 -> btnWizardPrimary.setText(R.string.wizard_next)
+            1 -> updateStep1Cta()
             2 -> {
+                btnWizardPrimary.isEnabled = true
+                btnWizardPrimary.setText(R.string.wizard_next)
+            }
+            3 -> {
+                btnWizardPrimary.isEnabled = true
                 btnWizardPrimary.setText(R.string.wizard_next)
                 renderStep2()
             }
-            3 -> {
+            4 -> {
+                btnWizardPrimary.isEnabled = true
                 btnWizardPrimary.setText(R.string.wizard_start_create)
                 prepareStep3()
             }
-            4 -> Unit
+            5 -> Unit
+        }
+    }
+
+    private fun runEnvironmentCheck() {
+        if (checkingEnv) return
+        checkingEnv = true
+        btnRecheckEnv.isEnabled = false
+        btnRecheckEnv.alpha = 0.5f
+        progressEnvChecking.visibility = View.VISIBLE
+        tvEnvSummaryIcon.visibility = View.GONE
+        tvEnvSummaryTitle.setText(R.string.wizard_check_scanning_title)
+        tvEnvSummaryTitle.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        tvEnvSummarySub.setText(R.string.wizard_check_scanning_sub)
+        cardEnvSummary.setCardBackgroundColor(ContextCompat.getColor(this, R.color.bg_card_tonal))
+        cardEnvSummary.strokeColor = ContextCompat.getColor(this, R.color.border_subtle)
+        updateStep1Cta()
+
+        envCheckExecutor.execute {
+            val report = ReadinessChecker.runEnvironmentPreflight(applicationContext)
+            runOnUiThread {
+                checkingEnv = false
+                hasRunEnvCheckOnce = true
+                lastEnvReport = report
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                btnRecheckEnv.isEnabled = true
+                btnRecheckEnv.alpha = 1f
+                renderEnvironmentReport(report)
+                if (currentStep == 1) updateStep1Cta()
+            }
+        }
+    }
+
+    private fun updateStep1Cta() {
+        if (checkingEnv) {
+            btnWizardPrimary.isEnabled = false
+            btnWizardPrimary.setText(R.string.wizard_check_cta_checking)
+            return
+        }
+        if (checkOnlyMode) {
+            btnWizardPrimary.isEnabled = true
+            btnWizardPrimary.setText(R.string.wizard_check_cta_done)
+            return
+        }
+        val report = lastEnvReport
+        when {
+            report == null -> {
+                btnWizardPrimary.isEnabled = false
+                btnWizardPrimary.setText(R.string.wizard_check_cta_checking)
+            }
+            report.hasBlocker -> {
+                btnWizardPrimary.isEnabled = false
+                btnWizardPrimary.setText(R.string.wizard_check_cta_blocked)
+            }
+            report.warningCount > 0 -> {
+                btnWizardPrimary.isEnabled = true
+                btnWizardPrimary.setText(R.string.wizard_check_cta_ignore_continue)
+            }
+            else -> {
+                btnWizardPrimary.isEnabled = true
+                btnWizardPrimary.setText(R.string.wizard_next)
+            }
+        }
+    }
+
+    private fun renderEnvironmentReport(report: ReadinessChecker.EnvironmentPreflightReport) {
+        progressEnvChecking.visibility = View.GONE
+        tvEnvSummaryIcon.visibility = View.VISIBLE
+        tvEnvSummaryTitle.text = report.summaryTitle
+        tvEnvSummarySub.text = report.summarySubtitle
+
+        val (summaryIcon, summaryColorRes, summaryBgRes) = when {
+            report.hasBlocker -> Triple("×", R.color.accent_red, R.color.badge_err_bg)
+            report.warningCount > 0 -> Triple("!", R.color.accent_amber, R.color.badge_warn_bg)
+            else -> Triple("✓", R.color.accent_green, R.color.badge_ok_bg)
+        }
+        val accentColor = ContextCompat.getColor(this, summaryColorRes)
+        val bgColor = ContextCompat.getColor(this, summaryBgRes)
+        tvEnvSummaryIcon.text = summaryIcon
+        tvEnvSummaryIcon.setTextColor(accentColor)
+        tvEnvSummaryTitle.setTextColor(
+            ContextCompat.getColor(this, if (report.allPassed) R.color.text_primary else summaryColorRes)
+        )
+        cardEnvSummary.setCardBackgroundColor(bgColor)
+        cardEnvSummary.strokeColor = ContextCompat.getColor(this, R.color.border_subtle)
+
+        layoutEnvCheckItems.removeAllViews()
+        val inflater = LayoutInflater.from(this)
+        val gapPx = (3f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val items = report.items
+        items.forEachIndexed { idx, item ->
+            val row = inflater.inflate(R.layout.item_env_check_row, layoutEnvCheckItems, false)
+            val bgRes = when {
+                items.size == 1 -> R.drawable.bg_m3_group_single
+                idx == 0 -> R.drawable.bg_m3_group_top
+                idx == items.lastIndex -> R.drawable.bg_m3_group_bottom
+                else -> R.drawable.bg_m3_group_mid
+            }
+            row.setBackgroundResource(bgRes)
+            if (idx > 0) {
+                val lp = row.layoutParams as? LinearLayout.LayoutParams
+                lp?.topMargin = gapPx
+                row.layoutParams = lp
+            }
+
+            val flIconBg = row.findViewById<FrameLayout>(R.id.flCheckIconBg)
+            val tvIcon = row.findViewById<TextView>(R.id.tvCheckIcon)
+            val tvTitle = row.findViewById<TextView>(R.id.tvCheckTitle)
+            val tvBadge = row.findViewById<TextView>(R.id.tvCheckBadge)
+            val tvDetail = row.findViewById<TextView>(R.id.tvCheckDetail)
+            val tvRem = row.findViewById<TextView>(R.id.tvCheckRemediation)
+            val btnAction = row.findViewById<MaterialButton>(R.id.btnCheckAction)
+
+            val (iconStr, colorRes, chipBgRes, badgeTextRes) = when (item.status) {
+                ReadinessChecker.CheckStatus.PASS ->
+                    Quad("✓", R.color.accent_green, R.color.badge_ok_bg, R.string.wizard_check_status_pass)
+                ReadinessChecker.CheckStatus.WARN ->
+                    Quad("!", R.color.accent_amber, R.color.badge_warn_bg, R.string.wizard_check_status_warn)
+                ReadinessChecker.CheckStatus.FAIL ->
+                    Quad("×", R.color.accent_red, R.color.badge_err_bg, R.string.wizard_check_status_fail)
+            }
+            val statusColor = ContextCompat.getColor(this, colorRes)
+            val statusBg = ContextCompat.getColor(this, chipBgRes)
+            flIconBg.backgroundTintList = ColorStateList.valueOf(statusBg)
+            tvIcon.text = iconStr
+            tvIcon.setTextColor(statusColor)
+            tvTitle.text = item.title
+            tvBadge.setText(badgeTextRes)
+            tvBadge.setTextColor(statusColor)
+            tvBadge.backgroundTintList = ColorStateList.valueOf(statusBg)
+            tvDetail.text = item.detail
+
+            if (item.remediation.isNotBlank()) {
+                tvRem.visibility = View.VISIBLE
+                tvRem.text = item.remediation
+                tvRem.setTextColor(
+                    ContextCompat.getColor(
+                        this,
+                        if (item.status == ReadinessChecker.CheckStatus.FAIL) R.color.accent_red else R.color.accent_amber
+                    )
+                )
+            } else {
+                tvRem.visibility = View.GONE
+            }
+
+            when (item.action) {
+                ReadinessChecker.CheckAction.OPEN_DEVELOPER_OPTIONS -> {
+                    btnAction.visibility = View.VISIBLE
+                    btnAction.setText(R.string.wizard_check_action_dev)
+                    btnAction.setOnClickListener { openDeveloperOptionsOrGuide(report.developerOptionsEnabled) }
+                }
+                ReadinessChecker.CheckAction.OPEN_STORAGE_SETTINGS -> {
+                    btnAction.visibility = View.VISIBLE
+                    btnAction.setText(R.string.wizard_check_action_storage)
+                    btnAction.setOnClickListener { openStorageSettings() }
+                }
+                ReadinessChecker.CheckAction.NONE -> {
+                    btnAction.visibility = View.GONE
+                }
+            }
+
+            layoutEnvCheckItems.addView(row)
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    private fun openDeveloperOptionsOrGuide(devEnabled: Boolean) {
+        if (devEnabled) {
+            val launched = runCatching {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            }.isSuccess
+            if (launched) {
+                Toast.makeText(this, R.string.wizard_check_dev_toast, Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        showPhantomProcGuideDialog()
+    }
+
+    private fun showPhantomProcGuideDialog() {
+        val msg = getString(
+            R.string.wizard_check_phantom_dialog_msg,
+            ReadinessChecker.PHANTOM_PROC_ADB_CMD
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.wizard_check_phantom_dialog_title)
+            .setMessage(msg)
+            .setPositiveButton(R.string.wizard_check_phantom_open_settings) { _, _ ->
+                val ok = runCatching {
+                    startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+                }.isSuccess
+                if (!ok) {
+                    runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }
+            }
+            .setNeutralButton(R.string.wizard_check_phantom_copy_adb) { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(
+                    ClipData.newPlainText("PocketLX ADB Command", ReadinessChecker.PHANTOM_PROC_ADB_CMD)
+                )
+                Toast.makeText(this, R.string.wizard_check_phantom_adb_copied, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(R.string.action_close, null)
+            .show()
+    }
+
+    private fun openStorageSettings() {
+        val actions = listOf(
+            Settings.ACTION_INTERNAL_STORAGE_SETTINGS,
+            Settings.ACTION_MEMORY_CARD_SETTINGS,
+            Settings.ACTION_SETTINGS
+        )
+        for (action in actions) {
+            val ok = runCatching { startActivity(Intent(action)) }.isSuccess
+            if (ok) return
         }
     }
 
@@ -707,6 +997,7 @@ class CreateContainerActivity : AppCompatActivity() {
     override fun onDestroy() {
         cancelFlag.set(true)
         executor.shutdownNow()
+        envCheckExecutor.shutdownNow()
         super.onDestroy()
     }
 }

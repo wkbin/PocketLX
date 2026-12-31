@@ -65,6 +65,8 @@
     <string name="settings_language_zh">简体中文</string>
     <string name="settings_language_en">English</string>
     <string name="settings_default_mirror">Default download mirror</string>
+    <string name="settings_env_check_title">Environment Check</string>
+    <string name="settings_env_check_sub">Verify kernel, storage, process limits &amp; GPU</string>
     <string name="settings_diagnostics_entry">Diagnostics &amp; crash logs</string>
     <string name="settings_diag_view_copy">View &amp; Copy Logs</string>
     <string name="settings_diag_share">Share Diagnostics Bundle</string>
@@ -110,6 +112,29 @@
     <string name="detail_clean_tmp_done">Cleared container temp log</string>
 
     <!-- Create Container Wizard -->
+    <string name="wizard_check_title">Environment Check</string>
+    <string name="wizard_check_subtitle">Check kernel, storage, process limits, and GPU before downloading.</string>
+    <string name="wizard_check_recheck">Re-check</string>
+    <string name="wizard_check_scanning_title">Checking device environment…</string>
+    <string name="wizard_check_scanning_sub">Inspecting kernel, free storage, process limits &amp; GPU</string>
+    <string name="wizard_check_status_pass">OK</string>
+    <string name="wizard_check_status_warn">Action</string>
+    <string name="wizard_check_status_fail">Blocked</string>
+    <string name="wizard_check_action_dev">Developer Options</string>
+    <string name="wizard_check_action_storage">Storage Settings</string>
+    <string name="wizard_check_cta_checking">Checking…</string>
+    <string name="wizard_check_cta_ignore_continue">Ignore &amp; Continue</string>
+    <string name="wizard_check_cta_blocked">Meet minimum requirements first</string>
+    <string name="wizard_check_cta_done">Done</string>
+    <string name="wizard_check_dev_toast">Enable “Disable child process restrictions” in Developer Options</string>
+    <string name="wizard_check_phantom_dialog_title">Disable Child Process Restrictions</string>
+    <string name="wizard_check_phantom_dialog_msg">Android 12+ limits background child processes, which can crash Linux desktops or browsers.\n\nSteps:\n1. Open Settings → About Phone and tap Build Number to unlock Developer Options.\n2. Open Developer Options and enable “Disable child process restrictions”.\n3. Return to PocketLX to re-check automatically.\n\nOr disable via ADB:\n%1$s</string>
+    <string name="wizard_check_phantom_open_settings">Open Settings</string>
+    <string name="wizard_check_phantom_copy_adb">Copy ADB Command</string>
+    <string name="wizard_check_phantom_adb_copied">ADB command copied</string>
+    <string name="wizard_err_no_clone">No existing container to clone</string>
+    <string name="wizard_err_no_file">Select a local archive file first</string>
+    <string name="wizard_err_no_clone_src">Select a source container to clone</string>
     <string name="wizard_step1_title">Choose System Source</string>
     <string name="wizard_step1_subtitle">Every container is an isolated Linux environment with its own filesystem.</string>
     <string name="wizard_src_download">Download Distribution</string>

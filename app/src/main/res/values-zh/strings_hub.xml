@@ -65,6 +65,8 @@
     <string name="settings_language_zh">简体中文</string>
     <string name="settings_language_en">English</string>
     <string name="settings_default_mirror">默认下载镜像源</string>
+    <string name="settings_env_check_title">系统环境检查</string>
+    <string name="settings_env_check_sub">检查内核、存储、子进程限制与 GPU</string>
     <string name="settings_diagnostics_entry">诊断与崩溃日志</string>
     <string name="settings_diag_view_copy">查看与复制日志</string>
     <string name="settings_diag_share">分享诊断文件</string>
@@ -110,6 +112,29 @@
     <string name="detail_clean_tmp_done">已清理容器临时日志</string>
 
     <!-- Create Container Wizard -->
+    <string name="wizard_check_title">系统环境检查</string>
+    <string name="wizard_check_subtitle">下载镜像前确认内核、空间、子进程限制与图形环境。</string>
+    <string name="wizard_check_recheck">重新检查</string>
+    <string name="wizard_check_scanning_title">正在检测设备环境…</string>
+    <string name="wizard_check_scanning_sub">检查内核版本、可用空间、子进程限制与 GPU</string>
+    <string name="wizard_check_status_pass">通过</string>
+    <string name="wizard_check_status_warn">建议处理</string>
+    <string name="wizard_check_status_fail">不满足</string>
+    <string name="wizard_check_action_dev">前往开发者选项</string>
+    <string name="wizard_check_action_storage">清理存储空间</string>
+    <string name="wizard_check_cta_checking">正在检查…</string>
+    <string name="wizard_check_cta_ignore_continue">忽略提示，继续</string>
+    <string name="wizard_check_cta_blocked">请先满足最低环境要求</string>
+    <string name="wizard_check_cta_done">完成</string>
+    <string name="wizard_check_dev_toast">请在开发者选项中开启「停用子进程限制」</string>
+    <string name="wizard_check_phantom_dialog_title">停用子进程限制</string>
+    <string name="wizard_check_phantom_dialog_msg">Android 12+ 默认限制应用后台子进程数量，可能会导致 Linux 桌面或浏览器闪退。\n\n设置步骤：\n1. 打开系统设置 → 关于手机，连续点击「版本号」开启开发者选项。\n2. 进入「开发者选项」，开启「停用子进程限制」。\n3. 返回 PocketLX 将自动重新检测。\n\n也可以通过电脑 ADB 一键关闭：\n%1$s</string>
+    <string name="wizard_check_phantom_open_settings">打开系统设置</string>
+    <string name="wizard_check_phantom_copy_adb">复制 ADB 命令</string>
+    <string name="wizard_check_phantom_adb_copied">已复制 ADB 命令</string>
+    <string name="wizard_err_no_clone">当前没有可克隆的已有容器</string>
+    <string name="wizard_err_no_file">请先选择本地镜像包文件</string>
+    <string name="wizard_err_no_clone_src">请先选择要克隆的容器</string>
     <string name="wizard_step1_title">选择系统来源</string>
     <string name="wizard_step1_subtitle">每个容器都是独立的 Linux 环境，文件系统互不污染。</string>
     <string name="wizard_src_download">在线下载发行版</string>

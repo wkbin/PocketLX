@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvAppLanguageValue: TextView
     private lateinit var rowDefaultMirror: LinearLayout
     private lateinit var tvDefaultMirrorValue: TextView
+    private lateinit var rowEnvCheck: LinearLayout
     private lateinit var switchGlobalVerboseLog: MaterialSwitch
     private lateinit var rowGlobalDiagnostics: LinearLayout
     private lateinit var tvGlobalCrashSummary: TextView
@@ -255,6 +256,7 @@ class MainActivity : AppCompatActivity() {
         tvAppLanguageValue = findViewById(R.id.tvAppLanguageValue)
         rowDefaultMirror = findViewById(R.id.rowDefaultMirror)
         tvDefaultMirrorValue = findViewById(R.id.tvDefaultMirrorValue)
+        rowEnvCheck = findViewById(R.id.rowEnvCheck)
         switchGlobalVerboseLog = findViewById(R.id.switchGlobalVerboseLog)
         rowGlobalDiagnostics = findViewById(R.id.rowGlobalDiagnostics)
         tvGlobalCrashSummary = findViewById(R.id.tvGlobalCrashSummary)
@@ -350,6 +352,13 @@ class MainActivity : AppCompatActivity() {
 
         rowAppLanguage.setOnClickListener { showLanguagePickerDialog() }
         rowDefaultMirror.setOnClickListener { showMirrorPickerDialog() }
+        rowEnvCheck.setOnClickListener {
+            startActivity(
+                Intent(this, CreateContainerActivity::class.java).apply {
+                    putExtra(CreateContainerActivity.EXTRA_CHECK_ONLY, true)
+                }
+            )
+        }
 
         switchGlobalVerboseLog.setOnCheckedChangeListener { _, checked ->
             if (suppressSettingsListeners) return@setOnCheckedChangeListener
