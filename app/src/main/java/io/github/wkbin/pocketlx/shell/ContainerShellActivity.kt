@@ -1,9 +1,11 @@
 package io.github.wkbin.pocketlx.shell
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -27,6 +29,7 @@ import io.github.wkbin.pocketlx.MainActivity
 import io.github.wkbin.pocketlx.PocketLxSession
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
+import io.github.wkbin.pocketlx.camera.HostCameraBridge
 import io.github.wkbin.pocketlx.container.ContainerRuntimeManager
 import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.container.LinuxContainer
@@ -36,6 +39,7 @@ import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.settings.ContainerEngine
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
+import io.github.wkbin.pocketlx.telemetry.HostBatteryBridge
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -57,6 +61,8 @@ class ContainerShellActivity : AppCompatActivity() {
     private lateinit var rootfsManager: RootfsManager
     private lateinit var session: PocketLxSession
     private lateinit var emulator: VtTerminalEmulator
+    private var hostBatteryBridge: HostBatteryBridge? = null
+    private var hostCameraBridge: HostCameraBridge? = null
     private val executor = Executors.newSingleThreadExecutor()
 
     private var containerId: String = ""
@@ -139,6 +145,12 @@ class ContainerShellActivity : AppCompatActivity() {
         updateSubtitle(emulator.rows, emulator.cols)
 
         // Start PTY once the terminal view knows its real measured rows/cols
+        hostBatteryBridge = HostBatteryBridge(this, rootfsDir).also { it.start() }
+        if (resolved.cameraEnabled &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        ) {
+            hostCameraBridge = HostCameraBridge(this, rootfsDir).also { it.start() }
+        }
         terminalView.post {
             if (!isFinishing && !isDestroyed && !sessionStarted) {
                 startInteractiveShell(terminalView.currentRows(), terminalView.currentCols())
@@ -517,6 +529,10 @@ class ContainerShellActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         sessionGen.incrementAndGet()
+        hostBatteryBridge?.stop()
+        hostBatteryBridge = null
+        hostCameraBridge?.stop()
+        hostCameraBridge = null
         ContainerRuntimeManager.setShellActive(containerId, false)
         session.release()
         executor.shutdownNow()

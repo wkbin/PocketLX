@@ -39,6 +39,7 @@ data class LinuxContainer(
     val aptMirrorId: String = MirrorConfig.DEFAULT_APT_MIRROR.id,
     val audioEnabled: Boolean = true,
     val microphoneEnabled: Boolean = false,
+    val cameraEnabled: Boolean = false,
     val sharedStorageEnabled: Boolean = true,
     val customMounts: List<CustomMountSpec> = emptyList(),
     val hostname: String = DEFAULT_HOSTNAME,
@@ -126,6 +127,7 @@ data class LinuxContainer(
         obj.put("aptMirrorId", aptMirrorId)
         obj.put("audioEnabled", audioEnabled)
         obj.put("microphoneEnabled", microphoneEnabled)
+        obj.put("cameraEnabled", cameraEnabled)
         obj.put("sharedStorageEnabled", sharedStorageEnabled)
         if (customMounts.isNotEmpty()) {
             val arr = JSONArray()
@@ -328,6 +330,7 @@ data class LinuxContainer(
                     .ifEmpty { MirrorConfig.DEFAULT_APT_MIRROR.id }
                 val audioEnabled = obj.optBoolean("audioEnabled", true)
                 val microphoneEnabled = obj.optBoolean("microphoneEnabled", false)
+                val cameraEnabled = obj.optBoolean("cameraEnabled", false)
                 val sharedStorageEnabled = obj.optBoolean("sharedStorageEnabled", true)
                 val mounts = mutableListOf<CustomMountSpec>()
                 val mountsArr = obj.optJSONArray("customMounts")
@@ -389,6 +392,7 @@ data class LinuxContainer(
                     aptMirrorId = aptMirrorId,
                     audioEnabled = audioEnabled,
                     microphoneEnabled = microphoneEnabled,
+                    cameraEnabled = cameraEnabled,
                     sharedStorageEnabled = sharedStorageEnabled,
                     customMounts = mounts,
                     hostname = hostname,
