@@ -30,6 +30,7 @@ import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
+import io.github.wkbin.pocketlx.display.GpuDiagnostics
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.OnboardingActivity
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
@@ -62,6 +63,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var tvSettingsSubtitle: TextView
 
     private lateinit var cardGpuZink: MaterialCardView
+    private lateinit var cardGpuTurnip: MaterialCardView
     private lateinit var cardGpuZinkSafe: MaterialCardView
     private lateinit var cardGpuSoftware: MaterialCardView
     private lateinit var chipGroupUiScale: ChipGroup
@@ -106,6 +108,7 @@ class SettingsActivity : AppCompatActivity() {
         tvSettingsSubtitle = findViewById(R.id.tvSettingsSubtitle)
 
         cardGpuZink = findViewById(R.id.cardGpuZink)
+        cardGpuTurnip = findViewById(R.id.cardGpuTurnip)
         cardGpuZinkSafe = findViewById(R.id.cardGpuZinkSafe)
         cardGpuSoftware = findViewById(R.id.cardGpuSoftware)
         chipGroupUiScale = findViewById(R.id.chipGroupUiScale)
@@ -190,6 +193,20 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         cardGpuZink.setOnClickListener { selectGpuMode(GpuRenderMode.ZINK_HARDWARE) }
+        cardGpuTurnip.setOnClickListener {
+            if (!GpuDiagnostics.hasKgslDevice()) {
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.detail_gpu_turnip_warn_title)
+                    .setMessage(R.string.detail_gpu_turnip_warn_msg)
+                    .setPositiveButton(R.string.action_save) { _, _ ->
+                        selectGpuMode(GpuRenderMode.TURNIP_ADRENO)
+                    }
+                    .setNegativeButton(R.string.action_cancel, null)
+                    .show()
+            } else {
+                selectGpuMode(GpuRenderMode.TURNIP_ADRENO)
+            }
+        }
         cardGpuZinkSafe.setOnClickListener { selectGpuMode(GpuRenderMode.ZINK_SAFE) }
         cardGpuSoftware.setOnClickListener { selectGpuMode(GpuRenderMode.SOFTWARE_LLVMPIPE) }
 
@@ -245,6 +262,7 @@ class SettingsActivity : AppCompatActivity() {
 
         val pairs = listOf(
             cardGpuZink to (active == GpuRenderMode.ZINK_HARDWARE),
+            cardGpuTurnip to (active == GpuRenderMode.TURNIP_ADRENO),
             cardGpuZinkSafe to (active == GpuRenderMode.ZINK_SAFE),
             cardGpuSoftware to (active == GpuRenderMode.SOFTWARE_LLVMPIPE)
         )

@@ -12,6 +12,10 @@
     <string name="settings_gpu_zink_desc">Native Vulkan + Mesa Zink acceleration</string>
     <string name="settings_gpu_zink_badge">Recommended</string>
 
+    <string name="settings_gpu_turnip_title">Turnip Adreno Direct</string>
+    <string name="settings_gpu_turnip_desc">Qualcomm Snapdragon KGSL + Mesa Turnip direct Vulkan</string>
+    <string name="settings_gpu_turnip_badge">Snapdragon</string>
+
     <string name="settings_gpu_safe_title">Vulkan Sync Safe</string>
     <string name="settings_gpu_safe_desc">Sync submits &amp; disable shader cache to debug artifacts</string>
     <string name="settings_gpu_safe_badge">Safe</string>

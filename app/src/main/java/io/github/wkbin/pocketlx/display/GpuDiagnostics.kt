@@ -1,6 +1,7 @@
 package io.github.wkbin.pocketlx.display
 
 import org.json.JSONObject
+import java.io.File
 
 data class GpuInfo(
     val backend: String,
@@ -113,5 +114,37 @@ object GpuDiagnostics {
             }
             Result.failure(IllegalStateException(reason))
         }
+    }
+
+    private val TURNIP_ICD_CANDIDATES = listOf(
+        "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+        "usr/share/vulkan/icd.d/freedreno_icd.json",
+        "usr/share/vulkan/icd.d/turnip_icd.aarch64.json"
+    )
+
+    fun isQualcommAdreno(
+        socModel: String,
+        gpuVendor: String = "",
+        gpuDevice: String = ""
+    ): Boolean {
+        val combined = "$socModel $gpuVendor $gpuDevice".lowercase()
+        return combined.contains("adreno") ||
+            combined.contains("qualcomm") ||
+            combined.contains("snapdragon") ||
+            combined.contains("qcom") ||
+            Regex("""\bsm\d{4}\b""").containsMatchIn(combined)
+    }
+
+    fun hasKgslDevice(kgslPath: File = File("/dev/kgsl-3d0")): Boolean =
+        runCatching { kgslPath.exists() }.getOrDefault(false)
+
+    fun findTurnipIcdInRootfs(rootfsDir: File): String? {
+        for (rel in TURNIP_ICD_CANDIDATES) {
+            val f = File(rootfsDir, rel)
+            if (f.exists() && f.isFile && f.length() > 0L) {
+                return "/$rel"
+            }
+        }
+        return null
     }
 }

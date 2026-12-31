@@ -37,6 +37,7 @@ import io.github.wkbin.pocketlx.MainActivity
 import io.github.wkbin.pocketlx.PocketLxSession
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
+import io.github.wkbin.pocketlx.camera.HostCameraBridge
 import io.github.wkbin.pocketlx.clipboard.ClipboardSyncManager
 import io.github.wkbin.pocketlx.container.ContainerKeepAliveService
 import io.github.wkbin.pocketlx.container.ContainerMonitorDialog
@@ -47,6 +48,7 @@ import io.github.wkbin.pocketlx.container.LinuxContainer
 import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import io.github.wkbin.pocketlx.display.GpuDiagnostics
 import io.github.wkbin.pocketlx.display.GpuInfo
 import io.github.wkbin.pocketlx.display.PocketLxDisplayNative
 import io.github.wkbin.pocketlx.extdisplay.DesktopPresentation
@@ -63,9 +65,11 @@ import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.settings.ContainerEngine
+import io.github.wkbin.pocketlx.settings.GpuRenderMode
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.shell.ContainerShellActivity
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
+import io.github.wkbin.pocketlx.telemetry.HostBatteryBridge
 import io.github.wkbin.pocketlx.ui.PocketLxSplashView
 import java.io.File
 import java.util.concurrent.Executors
@@ -89,6 +93,8 @@ class DesktopActivity : AppCompatActivity() {
     private lateinit var inputBridge: InputBridge
     private lateinit var clipboardSyncManager: ClipboardSyncManager
     private lateinit var externalDisplayManager: ExternalDisplayManager
+    private var hostBatteryBridge: HostBatteryBridge? = null
+    private var hostCameraBridge: HostCameraBridge? = null
 
     private lateinit var desktopRoot: FrameLayout
     private lateinit var surfaceDesktop: SurfaceView
@@ -557,6 +563,15 @@ class DesktopActivity : AppCompatActivity() {
             )
         }
         clipboardSyncManager.start()
+        hostBatteryBridge?.stop()
+        hostBatteryBridge = HostBatteryBridge(this, containerRootfsDir).also { it.start() }
+        hostCameraBridge?.stop()
+        hostCameraBridge = null
+        if (container.cameraEnabled &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        ) {
+            hostCameraBridge = HostCameraBridge(this, containerRootfsDir).also { it.start() }
+        }
         externalDisplayManager.start()
         if (!desktopSurfaceBound) {
             desktopSurfaceBound = true
@@ -674,16 +689,35 @@ class DesktopActivity : AppCompatActivity() {
                 val sharedDir = sharedDirBg
                 SharedStorageHelper.ensureCustomMountPoints(containerRootfsDir, container.customMounts)
                 val customMountsEnv = customMountsEnvBg
+                val turnipIcd = if (container.gpuMode == GpuRenderMode.TURNIP_ADRENO) {
+                    GpuDiagnostics.findTurnipIcdInRootfs(containerRootfsDir)
+                } else {
+                    null
+                }
+                val hasKgsl = if (container.gpuMode == GpuRenderMode.TURNIP_ADRENO) {
+                    GpuDiagnostics.hasKgslDevice()
+                } else {
+                    false
+                }
+                val effectiveGpuMode = if (container.gpuMode == GpuRenderMode.TURNIP_ADRENO &&
+                    (!hasKgsl || turnipIcd == null)
+                ) {
+                    Toast.makeText(this, R.string.detail_gpu_turnip_fallback_toast, Toast.LENGTH_LONG).show()
+                    GpuRenderMode.ZINK_HARDWARE
+                } else {
+                    container.gpuMode
+                }
                 val ok = guestSession.startUbuntuDesktopSession(
                     ubuntuRootfsPath = containerRootfsDir.absolutePath,
                     config = DesktopLaunchConfig(
                         uiScale = scaled.uiScale,
                         desktop = effectiveDesktop,
-                        gpuMode = container.gpuMode,
+                        gpuMode = effectiveGpuMode,
                         audioEnabled = container.audioEnabled || container.microphoneEnabled,
                         sharedHostDir = sharedDir?.absolutePath,
                         customMountsEnv = customMountsEnv,
                         cursorThemeOverride = userCursorTheme,
+                        turnipIcdPath = turnipIcd,
                         hostname = syncedHostBg,
                         prebootedEnterPid = prebootedPid,
                         extraEnv = container.customEnv
@@ -879,6 +913,10 @@ class DesktopActivity : AppCompatActivity() {
         desktopStartupLaunched = false
         inputBridge.releaseAllPressedKeys()
         guestSession.stop()
+        hostBatteryBridge?.stop()
+        hostBatteryBridge = null
+        hostCameraBridge?.stop()
+        hostCameraBridge = null
         clipboardSyncManager.stop()
         externalDisplayManager.stop()
         desktopController.destroy()

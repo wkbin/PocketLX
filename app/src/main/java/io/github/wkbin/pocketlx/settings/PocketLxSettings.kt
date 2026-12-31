@@ -43,6 +43,13 @@ enum class GpuRenderMode(
         titleEn = "Safe Mode",
         subtitleEn = "If flickering occurs"
     ),
+    TURNIP_ADRENO(
+        id = "turnip",
+        titleZh = "高通 Turnip 直通（骁龙实验）",
+        subtitleZh = "仅高通 Adreno；直连 KGSL 驱动，需容器内含 Turnip ICD",
+        titleEn = "Snapdragon Turnip (Experimental)",
+        subtitleEn = "Adreno only; direct KGSL Vulkan/Zink, requires freedreno ICD"
+    ),
     SOFTWARE_LLVMPIPE(
         id = "software",
         titleZh = "软件渲染",

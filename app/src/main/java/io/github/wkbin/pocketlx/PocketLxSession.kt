@@ -24,6 +24,7 @@ data class DesktopLaunchConfig(
     val sharedHostDir: String? = null,
     val customMountsEnv: String? = null,
     val cursorThemeOverride: String? = null,
+    val turnipIcdPath: String? = null,
     val hostname: String? = null,
     val prebootedEnterPid: Int? = null,
     val extraEnv: Map<String, String> = emptyMap()
@@ -356,6 +357,15 @@ class PocketLxSession(
                 envMap["ZINK_DEBUG"] = "sync"
                 envMap["MESA_SHADER_CACHE_DISABLE"] = "1"
                 envMap["QSG_RENDER_LOOP"] = "basic"
+            }
+            GpuRenderMode.TURNIP_ADRENO -> {
+                envMap["VK_ICD_FILENAMES"] = config.turnipIcdPath
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+                envMap["TU_DEBUG"] = "noconform"
+                envMap["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                envMap["GALLIUM_DRIVER"] = "zink"
+                envMap["LIBGL_KOPPER_DRI2"] = "1"
             }
             GpuRenderMode.ZINK_HARDWARE -> Unit
         }

@@ -12,6 +12,10 @@
     <string name="settings_gpu_zink_desc">原生 Vulkan + Mesa Zink 硬件加速</string>
     <string name="settings_gpu_zink_badge">推荐</string>
 
+    <string name="settings_gpu_turnip_title">Turnip 骁龙直通</string>
+    <string name="settings_gpu_turnip_desc">高通 Adreno KGSL + Mesa Turnip 原生 Vulkan 直通</string>
+    <string name="settings_gpu_turnip_badge">高通</string>
+
     <string name="settings_gpu_safe_title">Vulkan 同步兼容</string>
     <string name="settings_gpu_safe_desc">同步提交，禁用着色器缓存以排查花屏</string>
     <string name="settings_gpu_safe_badge">兼容</string>

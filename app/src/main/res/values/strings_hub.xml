@@ -130,7 +130,11 @@
     <string name="detail_row_storage">Files &amp; Storage</string>
     <string name="detail_row_apps">App Center</string>
     <string name="apps_btn_pin">Pin</string>
-    <string name="detail_row_apps_sub">One-tap install VS Code, Office, Chinese IME &amp; more</string>
+    <string name="detail_row_apps_sub">One-tap install QQ, WeChat, VS Code &amp; more</string>
+    <string name="detail_group_display">Display &amp; Media</string>
+    <string name="detail_group_system">System &amp; Environment</string>
+    <string name="detail_group_storage">Storage &amp; Diagnostics</string>
+    <string name="detail_group_storage_sub_fmt">%1$s · Monitor · Logs</string>
     <string name="detail_row_shortcuts">Home Shortcuts</string>
     <string name="detail_row_shortcuts_sub">Pin Linux apps or commands to Android home screen</string>
     <string name="detail_row_audio">Audio &amp; Microphone</string>
@@ -140,6 +144,12 @@
     <string name="detail_audio_toggle_playback">Audio output (AAudio)</string>
     <string name="detail_audio_toggle_mic">Microphone input</string>
     <string name="detail_audio_mic_denied">Microphone permission denied; recording stays silent</string>
+    <string name="detail_audio_toggle_camera">Camera passthrough (/dev/video0, /dev/video1)</string>
+    <string name="detail_audio_camera_denied">Camera permission denied; V4L2 camera stays disabled</string>
+    <string name="detail_audio_status_camera_suffix"> · Camera</string>
+    <string name="detail_gpu_turnip_warn_title">Snapdragon Adreno Required</string>
+    <string name="detail_gpu_turnip_warn_msg">No /dev/kgsl-3d0 device was detected on this phone. Turnip direct mode only works on Qualcomm Snapdragon (Adreno) GPUs and requires the freedreno ICD inside the container. It will automatically fall back to Hardware Vulkan (Zink) if unavailable. Save anyway?</string>
+    <string name="detail_gpu_turnip_fallback_toast">Turnip unavailable (missing KGSL or freedreno ICD); fell back to Hardware Vulkan</string>
     <string name="detail_storage_action_browse">Browse in system Files app</string>
     <string name="detail_storage_action_all_files">Grant full phone storage (/mnt/sdcard)</string>
     <string name="detail_storage_action_toggle_mount">Toggle /mnt/sdcard mount</string>
@@ -253,6 +263,8 @@
     <string name="wizard_perm_storage_detail">Uses app-scoped folder until full storage access is granted</string>
     <string name="wizard_perm_mic_title">Microphone access</string>
     <string name="wizard_perm_mic_detail">Only needed if you enable mic input inside Linux apps</string>
+    <string name="wizard_perm_camera_title">Camera access (Optional)</string>
+    <string name="wizard_perm_camera_detail">Exposes phone cameras as /dev/video0 &amp; /dev/video1 when enabled</string>
     <string name="wizard_perm_root_title">Root engine access (Optional)</string>
     <string name="wizard_perm_root_detail">Unlocks native chroot engine with real uid=0 and zero syscall trap</string>
     <string name="keepalive_channel_name">Container keep-alive</string>

@@ -129,7 +129,11 @@
     <string name="detail_row_shell_sub">用命令行直接操作此容器</string>
     <string name="detail_row_storage">文件互通与存储</string>
     <string name="detail_row_apps">应用中心</string>
-    <string name="detail_row_apps_sub">一键装 VS Code、Office、中文输入法</string>
+    <string name="detail_row_apps_sub">一键装 QQ、微信、VS Code 等</string>
+    <string name="detail_group_display">显示与多媒体</string>
+    <string name="detail_group_system">系统与环境</string>
+    <string name="detail_group_storage">存储与诊断</string>
+    <string name="detail_group_storage_sub_fmt">%1$s · 监控 · 日志</string>
     <string name="detail_row_shortcuts">桌面快捷方式</string>
     <string name="detail_row_shortcuts_sub">将应用或命令固定到手机桌面</string>
     <string name="detail_row_audio">音频与麦克风</string>
@@ -139,6 +143,12 @@
     <string name="detail_audio_toggle_playback">启用音频输出（AAudio）</string>
     <string name="detail_audio_toggle_mic">启用麦克风输入</string>
     <string name="detail_audio_mic_denied">未授予麦克风权限，录音将输出静音</string>
+    <string name="detail_audio_toggle_camera">启用摄像头透传（/dev/video0、/dev/video1）</string>
+    <string name="detail_audio_camera_denied">未授予相机权限，V4L2 摄像头保持关闭</string>
+    <string name="detail_audio_status_camera_suffix"> · 摄像头</string>
+    <string name="detail_gpu_turnip_warn_title">需要高通骁龙 Adreno GPU</string>
+    <string name="detail_gpu_turnip_warn_msg">未在当前设备检测到 /dev/kgsl-3d0。Turnip 直通模式仅适用于高通骁龙（Adreno）且容器内需安装 freedreno Vulkan 驱动。若不可用将在启动时自动回退至通用硬件 Vulkan（Zink）。仍要保存吗？</string>
+    <string name="detail_gpu_turnip_fallback_toast">Turnip 不可用（缺少 KGSL 或 freedreno ICD），已自动回退到硬件 Vulkan</string>
     <string name="detail_storage_action_browse">在系统文件管理器中浏览</string>
     <string name="detail_storage_action_all_files">授权完整手机存储 (/mnt/sdcard)</string>
     <string name="detail_storage_action_toggle_mount">切换 /mnt/sdcard 挂载</string>
@@ -253,6 +263,8 @@
     <string name="wizard_perm_storage_detail">未授权时仅共享应用专属目录，授权后可访问完整手机存储</string>
     <string name="wizard_perm_mic_title">麦克风权限</string>
     <string name="wizard_perm_mic_detail">仅在 Linux 容器启用录音或语音通话时需要</string>
+    <string name="wizard_perm_camera_title">相机权限（可选）</string>
+    <string name="wizard_perm_camera_detail">开启后可在容器内使用 /dev/video0 与 /dev/video1 摄像头</string>
     <string name="wizard_perm_root_title">Root 引擎权限（可选）</string>
     <string name="wizard_perm_root_detail">解锁原生 chroot 引擎（真内核 uid=0、零系统调用拦截）</string>
     <string name="keepalive_channel_name">容器运行保活</string>
