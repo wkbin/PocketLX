@@ -326,6 +326,8 @@ object DiagnosticsExporter {
         appendOptionalBridgeLog(sb, "IME Bridge Log (/tmp/pocketlx-ime-bridge.log)", File(logRootDir, "tmp/pocketlx-ime-bridge.log"))
         appendOptionalBridgeLog(sb, "Clipboard Bridge Log (/tmp/pocketlx-clip-bridge.log)", File(logRootDir, "tmp/pocketlx-clip-bridge.log"))
         appendOptionalBridgeLog(sb, "VS Code Launch Log (/tmp/pocketlx_vscode.log)", File(logRootDir, "tmp/pocketlx_vscode.log"))
+        appendOptionalBridgeLog(sb, "Linux QQ Launch Log (/tmp/pocketlx_qq.log)", File(logRootDir, "tmp/pocketlx_qq.log"))
+        appendOptionalBridgeLog(sb, "WeChat Launch Log (/tmp/pocketlx_wechat.log)", File(logRootDir, "tmp/pocketlx_wechat.log"))
 
         sb.appendLine("=== Logcat (PocketLX*) ===")
         sb.appendLine(captureLogcat())

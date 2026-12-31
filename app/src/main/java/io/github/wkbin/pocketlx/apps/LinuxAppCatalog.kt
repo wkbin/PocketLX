@@ -179,6 +179,146 @@ object LinuxAppCatalog {
             uninstallCommand = "${APT_REMOVE_PREFIX}golang"
         ),
         LinuxAppSpec(
+            id = "linuxqq",
+            nameZh = "Linux QQ（官方版）",
+            nameEn = "Linux QQ (Official)",
+            descZh = "官方 Electron 原生版，自动签名下载并配置无沙盒与中文输入",
+            descEn = "Official Electron build with auto signed download, no-sandbox & CJK input",
+            category = AppCategory.OFFICE_MEDIA,
+            supportedDistros = DEB_DISTROS,
+            checkBinaryPaths = listOf("opt/QQ/qq"),
+            installCommand = """
+                set -e
+                export DEBIAN_FRONTEND=noninteractive
+                apt-get update -o APT::Sandbox::User=root
+                apt-get install -y --no-install-recommends -o APT::Sandbox::User=root curl ca-certificates fonts-noto-cjk libgbm1 libdrm2 libxkbcommon0
+                ARCH="${'$'}(dpkg --print-architecture)"
+                CFG="${'$'}(curl -fsSL https://cdn-go.cn/qq-web/im.qq.com_new/latest/rainbow/linuxConfig.js)"
+                if [ "${'$'}ARCH" = "arm64" ]; then
+                    RAW_URL="${'$'}(printf '%s' "${'$'}CFG" | grep -oE '"armDownloadUrl":\{[^}]*\}' | grep -oE 'https://[^"]+_arm64_[^"]+\.deb' | head -n 1)"
+                else
+                    RAW_URL="${'$'}(printf '%s' "${'$'}CFG" | grep -oE '"x64DownloadUrl":\{[^}]*\}' | grep -oE 'https://[^"]+_amd64_[^"]+\.deb' | head -n 1)"
+                fi
+                if [ -z "${'$'}RAW_URL" ]; then
+                    echo "Failed to parse official Linux QQ download URL for ${'$'}ARCH" >&2
+                    exit 1
+                fi
+                SIGN_RESP="${'$'}(curl -fsSL -X POST "https://im.qq.com/http2rpc/gotrpc/noauth/trpc.qqntv2.urlsign.UrlSign/GetSign" -H "Content-Type: application/json" -H 'x-oidb: {"uint32_command":"0x9b8e","uint32_service_type":1}' -d "{\"url\":\"${'$'}RAW_URL\"}" || true)"
+                SIGNED_URL="${'$'}(printf '%s' "${'$'}SIGN_RESP" | grep -oE '"url":"https://[^"]+"' | head -n 1 | sed 's/^"url":"//; s/"$//; s/\\u0026/\&/g')"
+                DL_URL="${'$'}{SIGNED_URL:-${'$'}RAW_URL}"
+                echo "Downloading Linux QQ (${'$'}ARCH)..."
+                curl -fL --retry 3 -o /tmp/pocketlx_linuxqq.deb "${'$'}DL_URL"
+                apt-get install -y -o APT::Sandbox::User=root /tmp/pocketlx_linuxqq.deb
+                rm -f /tmp/pocketlx_linuxqq.deb
+                cat <<'EOF' > /usr/local/bin/pocketlx-qq
+                #!/bin/sh
+                unset ELECTRON_RUN_AS_NODE WAYLAND_DISPLAY VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_KOPPER_DRI2 XMODIFIERS
+                export ELECTRON_DISABLE_SANDBOX=1
+                export ELECTRON_OZONE_PLATFORM_HINT=x11
+                export GTK_IM_MODULE=gtk-im-context-simple
+                export LIBGL_ALWAYS_SOFTWARE=1
+                if [ ! -t 2 ]; then
+                    exec /opt/QQ/qq \
+                        --no-sandbox \
+                        --disable-chromium-sandbox \
+                        --disable-gpu-sandbox \
+                        --disable-gpu \
+                        --disable-gpu-compositing \
+                        --disable-dev-shm-usage \
+                        --ozone-platform=x11 \
+                        --password-store=basic \
+                        "${'$'}@" >/tmp/pocketlx_qq.log 2>&1
+                fi
+                exec /opt/QQ/qq \
+                    --no-sandbox \
+                    --disable-chromium-sandbox \
+                    --disable-gpu-sandbox \
+                    --disable-gpu \
+                    --disable-gpu-compositing \
+                    --disable-dev-shm-usage \
+                    --ozone-platform=x11 \
+                    --password-store=basic \
+                    "${'$'}@"
+                EOF
+                chmod 755 /usr/local/bin/pocketlx-qq
+                cp /usr/local/bin/pocketlx-qq /usr/local/bin/qq
+                chmod 755 /usr/local/bin/qq
+                if [ -f /usr/share/applications/qq.desktop ]; then
+                    sed -i -E 's|^Exec=("?/opt/QQ/qq"?|"?/usr/bin/qq"?|qq)( --no-sandbox| --disable-chromium-sandbox| --no-zygote| --disable-gpu-sandbox| --disable-gpu| --disable-gpu-compositing| --disable-dev-shm-usage| --ozone-platform=x11| --password-store=basic)*|Exec=/usr/local/bin/pocketlx-qq|g' /usr/share/applications/qq.desktop
+                fi
+                rm -f /root/.cache/ksycoca5_*
+                if command -v kbuildsycoca5 >/dev/null 2>&1; then
+                    kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+                fi
+                echo "Linux QQ installed successfully."
+            """.trimIndent(),
+            uninstallCommand = "${APT_REMOVE_PREFIX}linuxqq && rm -f /usr/local/bin/pocketlx-qq /usr/local/bin/qq /root/.cache/ksycoca5_*",
+            desktopFileHint = "qq"
+        ),
+        LinuxAppSpec(
+            id = "wechat",
+            nameZh = "微信 Linux 原生版",
+            nameEn = "WeChat for Linux",
+            descZh = "腾讯官方原生版，自动补齐运行库、Qt 缩放与中文输入适配",
+            descEn = "Official Tencent native client with runtime libs, Qt XCB & CJK input",
+            category = AppCategory.OFFICE_MEDIA,
+            supportedDistros = DEB_DISTROS,
+            checkBinaryPaths = listOf("opt/wechat/wechat", "usr/bin/wechat"),
+            installCommand = """
+                set -e
+                export DEBIAN_FRONTEND=noninteractive
+                apt-get update -o APT::Sandbox::User=root
+                apt-get install -y --no-install-recommends -o APT::Sandbox::User=root \
+                    curl ca-certificates fonts-noto-cjk libatomic1 libnss3 libnspr4 \
+                    libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 \
+                    libxkbcommon0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 \
+                    libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+                    libxcb-xfixes0 libxcb-xinerama0 libxcomposite1 libxdamage1 \
+                    libxrandr2 libxtst6 libxfixes3 libxrender1 libatspi2.0-0 libdbus-1-3
+                apt-get install -y --no-install-recommends -o APT::Sandbox::User=root libxcb-cursor0 || true
+                apt-get install -y --no-install-recommends -o APT::Sandbox::User=root libasound2t64 || \
+                    apt-get install -y --no-install-recommends -o APT::Sandbox::User=root libasound2 || true
+                ARCH="${'$'}(dpkg --print-architecture)"
+                if [ "${'$'}ARCH" = "arm64" ]; then
+                    DL_URL="https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_arm64.deb"
+                else
+                    DL_URL="https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb"
+                fi
+                echo "Downloading WeChat (${'$'}ARCH)..."
+                curl -fL --retry 3 -o /tmp/pocketlx_wechat.deb "${'$'}DL_URL"
+                apt-get install -y -o APT::Sandbox::User=root /tmp/pocketlx_wechat.deb
+                rm -f /tmp/pocketlx_wechat.deb
+                cat <<'EOF' > /usr/local/bin/pocketlx-wechat
+                #!/bin/sh
+                unset WAYLAND_DISPLAY VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_KOPPER_DRI2 XMODIFIERS QT_IM_MODULE
+                export QT_QPA_PLATFORM=xcb
+                export QT_AUTO_SCREEN_SCALE_FACTOR=0
+                export QT_OPENGL=software
+                export QTWEBENGINE_DISABLE_SANDBOX=1
+                export QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu-sandbox --disable-gpu --disable-dev-shm-usage"
+                export ELECTRON_DISABLE_SANDBOX=1
+                export LIBGL_ALWAYS_SOFTWARE=1
+                if [ ! -t 2 ]; then
+                    exec /opt/wechat/wechat "${'$'}@" >/tmp/pocketlx_wechat.log 2>&1
+                fi
+                exec /opt/wechat/wechat "${'$'}@"
+                EOF
+                chmod 755 /usr/local/bin/pocketlx-wechat
+                cp /usr/local/bin/pocketlx-wechat /usr/local/bin/wechat
+                chmod 755 /usr/local/bin/wechat
+                if [ -f /usr/share/applications/wechat.desktop ]; then
+                    sed -i -E 's|^Exec=("?/opt/wechat/wechat"?|"?/usr/bin/wechat"?|wechat)( --no-sandbox| --disable-gpu-sandbox| --disable-gpu| --disable-dev-shm-usage)*|Exec=/usr/local/bin/pocketlx-wechat|g' /usr/share/applications/wechat.desktop
+                fi
+                rm -f /root/.cache/ksycoca5_*
+                if command -v kbuildsycoca5 >/dev/null 2>&1; then
+                    kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+                fi
+                echo "WeChat installed successfully."
+            """.trimIndent(),
+            uninstallCommand = "${APT_REMOVE_PREFIX}wechat && rm -f /usr/local/bin/pocketlx-wechat /usr/local/bin/wechat /root/.cache/ksycoca5_*",
+            desktopFileHint = "wechat"
+        ),
+        LinuxAppSpec(
             id = "libreoffice",
             nameZh = "LibreOffice 办公套件",
             nameEn = "LibreOffice Suite",
@@ -395,6 +535,36 @@ object LinuxAppCatalog {
             checkBinaryPaths = listOf("usr/bin/startxfce4"),
             installCommand = "${PACMAN_PREFIX}xorg-xwayland xfce4 xfce4-terminal dbus noto-fonts-cjk",
             uninstallCommand = "${PACMAN_REMOVE_PREFIX}xfce4 xfce4-terminal"
+        ),
+        LinuxAppSpec(
+            id = "mesa-turnip",
+            nameZh = "Mesa Turnip 驱动（高通骁龙）",
+            nameEn = "Mesa Turnip Driver (Snapdragon)",
+            descZh = "安装 freedreno / Turnip Vulkan 驱动，供高通 Adreno 直通模式使用",
+            descEn = "Install freedreno / Turnip Vulkan ICD for Snapdragon Adreno direct mode",
+            category = AppCategory.CHINESE_SYSTEM,
+            supportedDistros = DEB_DISTROS,
+            checkBinaryPaths = listOf(
+                "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+                "usr/share/vulkan/icd.d/freedreno_icd.json"
+            ),
+            installCommand = "${APT_PREFIX}mesa-vulkan-drivers vulkan-tools",
+            uninstallCommand = "${APT_REMOVE_PREFIX}mesa-vulkan-drivers"
+        ),
+        LinuxAppSpec(
+            id = "arch-turnip",
+            nameZh = "Mesa Turnip 驱动（高通骁龙）",
+            nameEn = "Mesa Turnip Driver (Snapdragon)",
+            descZh = "通过 pacman 安装 vulkan-freedreno，供高通 Adreno 直通模式使用",
+            descEn = "Install vulkan-freedreno via pacman for Snapdragon Adreno direct mode",
+            category = AppCategory.CHINESE_SYSTEM,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf(
+                "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+                "usr/share/vulkan/icd.d/freedreno_icd.json"
+            ),
+            installCommand = "${PACMAN_PREFIX}vulkan-freedreno vulkan-tools",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}vulkan-freedreno"
         )
     )
 

@@ -164,4 +164,87 @@ class LinuxAppCatalogTest {
         assertTrue(desktopFile.readText(Charsets.UTF_8) == patchedDesktop)
         assertTrue("fresh ksycoca5 cache should remain when no files changed", freshCache.exists())
     }
+
+    @Test
+    fun linuxQqAndWeChatInstallAndAutoPatchConfigureSafeWrappers() {
+        val officeApps = LinuxAppCatalog.appsForDistro(ContainerDistro.UBUNTU, AppCategory.OFFICE_MEDIA)
+        val qq = officeApps.first { it.id == "linuxqq" }
+        val wechat = officeApps.first { it.id == "wechat" }
+
+        assertTrue(qq.installCommand.contains("linuxConfig.js"))
+        assertTrue(qq.installCommand.contains("UrlSign/GetSign"))
+        assertTrue(qq.installCommand.contains("/usr/local/bin/pocketlx-qq"))
+        assertTrue(qq.installCommand.contains("GTK_IM_MODULE=gtk-im-context-simple"))
+        assertTrue(qq.installCommand.contains("XMODIFIERS"))
+        val qqInstallWrapper = qq.installCommand.substringAfter("cat <<'EOF' > /usr/local/bin/pocketlx-qq").substringBefore("EOF")
+        assertFalse("QQ install wrapper must not pass --no-zygote", qqInstallWrapper.contains("--no-zygote"))
+
+        assertTrue(wechat.installCommand.contains("WeChatLinux_arm64.deb"))
+        assertTrue(wechat.installCommand.contains("WeChatLinux_x86_64.deb"))
+        assertTrue(wechat.installCommand.contains("libatomic1"))
+        assertTrue(wechat.installCommand.contains("libxcb-icccm4"))
+        assertTrue(wechat.installCommand.contains("/usr/local/bin/pocketlx-wechat"))
+        assertTrue(wechat.installCommand.contains("QT_QPA_PLATFORM=xcb"))
+        assertTrue(wechat.installCommand.contains("QTWEBENGINE_DISABLE_SANDBOX=1"))
+
+        val rootfs = tmp.newFolder("rootfs_qq_wechat")
+        File(rootfs, "opt/QQ/qq").apply { parentFile?.mkdirs(); writeText("qqbin") }
+        File(rootfs, "opt/wechat/wechat").apply { parentFile?.mkdirs(); writeText("wxbin") }
+
+        val qqDesktop = File(rootfs, "usr/share/applications/qq.desktop").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """
+                [Desktop Entry]
+                Name=QQ
+                Exec=/opt/QQ/qq %U
+                """.trimIndent()
+            )
+        }
+        val wechatDesktop = File(rootfs, "usr/share/applications/wechat.desktop").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """
+                [Desktop Entry]
+                Name=WeChat
+                Exec=/usr/bin/wechat %U
+                """.trimIndent()
+            )
+        }
+        val staleCache = File(rootfs, "root/.cache/ksycoca5_zh_CN_old").apply {
+            parentFile?.mkdirs()
+            writeText("stale")
+        }
+
+        RootfsManager.patchInstalledDesktopApps(rootfs)
+
+        val qqWrapper = File(rootfs, "usr/local/bin/pocketlx-qq")
+        val qqShim = File(rootfs, "usr/local/bin/qq")
+        val wechatWrapper = File(rootfs, "usr/local/bin/pocketlx-wechat")
+        val wechatShim = File(rootfs, "usr/local/bin/wechat")
+        assertTrue(qqWrapper.exists())
+        assertTrue(qqShim.exists())
+        assertTrue(wechatWrapper.exists())
+        assertTrue(wechatShim.exists())
+        assertTrue(qqWrapper.readText(Charsets.UTF_8).contains("GTK_IM_MODULE=gtk-im-context-simple"))
+        assertFalse(qqWrapper.readText(Charsets.UTF_8).contains("--no-zygote"))
+        assertTrue(wechatWrapper.readText(Charsets.UTF_8).contains("QT_QPA_PLATFORM=xcb"))
+        assertTrue(wechatWrapper.readText(Charsets.UTF_8).contains("QTWEBENGINE_DISABLE_SANDBOX=1"))
+
+        val patchedQqDesktop = qqDesktop.readText(Charsets.UTF_8)
+        val patchedWechatDesktop = wechatDesktop.readText(Charsets.UTF_8)
+        assertTrue(patchedQqDesktop.contains("Exec=/usr/local/bin/pocketlx-qq %U"))
+        assertTrue(patchedWechatDesktop.contains("Exec=/usr/local/bin/pocketlx-wechat %U"))
+        assertFalse("stale ksycoca5 cache should be deleted after patch", staleCache.exists())
+
+        // Idempotency check
+        val freshCache = File(rootfs, "root/.cache/ksycoca5_zh_CN_new").apply {
+            parentFile?.mkdirs()
+            writeText("fresh")
+        }
+        RootfsManager.patchInstalledDesktopApps(rootfs)
+        assertTrue(qqDesktop.readText(Charsets.UTF_8) == patchedQqDesktop)
+        assertTrue(wechatDesktop.readText(Charsets.UTF_8) == patchedWechatDesktop)
+        assertTrue("fresh ksycoca5 cache should remain when no files changed", freshCache.exists())
+    }
 }

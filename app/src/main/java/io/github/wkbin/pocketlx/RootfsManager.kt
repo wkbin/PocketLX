@@ -123,6 +123,58 @@ class RootfsManager(private val context: Context) {
             "    --user-data-dir=/root/.vscode-data \\\n" +
             "    \"\$@\"\n"
 
+        internal const val POCKETLX_QQ_WRAPPER = "#!/bin/sh\n" +
+            "unset ELECTRON_RUN_AS_NODE WAYLAND_DISPLAY VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_KOPPER_DRI2 XMODIFIERS\n" +
+            "export ELECTRON_DISABLE_SANDBOX=1\n" +
+            "export ELECTRON_OZONE_PLATFORM_HINT=x11\n" +
+            "export GTK_IM_MODULE=gtk-im-context-simple\n" +
+            "export LIBGL_ALWAYS_SOFTWARE=1\n" +
+            "if [ ! -t 2 ]; then\n" +
+            "    exec /opt/QQ/qq \\\n" +
+            "        --no-sandbox \\\n" +
+            "        --disable-chromium-sandbox \\\n" +
+            "        --disable-gpu-sandbox \\\n" +
+            "        --disable-gpu \\\n" +
+            "        --disable-gpu-compositing \\\n" +
+            "        --disable-dev-shm-usage \\\n" +
+            "        --ozone-platform=x11 \\\n" +
+            "        --password-store=basic \\\n" +
+            "        \"\$@\" >/tmp/pocketlx_qq.log 2>&1\n" +
+            "fi\n" +
+            "exec /opt/QQ/qq \\\n" +
+            "    --no-sandbox \\\n" +
+            "    --disable-chromium-sandbox \\\n" +
+            "    --disable-gpu-sandbox \\\n" +
+            "    --disable-gpu \\\n" +
+            "    --disable-gpu-compositing \\\n" +
+            "    --disable-dev-shm-usage \\\n" +
+            "    --ozone-platform=x11 \\\n" +
+            "    --password-store=basic \\\n" +
+            "    \"\$@\"\n"
+
+        internal const val POCKETLX_WECHAT_WRAPPER = "#!/bin/sh\n" +
+            "unset WAYLAND_DISPLAY VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_KOPPER_DRI2 XMODIFIERS QT_IM_MODULE\n" +
+            "export QT_QPA_PLATFORM=xcb\n" +
+            "export QT_AUTO_SCREEN_SCALE_FACTOR=0\n" +
+            "export QT_OPENGL=software\n" +
+            "export QTWEBENGINE_DISABLE_SANDBOX=1\n" +
+            "export QTWEBENGINE_CHROMIUM_FLAGS=\"--no-sandbox --disable-gpu-sandbox --disable-gpu --disable-dev-shm-usage\"\n" +
+            "export ELECTRON_DISABLE_SANDBOX=1\n" +
+            "export LIBGL_ALWAYS_SOFTWARE=1\n" +
+            "if [ ! -t 2 ]; then\n" +
+            "    exec /opt/wechat/wechat \"\$@\" >/tmp/pocketlx_wechat.log 2>&1\n" +
+            "fi\n" +
+            "exec /opt/wechat/wechat \"\$@\"\n"
+
+        private data class DesktopAppPatchSpec(
+            val checkRelPaths: List<String>,
+            val wrapperNames: List<String>,
+            val primaryWrapperPath: String,
+            val wrapperContent: String,
+            val execRegex: Regex,
+            val legacyFlags: Set<String>
+        )
+
         private val LEGACY_CODE_FLAGS = setOf(
             "--no-sandbox",
             "--disable-chromium-sandbox",
@@ -136,27 +188,84 @@ class RootfsManager(private val context: Context) {
             "--user-data-dir=/root/.vscode-data"
         )
 
+        private val LEGACY_QQ_FLAGS = setOf(
+            "--no-sandbox",
+            "--disable-chromium-sandbox",
+            "--no-zygote",
+            "--disable-gpu-sandbox",
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+            "--disable-dev-shm-usage",
+            "--ozone-platform=x11",
+            "--password-store=basic"
+        )
+
+        private val LEGACY_WECHAT_FLAGS = setOf(
+            "--no-sandbox",
+            "--disable-gpu-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage"
+        )
+
         private val CODE_EXEC_LINE_REGEX =
             Regex("""^Exec=(?:"/usr/share/code/code"|/usr/share/code/code|"/usr/bin/code"|/usr/bin/code|code)(?=\s|$)(.*)$""")
 
+        private val QQ_EXEC_LINE_REGEX =
+            Regex("""^Exec=(?:"/opt/QQ/qq"|/opt/QQ/qq|"/usr/bin/qq"|/usr/bin/qq|qq)(?=\s|$)(.*)$""")
+
+        private val WECHAT_EXEC_LINE_REGEX =
+            Regex("""^Exec=(?:"/opt/wechat/wechat"|/opt/wechat/wechat|"/usr/bin/wechat"|/usr/bin/wechat|wechat)(?=\s|$)(.*)$""")
+
+        private val DESKTOP_APP_PATCH_SPECS = listOf(
+            DesktopAppPatchSpec(
+                checkRelPaths = listOf("usr/share/code/code"),
+                wrapperNames = listOf("pocketlx-code", "code"),
+                primaryWrapperPath = "/usr/local/bin/pocketlx-code",
+                wrapperContent = POCKETLX_CODE_WRAPPER,
+                execRegex = CODE_EXEC_LINE_REGEX,
+                legacyFlags = LEGACY_CODE_FLAGS
+            ),
+            DesktopAppPatchSpec(
+                checkRelPaths = listOf("opt/QQ/qq"),
+                wrapperNames = listOf("pocketlx-qq", "qq"),
+                primaryWrapperPath = "/usr/local/bin/pocketlx-qq",
+                wrapperContent = POCKETLX_QQ_WRAPPER,
+                execRegex = QQ_EXEC_LINE_REGEX,
+                legacyFlags = LEGACY_QQ_FLAGS
+            ),
+            DesktopAppPatchSpec(
+                checkRelPaths = listOf("opt/wechat/wechat", "usr/bin/wechat"),
+                wrapperNames = listOf("pocketlx-wechat", "wechat"),
+                primaryWrapperPath = "/usr/local/bin/pocketlx-wechat",
+                wrapperContent = POCKETLX_WECHAT_WRAPPER,
+                execRegex = WECHAT_EXEC_LINE_REGEX,
+                legacyFlags = LEGACY_WECHAT_FLAGS
+            )
+        )
+
         internal fun patchInstalledDesktopApps(targetDir: File) {
             try {
-                val codeBin = File(targetDir, "usr/share/code/code")
-                if (!codeBin.exists()) return
+                val activeSpecs = DESKTOP_APP_PATCH_SPECS.filter { spec ->
+                    spec.checkRelPaths.any { rel -> File(targetDir, rel).exists() }
+                }
+                if (activeSpecs.isEmpty()) return
+
                 var anyChanged = false
                 val binDir = File(targetDir, "usr/local/bin")
                 binDir.mkdirs()
-                for (name in listOf("pocketlx-code", "code")) {
-                    val wrapper = File(binDir, name)
-                    if (!wrapper.exists() || wrapper.readText(Charsets.UTF_8) != POCKETLX_CODE_WRAPPER) {
-                        wrapper.writeText(POCKETLX_CODE_WRAPPER, Charsets.UTF_8)
-                        anyChanged = true
+                for (spec in activeSpecs) {
+                    for (name in spec.wrapperNames) {
+                        val wrapper = File(binDir, name)
+                        if (!wrapper.exists() || wrapper.readText(Charsets.UTF_8) != spec.wrapperContent) {
+                            wrapper.writeText(spec.wrapperContent, Charsets.UTF_8)
+                            anyChanged = true
+                        }
+                        try {
+                            Os.chmod(wrapper.path, 0b111_101_101)
+                        } catch (_: Throwable) {
+                        }
+                        wrapper.setExecutable(true, false)
                     }
-                    try {
-                        Os.chmod(wrapper.path, 0b111_101_101)
-                    } catch (_: Throwable) {
-                    }
-                    wrapper.setExecutable(true, false)
                 }
 
                 val desktopFiles = linkedMapOf<String, File>()
@@ -175,20 +284,23 @@ class RootfsManager(private val context: Context) {
                     if (!desktopFile.exists() || !desktopFile.isFile) continue
                     val content = desktopFile.readText(Charsets.UTF_8)
                     val updated = content.lineSequence().joinToString("\n") { line ->
-                        val match = CODE_EXEC_LINE_REGEX.matchEntire(line)
-                        if (match != null) {
-                            val rest = match.groupValues[1].trim()
-                            val keptArgs = rest.split(Regex("""\s+"""))
-                                .filter { it.isNotEmpty() && it !in LEGACY_CODE_FLAGS }
-                                .joinToString(" ")
-                            if (keptArgs.isNotEmpty()) {
-                                "Exec=/usr/local/bin/pocketlx-code $keptArgs"
-                            } else {
-                                "Exec=/usr/local/bin/pocketlx-code"
+                        var rewritten = line
+                        for (spec in activeSpecs) {
+                            val match = spec.execRegex.matchEntire(rewritten)
+                            if (match != null) {
+                                val rest = match.groupValues[1].trim()
+                                val keptArgs = rest.split(Regex("""\s+"""))
+                                    .filter { it.isNotEmpty() && it !in spec.legacyFlags }
+                                    .joinToString(" ")
+                                rewritten = if (keptArgs.isNotEmpty()) {
+                                    "Exec=${spec.primaryWrapperPath} $keptArgs"
+                                } else {
+                                    "Exec=${spec.primaryWrapperPath}"
+                                }
+                                break
                             }
-                        } else {
-                            line
                         }
+                        rewritten
                     }
                     if (updated != content) {
                         desktopFile.writeText(updated, Charsets.UTF_8)
