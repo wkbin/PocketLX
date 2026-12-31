@@ -6,6 +6,8 @@ import android.os.StatFs
 import android.system.Os
 import android.util.Log
 import io.github.wkbin.pocketlx.container.ContainerDistro
+import io.github.wkbin.pocketlx.container.LinuxContainer
+import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
 import io.github.wkbin.pocketlx.rootfs.AptMirrorPreset
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.Distro
@@ -45,6 +47,296 @@ class RootfsManager(private val context: Context) {
         const val UBUNTU_VERSION = "24.04"
         const val UBUNTU_MIN_FREE_BYTES = 3_500_000_000L
         const val UBUNTU_DOWNLOAD_MIN_FREE_BYTES = 4_100_000_000L
+
+        const val DEBIAN_VERSION = "12"
+        const val DEBIAN_MIN_FREE_BYTES = 3_200_000_000L
+        const val DEBIAN_DOWNLOAD_MIN_FREE_BYTES = 3_800_000_000L
+
+        const val ARCH_VERSION = "Rolling"
+        const val ARCH_MIN_FREE_BYTES = 2_800_000_000L
+        const val ARCH_DOWNLOAD_MIN_FREE_BYTES = 3_800_000_000L
+
+        internal fun repairMissingWallpaperPaths(
+            targetDir: File,
+            appletsRc: File,
+            fallbackWallpaperUri: String
+        ): Boolean {
+            if (!appletsRc.exists() || !appletsRc.isFile) return false
+            return runCatching {
+                val content = appletsRc.readText(Charsets.UTF_8)
+                val uriRegex = Regex("""(?m)^(Image=file://)(/[^\r\n]+?)\s*$""")
+                val updated = uriRegex.replace(content) { m ->
+                    val rawPath = m.groupValues[2]
+                    val decoded = runCatching {
+                        java.net.URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8")
+                    }.getOrDefault(rawPath)
+                    val rel = decoded.trimStart('/')
+                    if (rel.isEmpty() || rel.contains("..")) {
+                        m.value
+                    } else {
+                        val hostFile = File(targetDir, rel)
+                        if (hostFile.exists()) {
+                            m.value
+                        } else {
+                            "Image=$fallbackWallpaperUri"
+                        }
+                    }
+                }
+                if (updated != content) {
+                    appletsRc.writeText(updated, Charsets.UTF_8)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        }
+
+        internal const val POCKETLX_CODE_WRAPPER = "#!/bin/sh\n" +
+            "mkdir -p /root/.vscode-data\n" +
+            "unset ELECTRON_RUN_AS_NODE WAYLAND_DISPLAY VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_KOPPER_DRI2 XMODIFIERS\n" +
+            "export ELECTRON_DISABLE_SANDBOX=1\n" +
+            "export ELECTRON_OZONE_PLATFORM_HINT=x11\n" +
+            "export GTK_IM_MODULE=gtk-im-context-simple\n" +
+            "export LIBGL_ALWAYS_SOFTWARE=1\n" +
+            "if [ ! -t 2 ]; then\n" +
+            "    exec /usr/share/code/code \\\n" +
+            "        --no-sandbox \\\n" +
+            "        --disable-chromium-sandbox \\\n" +
+            "        --disable-gpu-sandbox \\\n" +
+            "        --disable-gpu \\\n" +
+            "        --disable-gpu-compositing \\\n" +
+            "        --disable-dev-shm-usage \\\n" +
+            "        --ozone-platform=x11 \\\n" +
+            "        --password-store=basic \\\n" +
+            "        --user-data-dir=/root/.vscode-data \\\n" +
+            "        \"\$@\" >/tmp/pocketlx_vscode.log 2>&1\n" +
+            "fi\n" +
+            "exec /usr/share/code/code \\\n" +
+            "    --no-sandbox \\\n" +
+            "    --disable-chromium-sandbox \\\n" +
+            "    --disable-gpu-sandbox \\\n" +
+            "    --disable-gpu \\\n" +
+            "    --disable-gpu-compositing \\\n" +
+            "    --disable-dev-shm-usage \\\n" +
+            "    --ozone-platform=x11 \\\n" +
+            "    --password-store=basic \\\n" +
+            "    --user-data-dir=/root/.vscode-data \\\n" +
+            "    \"\$@\"\n"
+
+        private val LEGACY_CODE_FLAGS = setOf(
+            "--no-sandbox",
+            "--disable-chromium-sandbox",
+            "--no-zygote",
+            "--disable-gpu-sandbox",
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+            "--disable-dev-shm-usage",
+            "--ozone-platform=x11",
+            "--password-store=basic",
+            "--user-data-dir=/root/.vscode-data"
+        )
+
+        private val CODE_EXEC_LINE_REGEX =
+            Regex("""^Exec=(?:"/usr/share/code/code"|/usr/share/code/code|"/usr/bin/code"|/usr/bin/code|code)(?=\s|$)(.*)$""")
+
+        internal fun patchInstalledDesktopApps(targetDir: File) {
+            try {
+                val codeBin = File(targetDir, "usr/share/code/code")
+                if (!codeBin.exists()) return
+                var anyChanged = false
+                val binDir = File(targetDir, "usr/local/bin")
+                binDir.mkdirs()
+                for (name in listOf("pocketlx-code", "code")) {
+                    val wrapper = File(binDir, name)
+                    if (!wrapper.exists() || wrapper.readText(Charsets.UTF_8) != POCKETLX_CODE_WRAPPER) {
+                        wrapper.writeText(POCKETLX_CODE_WRAPPER, Charsets.UTF_8)
+                        anyChanged = true
+                    }
+                    try {
+                        Os.chmod(wrapper.path, 0b111_101_101)
+                    } catch (_: Throwable) {
+                    }
+                    wrapper.setExecutable(true, false)
+                }
+
+                val desktopFiles = linkedMapOf<String, File>()
+                for (relDir in listOf("usr/share/applications", "root/.local/share/applications", "root/Desktop")) {
+                    val dir = File(targetDir, relDir)
+                    if (dir.isDirectory) {
+                        dir.listFiles { f ->
+                            f.isFile && f.name.endsWith(".desktop")
+                        }?.forEach { f ->
+                            val key = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                            desktopFiles[key] = f
+                        }
+                    }
+                }
+                for (desktopFile in desktopFiles.values) {
+                    if (!desktopFile.exists() || !desktopFile.isFile) continue
+                    val content = desktopFile.readText(Charsets.UTF_8)
+                    val updated = content.lineSequence().joinToString("\n") { line ->
+                        val match = CODE_EXEC_LINE_REGEX.matchEntire(line)
+                        if (match != null) {
+                            val rest = match.groupValues[1].trim()
+                            val keptArgs = rest.split(Regex("""\s+"""))
+                                .filter { it.isNotEmpty() && it !in LEGACY_CODE_FLAGS }
+                                .joinToString(" ")
+                            if (keptArgs.isNotEmpty()) {
+                                "Exec=/usr/local/bin/pocketlx-code $keptArgs"
+                            } else {
+                                "Exec=/usr/local/bin/pocketlx-code"
+                            }
+                        } else {
+                            line
+                        }
+                    }
+                    if (updated != content) {
+                        desktopFile.writeText(updated, Charsets.UTF_8)
+                        anyChanged = true
+                    }
+                }
+
+                if (anyChanged) {
+                    val cacheDir = File(targetDir, "root/.cache")
+                    if (cacheDir.isDirectory) {
+                        cacheDir.listFiles { f ->
+                            f.isFile && f.name.startsWith("ksycoca5_")
+                        }?.forEach { runCatching { it.delete() } }
+                    }
+                }
+            } catch (t: Throwable) {
+                runCatching { Log.w(TAG, "patchInstalledDesktopApps failed: ${t.message}") }
+            }
+        }
+
+        internal fun patchSessionStartScriptContent(content: String): String {
+            var updated = content
+
+            if (!updated.contains("POCKETLX_GPU_MODE")) {
+                val gpuBlockReplacement = """
+export POCKETLX_GPU_MODE="${'$'}{POCKETLX_GPU_MODE:-zink}"
+if [ "${'$'}POCKETLX_GPU_MODE" = "software" ]; then
+    unset VK_ICD_FILENAMES || true
+    export LIBGL_ALWAYS_SOFTWARE="1"
+    export MESA_LOADER_DRIVER_OVERRIDE="llvmpipe"
+    export GALLIUM_DRIVER="llvmpipe"
+else
+    unset LIBGL_ALWAYS_SOFTWARE || true
+    DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json"
+    if [ "${'$'}(uname -m)" = "x86_64" ] && [ -f "/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json" ]; then
+        DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json"
+    fi
+    if [ -z "${'$'}{VK_ICD_FILENAMES:-}" ]; then
+        export VK_ICD_FILENAMES="${'$'}DEFAULT_VK_ICD"
+    elif [[ "${'$'}{VK_ICD_FILENAMES}" == /usr/share/vulkan/icd.d/pocketlx_icd.*.json ]] && [ ! -f "${'$'}{VK_ICD_FILENAMES}" ]; then
+        export VK_ICD_FILENAMES="${'$'}DEFAULT_VK_ICD"
+    else
+        export VK_ICD_FILENAMES
+    fi
+    export MESA_LOADER_DRIVER_OVERRIDE="${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+    export GALLIUM_DRIVER="${'$'}{GALLIUM_DRIVER:-zink}"
+    export LIBGL_KOPPER_DRI2="${'$'}{LIBGL_KOPPER_DRI2:-1}"
+    if [ "${'$'}POCKETLX_GPU_MODE" = "zink_safe" ]; then
+        export ZINK_DEBUG="${'$'}{ZINK_DEBUG:-sync}"
+        export MESA_SHADER_CACHE_DISABLE="${'$'}{MESA_SHADER_CACHE_DISABLE:-1}"
+        export QSG_RENDER_LOOP="${'$'}{QSG_RENDER_LOOP:-basic}"
+    fi
+fi
+                """.trimIndent()
+
+                updated = updated.replace(
+                    Regex("(?m)^# Never allow software GL override\\s*\\nunset LIBGL_ALWAYS_SOFTWARE \\|\\| true\\s*\\n"),
+                    ""
+                )
+                val vkBlockRegex = Regex(
+                    """(?s)DEFAULT_VK_ICD=.*?export LIBGL_KOPPER_DRI2="[^"]*""""
+                )
+                if (vkBlockRegex.containsMatchIn(updated)) {
+                    updated = vkBlockRegex.replace(updated, Matcher.quoteReplacement(gpuBlockReplacement))
+                } else {
+                    val fallbackRegex = Regex(
+                        """(?m)^export MESA_LOADER_DRIVER_OVERRIDE=.*\nexport GALLIUM_DRIVER=.*(?:\nexport LIBGL_KOPPER_DRI2=.*)?"""
+                    )
+                    if (fallbackRegex.containsMatchIn(updated)) {
+                        updated = fallbackRegex.replace(updated, Matcher.quoteReplacement(gpuBlockReplacement))
+                    }
+                }
+            }
+
+            if (!updated.contains("QT_XCB_GL_INTEGRATION")) {
+                val qtPlatformRegex = Regex("""(?m)^export QT_QPA_PLATFORM=.*$""")
+                val match = qtPlatformRegex.find(updated)
+                if (match != null) {
+                    val inserted = match.value + "\nexport QT_XCB_GL_INTEGRATION=\"\${QT_XCB_GL_INTEGRATION:-xcb_egl}\""
+                    updated = updated.replaceRange(match.range, inserted)
+                }
+            }
+
+            val kdeXlibMatch = Regex("""(?m)^([ \t]*export XLIB_SKIP_ARGB_VISUALS="1"[ \t]*)$""").find(updated)
+            if (kdeXlibMatch != null) {
+                val afterLine = updated.substring(kdeXlibMatch.range.last + 1).take(240)
+                if (!afterLine.contains("QSG_RENDER_LOOP")) {
+                    val indent = Regex("""^[ \t]*""").find(kdeXlibMatch.value)?.value.orEmpty()
+                    val inserted = kdeXlibMatch.value + "\n${indent}export QSG_RENDER_LOOP=\"\${QSG_RENDER_LOOP:-basic}\""
+                    updated = updated.replaceRange(kdeXlibMatch.range, inserted)
+                }
+            }
+
+            // Strip any previously injected KDE ZINK_DEBUG=sync block while keeping the zink_safe block intact
+            updated = updated.replace(
+                Regex("""(?m)^[ \t]*if \[ "\${'$'}POCKETLX_GPU_MODE" != "software" \]; then\r?\n[ \t]*export ZINK_DEBUG="\${'$'}\{ZINK_DEBUG:-sync\}"\r?\n[ \t]*fi\r?\n"""),
+                ""
+            )
+            updated = updated.replace(Regex("""(?m)^[ \t]*export QT_QUICK_BACKEND="[^\r\n]*"\r?\n"""), "")
+
+            // Avoid bash `set -u` unbound variable crash when software mode unsets VK_ICD_FILENAMES
+            updated = updated.replace(
+                "VK_ICD_FILENAMES=\$VK_ICD_FILENAMES",
+                "VK_ICD_FILENAMES=\${VK_ICD_FILENAMES:-none}"
+            )
+            updated = updated.replace(
+                "GALLIUM_DRIVER=\$GALLIUM_DRIVER",
+                "GALLIUM_DRIVER=\${GALLIUM_DRIVER:-}"
+            )
+
+            if (updated.contains("dbus-update-activation-environment") &&
+                !updated.contains("POCKETLX_GPU_MODE LIBGL_ALWAYS_SOFTWARE")
+            ) {
+                updated = updated.replace(
+                    "dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR ",
+                    "dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR POCKETLX_GPU_MODE LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE ZINK_DEBUG MESA_SHADER_CACHE_DISABLE QSG_RENDER_LOOP "
+                )
+            }
+
+            val dbusLineRegex = Regex("""(?m)^(\s*dbus-update-activation-environment\s+)(.*)$""")
+            updated = dbusLineRegex.replace(updated) { match ->
+                var args = match.groupValues[2]
+                if (!args.contains("QT_XCB_GL_INTEGRATION")) {
+                    args = "QT_XCB_GL_INTEGRATION $args"
+                }
+                args = args.replace(Regex("""\bQT_QUICK_BACKEND\s+"""), "")
+                args = args.replace(Regex("""\s+QT_QUICK_BACKEND\b"""), "")
+                if (!args.contains("XCURSOR_SIZE")) {
+                    args = "XCURSOR_SIZE XCURSOR_THEME $args"
+                }
+                if (!args.contains("PULSE_SERVER")) {
+                    args = "PULSE_SERVER PULSE_COOKIE $args"
+                }
+                match.groupValues[1] + args
+            }
+
+            if (!updated.contains("xrdb -merge")) {
+                val xwaylandReady = """log_msg "Xwayland ready on ${'$'}DISPLAY (pid=${'$'}XWAYLAND_PID)""""
+                if (updated.contains(xwaylandReady)) {
+                    updated = updated.replace(
+                        xwaylandReady,
+                        xwaylandReady + "\n\nif command -v xrdb >/dev/null 2>&1 && [ -f \"${'$'}HOME/.Xresources\" ]; then\n    xrdb -merge \"${'$'}HOME/.Xresources\" 2>/dev/null || true\nfi"
+                    )
+                }
+            }
+
+            return updated
+        }
 
         internal fun readIniKey(content: String, section: String, key: String): String? {
             var inSection = false
@@ -156,9 +448,14 @@ class RootfsManager(private val context: Context) {
     val loaderFile: File
         get() = File(context.applicationInfo.nativeLibraryDir, "liblxloader.so")
 
+    val rootHelperFile: File
+        get() = File(context.applicationInfo.nativeLibraryDir, "liblxroot.so")
+
     fun rootfsDirFor(distro: Distro): File = when (distro) {
         Distro.ALPINE -> rootfsDir
         Distro.UBUNTU_NOBLE -> ubuntuRootfsDir
+        Distro.DEBIAN_BOOKWORM -> File(context.filesDir, "rootfs_debian")
+        Distro.ARCH_LINUX -> File(context.filesDir, "rootfs_arch")
     }
 
     fun isInstalled(): Boolean {
@@ -237,8 +534,10 @@ class RootfsManager(private val context: Context) {
 
     private fun hasUbuntuDynamicLinker(dir: File, arch: GuestArch = GuestArch.host()): Boolean {
         if (File(dir, arch.ldLinuxPath).exists()) return true
+        if (File(dir, "usr/${arch.ldLinuxPath}").exists()) return true
         if (arch == GuestArch.AMD64) {
-            return File(dir, "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").exists()
+            return File(dir, "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").exists() ||
+                File(dir, "usr/lib/ld-linux-x86-64.so.2").exists()
         }
         return false
     }
@@ -478,6 +777,420 @@ class RootfsManager(private val context: Context) {
         // Clean cached download after atomic install succeeds to reclaim flash space
         cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
         return detected
+    }
+
+    fun fetchDebianSha256(
+        mirror: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String? {
+        val shaUrl = MirrorConfig.buildDebianSha256Url(mirror, arch, desktop)
+        if (shaUrl.isBlank()) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(shaUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "PocketLX/0.2")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.w(TAG, "Failed to fetch Debian SHA-256 manifest ($code) from $shaUrl")
+                return null
+            }
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            RootfsManifest.parseSha256Manifest(text, MirrorConfig.debianArchiveFilename(arch, desktop))
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error fetching Debian SHA-256 from $shaUrl: ${t.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun installDebianToDir(
+        targetDir: File,
+        mirror: MirrorPreset,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        expectedSha256: String? = null,
+        requireManifestSha256: Boolean = true,
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ): DesktopEnvironment {
+        val hostArch = GuestArch.host()
+        val archiveUrl = MirrorConfig.buildDebianArchiveUrl(mirror, hostArch, desktop)
+        if (archiveUrl.isBlank()) {
+            throw IllegalArgumentException("Invalid mirror URL: ${mirror.baseUrl}")
+        }
+
+        val cacheDir = File(context.cacheDir, "debian_downloads").apply { mkdirs() }
+        val archiveFile = File(cacheDir, MirrorConfig.debianArchiveFilename(hostArch, desktop))
+        val hasCachedCandidate = archiveFile.exists() && archiveFile.length() > 1_000_000L
+        val preflightRequiredBytes =
+            if (hasCachedCandidate) DEBIAN_MIN_FREE_BYTES else DEBIAN_DOWNLOAD_MIN_FREE_BYTES
+
+        if (!hasEnoughSpaceForUbuntu(preflightRequiredBytes)) {
+            cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+            val reqMb = preflightRequiredBytes / (1024L * 1024L)
+            throw IllegalStateException(
+                "Insufficient storage for Debian $DEBIAN_VERSION ${desktop.shortName}: ${availMb} MB available, at least ${reqMb} MB required"
+            )
+        }
+
+        onProgress(TransferProgress("Fetching Debian SHA-256 manifest...", 0))
+        val resolvedSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+            ?: fetchDebianSha256(mirror, hostArch, desktop)
+
+        if (requireManifestSha256 && resolvedSha256.isNullOrBlank()) {
+            throw IllegalStateException(
+                "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildDebianSha256Url(mirror, hostArch, desktop)}"
+            )
+        }
+
+        val needDownload = if (archiveFile.exists() && archiveFile.length() > 1_000_000L) {
+            if (!resolvedSha256.isNullOrBlank()) {
+                onProgress(TransferProgress("Verifying cached archive SHA-256...", 5))
+                !RootfsManifest.verifySha256(archiveFile, resolvedSha256)
+            } else {
+                false
+            }
+        } else {
+            true
+        }
+
+        if (needDownload) {
+            if (archiveFile.exists()) {
+                archiveFile.delete()
+            }
+            if (!hasEnoughSpaceForUbuntu(DEBIAN_DOWNLOAD_MIN_FREE_BYTES)) {
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+                val reqMb = DEBIAN_DOWNLOAD_MIN_FREE_BYTES / (1024L * 1024L)
+                throw IllegalStateException(
+                    "Insufficient storage for Debian $DEBIAN_VERSION download: ${availMb} MB available, at least ${reqMb} MB required"
+                )
+            }
+            try {
+                downloadFileResumable(
+                    urlStr = archiveUrl,
+                    dest = archiveFile,
+                    isCancelled = isCancelled
+                ) { downloaded, total, bps ->
+                    val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                    onProgress(
+                        TransferProgress(
+                            stage = "Downloading Debian $DEBIAN_VERSION...",
+                            percent = pct,
+                            bytesProcessed = downloaded,
+                            totalBytes = total,
+                            bytesPerSecond = bps
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                if (t !is InterruptedIOException && !hasEnoughSpaceForUbuntu(DEBIAN_MIN_FREE_BYTES)) {
+                    cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                }
+                throw t
+            }
+        }
+
+        if (!resolvedSha256.isNullOrBlank()) {
+            onProgress(TransferProgress("Verifying SHA-256 checksum...", 100))
+            val actual = RootfsManifest.computeSha256(archiveFile)
+            if (!actual.equals(resolvedSha256, ignoreCase = true)) {
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                throw IllegalStateException(
+                    "SHA-256 verification failed (expected=$resolvedSha256, actual=$actual)"
+                )
+            }
+        }
+
+        val targetParent = targetDir.parentFile ?: context.filesDir
+        targetParent.mkdirs()
+        val stagingDir = File(targetParent, "${targetDir.name}.tmp")
+        if (stagingDir.exists()) {
+            onProgress(TransferProgress("Cleaning previous staging directory...", 0))
+            deleteRecursive(stagingDir)
+        }
+        if (!stagingDir.mkdirs()) {
+            throw IllegalStateException("Failed to create staging dir: ${stagingDir.absolutePath}")
+        }
+
+        try {
+            onProgress(TransferProgress("Extracting Debian $DEBIAN_VERSION (.tar.zst)...", 0))
+            val t0 = System.nanoTime()
+            val rc = PocketLxZstdNative.nativeExtractTarZst(
+                archivePath = archiveFile.absolutePath,
+                destDir = stagingDir.absolutePath,
+                progressCallback = PocketLxZstdNative.ProgressListener { bytesRead, totalBytes ->
+                    val pct = if (totalBytes > 0L) {
+                        ((bytesRead * 95L) / totalBytes).toInt().coerceIn(0, 95)
+                    } else {
+                        0
+                    }
+                    val elapsedNs = (System.nanoTime() - t0).coerceAtLeast(1L)
+                    val bps = (bytesRead * 1_000_000_000L) / elapsedNs
+                    onProgress(
+                        TransferProgress(
+                            stage = "Extracting Debian $DEBIAN_VERSION... $pct%",
+                            percent = pct,
+                            bytesProcessed = bytesRead,
+                            totalBytes = totalBytes,
+                            bytesPerSecond = bps
+                        )
+                    )
+                }
+            )
+            if (rc != 0) {
+                throw IllegalStateException("nativeExtractTarZst failed with code $rc")
+            }
+
+            if (!hasUbuntuDynamicLinker(stagingDir, hostArch)) {
+                throw IllegalStateException("Extracted rootfs missing ${hostArch.ldLinuxPath}")
+            }
+
+            onProgress(TransferProgress("Configuring Debian $DEBIAN_VERSION...", 97))
+            val detectedDesktop = detectDesktopInDir(stagingDir, desktop)
+            ensureContainerConfig(
+                targetDir = stagingDir,
+                distro = ContainerDistro.DEBIAN,
+                aptMirror = aptMirror
+            )
+
+            val verifiedSha = resolvedSha256 ?: RootfsManifest.computeSha256(archiveFile)
+            RootfsManifest.writeReadySentinel(
+                stagingDir,
+                RootfsReadySentinel(
+                    distro = Distro.DEBIAN_BOOKWORM.id,
+                    version = DEBIAN_VERSION,
+                    sha256 = verifiedSha,
+                    extractedAt = System.currentTimeMillis(),
+                    desktop = detectedDesktop.id
+                )
+            )
+
+            onProgress(TransferProgress("Finalizing rootfs...", 99))
+            atomicSwapRootfs(stagingDir, targetDir)
+            cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+
+            onProgress(TransferProgress("Debian $DEBIAN_VERSION ready", 100))
+            Log.i(TAG, "Debian $DEBIAN_VERSION installed atomically at ${targetDir.absolutePath}")
+            return detectedDesktop
+        } catch (t: Throwable) {
+            deleteRecursive(stagingDir)
+            if (isArchiveInCacheDir(archiveFile)) {
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            }
+            throw t
+        }
+    }
+
+    fun installArchToDir(
+        targetDir: File,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ) {
+        val hostArch = GuestArch.host()
+        val cacheDir = File(context.cacheDir, "arch_downloads").apply { mkdirs() }
+        val archiveName = MirrorConfig.archBootstrapFilename(hostArch)
+        val archiveFile = File(cacheDir, archiveName)
+        val hasCached = archiveFile.exists() && archiveFile.length() > 10_000_000L
+        val requiredBytes = if (hasCached) ARCH_MIN_FREE_BYTES else ARCH_DOWNLOAD_MIN_FREE_BYTES
+
+        if (!hasEnoughSpaceForUbuntu(requiredBytes)) {
+            cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            val availMb = getAvailableStorageBytes() / (1024L * 1024L)
+            val reqMb = requiredBytes / (1024L * 1024L)
+            throw IllegalStateException(
+                "Insufficient storage for Arch Linux: ${availMb} MB available, at least ${reqMb} MB required"
+            )
+        }
+
+        if (!hasCached) {
+            val urls = MirrorConfig.archBootstrapUrls(hostArch, aptMirror)
+            var lastError: Throwable? = null
+            var downloadedOk = false
+            for ((idx, url) in urls.withIndex()) {
+                if (isCancelled()) throw InterruptedIOException("已取消下载")
+                try {
+                    onProgress(
+                        TransferProgress(
+                            stage = if (idx == 0) {
+                                "正在下载 Arch Linux (${hostArch.alpineArch})..."
+                            } else {
+                                "正在切换备用镜像下载 Arch Linux..."
+                            },
+                            percent = 0
+                        )
+                    )
+                    downloadFileResumable(
+                        urlStr = url,
+                        dest = archiveFile,
+                        isCancelled = isCancelled
+                    ) { downloaded, total, bps ->
+                        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        onProgress(
+                            TransferProgress(
+                                stage = "正在下载 Arch Linux... $pct%",
+                                percent = pct,
+                                bytesProcessed = downloaded,
+                                totalBytes = total,
+                                bytesPerSecond = bps
+                            )
+                        )
+                    }
+                    downloadedOk = true
+                    break
+                } catch (e: InterruptedIOException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Arch download failed from $url: ${t.message}")
+                    lastError = t
+                    cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+                }
+            }
+            if (!downloadedOk) {
+                throw lastError ?: IllegalStateException("无法下载 Arch Linux 镜像包")
+            }
+        } else {
+            onProgress(TransferProgress("使用已缓存的 Arch Linux 镜像包...", 20))
+        }
+
+        if (isCancelled()) throw InterruptedIOException("已取消创建")
+        val targetParent = targetDir.parentFile ?: context.filesDir
+        targetParent.mkdirs()
+        val stagingDir = File(targetParent, "${targetDir.name}.tmp")
+        if (stagingDir.exists()) {
+            deleteRecursive(stagingDir)
+        }
+        if (!stagingDir.mkdirs()) {
+            throw IllegalStateException("Failed to create staging dir: ${stagingDir.absolutePath}")
+        }
+
+        var rootfsStaging = stagingDir
+        try {
+            if (archiveName.endsWith(".tar.zst", ignoreCase = true)) {
+                onProgress(TransferProgress("正在解压 Arch Linux (.tar.zst)...", 20))
+                val t0 = System.nanoTime()
+                val rc = PocketLxZstdNative.nativeExtractTarZst(
+                    archivePath = archiveFile.absolutePath,
+                    destDir = stagingDir.absolutePath,
+                    progressCallback = PocketLxZstdNative.ProgressListener { bytesRead, totalBytes ->
+                        val pct = if (totalBytes > 0L) {
+                            20 + ((bytesRead * 70L) / totalBytes).toInt().coerceIn(0, 70)
+                        } else {
+                            40
+                        }
+                        val elapsedNs = (System.nanoTime() - t0).coerceAtLeast(1L)
+                        val bps = (bytesRead * 1_000_000_000L) / elapsedNs
+                        onProgress(
+                            TransferProgress(
+                                stage = "正在解压 Arch Linux... $pct%",
+                                percent = pct,
+                                bytesProcessed = bytesRead,
+                                totalBytes = totalBytes,
+                                bytesPerSecond = bps
+                            )
+                        )
+                    }
+                )
+                if (rc != 0) {
+                    throw IllegalStateException("nativeExtractTarZst failed with code $rc")
+                }
+                val nestedRoot = File(stagingDir, "root.x86_64")
+                if (nestedRoot.isDirectory && !File(stagingDir, "usr").exists()) {
+                    rootfsStaging = nestedRoot
+                }
+            } else {
+                val totalBytes = archiveFile.length().coerceAtLeast(1L)
+                val t0 = System.nanoTime()
+                var lastReportMs = 0L
+                var bytesReadTotal = 0L
+                onProgress(TransferProgress("正在解压 Arch Linux (.tar.gz)... 20%", 20, 0L, totalBytes))
+                val countingStream = object : java.io.FilterInputStream(FileInputStream(archiveFile)) {
+                    private fun onRead(count: Int) {
+                        if (count <= 0) return
+                        bytesReadTotal += count
+                        val nowMs = System.nanoTime() / 1_000_000L
+                        if (nowMs - lastReportMs >= 150L || bytesReadTotal >= totalBytes) {
+                            lastReportMs = nowMs
+                            val pct = (20 + ((bytesReadTotal * 70L) / totalBytes).toInt()).coerceIn(20, 90)
+                            val elapsedNs = (System.nanoTime() - t0).coerceAtLeast(1L)
+                            val bps = (bytesReadTotal * 1_000_000_000L) / elapsedNs
+                            onProgress(
+                                TransferProgress(
+                                    stage = "正在解压 Arch Linux... $pct%",
+                                    percent = pct,
+                                    bytesProcessed = bytesReadTotal,
+                                    totalBytes = totalBytes,
+                                    bytesPerSecond = bps
+                                )
+                            )
+                        }
+                    }
+
+                    override fun read(): Int {
+                        val b = super.read()
+                        if (b >= 0) onRead(1)
+                        return b
+                    }
+
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        val n = super.read(b, off, len)
+                        onRead(n)
+                        return n
+                    }
+                }
+                BufferedInputStream(countingStream, 65536).use { raw ->
+                    GZIPInputStream(raw, 65536).use { gz ->
+                        extractTar(gz, stagingDir, isCancelled)
+                    }
+                }
+            }
+
+            val hasShell = listOf("bin/bash", "usr/bin/bash", "bin/sh", "usr/bin/sh")
+                .any { File(rootfsStaging, it).exists() }
+            if (!hasShell || !hasAnyDynamicLinker(rootfsStaging)) {
+                throw IllegalStateException("Arch Linux 镜像包内容无效：缺少 shell 或动态链接器")
+            }
+
+            onProgress(TransferProgress("正在配置 Arch Linux 滚动更新环境...", 94))
+            ensureContainerConfig(
+                targetDir = rootfsStaging,
+                distro = ContainerDistro.ARCH,
+                aptMirror = aptMirror
+            )
+            val sha256 = RootfsManifest.computeSha256(archiveFile)
+            RootfsManifest.writeReadySentinel(
+                rootfsStaging,
+                RootfsReadySentinel(
+                    distro = Distro.ARCH_LINUX.id,
+                    version = ARCH_VERSION,
+                    sha256 = sha256,
+                    extractedAt = System.currentTimeMillis(),
+                    desktop = DesktopEnvironment.NONE.id
+                )
+            )
+            onProgress(TransferProgress("正在完成安装...", 98))
+            atomicSwapRootfs(rootfsStaging, targetDir)
+            if (rootfsStaging != stagingDir && stagingDir.exists()) {
+                deleteRecursive(stagingDir)
+            }
+            cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            onProgress(TransferProgress("Arch Linux 已就绪", 100))
+            Log.i(TAG, "Arch Linux installed at ${targetDir.absolutePath}")
+        } catch (t: Throwable) {
+            deleteRecursive(stagingDir)
+            if (t !is InterruptedIOException) {
+                cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
+            }
+            throw t
+        }
     }
 
     fun importUbuntuFromUri(
@@ -816,33 +1529,35 @@ class RootfsManager(private val context: Context) {
                     onProgress(TransferProgress("正在解压 .tar.gz 镜像包...", 35))
                     BufferedInputStream(FileInputStream(stagedArchive), 65536).use { raw ->
                         GZIPInputStream(raw, 65536).use { gz ->
-                            extractTar(gz, stagingDir)
+                            extractTar(gz, stagingDir, isCancelled)
                         }
                     }
                 } else {
                     onProgress(TransferProgress("正在解压 .tar 镜像包...", 35))
                     BufferedInputStream(FileInputStream(stagedArchive), 65536).use { raw ->
-                        extractTar(raw, stagingDir)
+                        extractTar(raw, stagingDir, isCancelled)
                     }
                 }
 
-                val hasShell = File(stagingDir, "bin/sh").exists() || File(stagingDir, "usr/bin/sh").exists()
-                val hasLinker = hasAnyDynamicLinker(stagingDir)
+                val rootfsStaging = resolveExtractedRootfsDir(stagingDir)
+                val hasShell = listOf("bin/sh", "usr/bin/sh", "bin/bash", "usr/bin/bash")
+                    .any { File(rootfsStaging, it).exists() }
+                val hasLinker = hasAnyDynamicLinker(rootfsStaging)
                 if (!hasShell && !hasLinker) {
                     throw IllegalStateException("镜像包内容无效：未找到 /bin/sh 或动态链接器")
                 }
 
                 val sha256 = RootfsManifest.computeSha256(stagedArchive)
                 val fallbackDesktop = preferredDesktop ?: DesktopEnvironment.NONE
-                val detectedDesktop = detectDesktopInDir(stagingDir, fallbackDesktop)
+                val detectedDesktop = detectDesktopInDir(rootfsStaging, fallbackDesktop)
                 onProgress(TransferProgress("正在配置独立容器环境...", 94))
                 ensureContainerConfig(
-                    targetDir = stagingDir,
+                    targetDir = rootfsStaging,
                     distro = distro,
                     aptMirror = aptMirror
                 )
                 RootfsManifest.writeReadySentinel(
-                    stagingDir,
+                    rootfsStaging,
                     RootfsReadySentinel(
                         distro = distro.id,
                         version = distro.defaultVersion,
@@ -851,7 +1566,10 @@ class RootfsManager(private val context: Context) {
                         desktop = detectedDesktop.id
                     )
                 )
-                atomicSwapRootfs(stagingDir, targetDir)
+                atomicSwapRootfs(rootfsStaging, targetDir)
+                if (rootfsStaging != stagingDir && stagingDir.exists()) {
+                    deleteRecursive(stagingDir)
+                }
                 onProgress(TransferProgress("容器创建完成", 100))
                 return detectedDesktop
             } catch (t: Throwable) {
@@ -945,7 +1663,10 @@ class RootfsManager(private val context: Context) {
             // Regenerate machine-id so cloned container stays completely independent
             val machineIdFile = File(stagingDir, "etc/machine-id")
             if (machineIdFile.parentFile?.exists() == true) {
-                machineIdFile.writeText(UUID.randomUUID().toString().replace("-", "") + "\n", Charsets.UTF_8)
+                writeTextReplacingSymlink(
+                    machineIdFile,
+                    UUID.randomUUID().toString().replace("-", "") + "\n"
+                )
             }
             atomicSwapRootfs(stagingDir, targetRootfsDir)
             onProgress(TransferProgress("克隆完成", 100))
@@ -958,9 +1679,11 @@ class RootfsManager(private val context: Context) {
     private fun hasAnyDynamicLinker(dir: File): Boolean {
         val candidates = listOf(
             "lib/ld-linux-aarch64.so.1",
+            "usr/lib/ld-linux-aarch64.so.1",
             "lib/ld-musl-aarch64.so.1",
             "lib64/ld-linux-x86-64.so.2",
             "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "usr/lib/ld-linux-x86-64.so.2",
             "lib/ld-musl-x86_64.so.1"
         )
         return candidates.any { File(dir, it).exists() }
@@ -969,7 +1692,8 @@ class RootfsManager(private val context: Context) {
     fun hasSvgPixbufLoader(targetDir: File = ubuntuRootfsDir): Boolean {
         val candidates = listOf(
             "usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so",
-            "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
+            "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so",
+            "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
         )
         return candidates.any { File(targetDir, it).exists() }
     }
@@ -979,7 +1703,9 @@ class RootfsManager(private val context: Context) {
         distro: ContainerDistro,
         aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
         uiScale: Float = 1.0f,
-        xftDpi: Int = 96
+        xftDpi: Int = 96,
+        hostname: String = LinuxContainer.DEFAULT_HOSTNAME,
+        resolvConfContent: String? = null
     ) {
         if (!targetDir.exists()) return
         ensureUbuntuConfigInternal(
@@ -987,7 +1713,9 @@ class RootfsManager(private val context: Context) {
             aptMirror = aptMirror,
             uiScale = uiScale,
             xftDpi = xftDpi,
-            configureUbuntuApt = distro == ContainerDistro.UBUNTU
+            distro = distro,
+            hostname = hostname,
+            resolvConfContent = resolvConfContent
         )
     }
 
@@ -997,7 +1725,7 @@ class RootfsManager(private val context: Context) {
         xftDpi: Int = 96
     ) {
         if (!ubuntuRootfsDir.exists()) return
-        ensureUbuntuConfigInternal(ubuntuRootfsDir, aptMirror, uiScale, xftDpi, configureUbuntuApt = true)
+        ensureUbuntuConfigInternal(ubuntuRootfsDir, aptMirror, uiScale, xftDpi, distro = ContainerDistro.UBUNTU)
     }
 
     private fun ensureUbuntuConfigInternal(
@@ -1005,7 +1733,9 @@ class RootfsManager(private val context: Context) {
         aptMirror: AptMirrorPreset,
         uiScale: Float = 1.0f,
         xftDpi: Int = 96,
-        configureUbuntuApt: Boolean = true
+        distro: ContainerDistro = ContainerDistro.UBUNTU,
+        hostname: String = LinuxContainer.DEFAULT_HOSTNAME,
+        resolvConfContent: String? = null
     ) {
         val dirs = listOf(
             "tmp",
@@ -1023,7 +1753,7 @@ class RootfsManager(private val context: Context) {
         )
         for (d in dirs) {
             val f = File(targetDir, d)
-            if (!f.exists()) f.mkdirs()
+            ensureDirReplacingDanglingSymlink(f, forceReplaceSymlink = (d == "dev/shm"))
         }
         tryChmod(File(targetDir, "tmp").path, 0b111_111_111)
         tryChmod(File(targetDir, "dev/shm").path, 0b111_111_111)
@@ -1043,40 +1773,58 @@ class RootfsManager(private val context: Context) {
         }
         val alsaPulseCandidates = listOf(
             "usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_pulse.so",
-            "usr/lib/x86_64-linux-gnu/alsa-lib/libasound_module_pcm_pulse.so"
+            "usr/lib/x86_64-linux-gnu/alsa-lib/libasound_module_pcm_pulse.so",
+            "usr/lib/alsa-lib/libasound_module_pcm_pulse.so"
         )
         if (alsaPulseCandidates.any { File(targetDir, it).exists() }) {
             val asoundConf = File(targetDir, "etc/asound.conf")
-            if (!asoundConf.exists()) {
+            if (!asoundConf.exists() || Files.isSymbolicLink(asoundConf.toPath())) {
                 runCatching {
-                    asoundConf.writeText(
-                        "pcm.!default {\n    type pulse\n}\nctl.!default {\n    type pulse\n}\n",
-                        Charsets.UTF_8
+                    writeTextReplacingSymlink(
+                        asoundConf,
+                        "pcm.!default {\n    type pulse\n}\nctl.!default {\n    type pulse\n}\n"
                     )
                 }
             }
         }
 
-        File(targetDir, "etc/resolv.conf").writeText(
-            "nameserver 223.5.5.5\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n",
-            Charsets.UTF_8
+        writeTextReplacingSymlink(
+            File(targetDir, "etc/resolv.conf"),
+            resolvConfContent ?: "nameserver 223.5.5.5\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n"
         )
-        File(targetDir, "etc/hostname").writeText("pocketlx\n", Charsets.UTF_8)
+        val cleanHost = LinuxContainer.sanitizeHostname(hostname)
+        writeTextReplacingSymlink(File(targetDir, "etc/hostname"), "$cleanHost\n")
         val hostsFile = File(targetDir, "etc/hosts")
-        if (!hostsFile.exists()) {
-            hostsFile.writeText(
-                "127.0.0.1 localhost pocketlx\n::1 localhost ip6-localhost ip6-loopback\n",
-                Charsets.UTF_8
-            )
-        }
+        val existingHosts = runCatching {
+            if (hostsFile.exists() && !Files.isSymbolicLink(hostsFile.toPath())) {
+                hostsFile.readText(Charsets.UTF_8)
+            } else {
+                null
+            }
+        }.getOrNull()
+        writeTextReplacingSymlink(
+            hostsFile,
+            ContainerNetworkConfigHelper.buildHostsContent(existingHosts, cleanHost)
+        )
         val machineIdFile = File(targetDir, "etc/machine-id")
-        if (!machineIdFile.exists() || machineIdFile.readText(Charsets.UTF_8).trim().isEmpty()) {
+        if (Files.isSymbolicLink(machineIdFile.toPath()) ||
+            !machineIdFile.exists() ||
+            machineIdFile.readText(Charsets.UTF_8).trim().isEmpty()
+        ) {
             val id = UUID.randomUUID().toString().replace("-", "")
-            machineIdFile.writeText("$id\n", Charsets.UTF_8)
+            writeTextReplacingSymlink(machineIdFile, "$id\n")
         }
 
-        if (configureUbuntuApt) {
-            RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror, GuestArch.host())
+        when (distro) {
+            ContainerDistro.UBUNTU ->
+                RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror, GuestArch.host())
+            ContainerDistro.DEBIAN ->
+                RootfsManifest.configureDebianAptMirror(targetDir, aptMirror)
+            ContainerDistro.ARCH -> {
+                RootfsManifest.configureArchPacman(targetDir, aptMirror, GuestArch.host())
+                installArchHelperScripts(targetDir)
+            }
+            else -> Unit
         }
         val desktop = detectDesktopInDir(targetDir, DesktopEnvironment.NONE)
         if (desktop == DesktopEnvironment.KDE) {
@@ -1084,17 +1832,71 @@ class RootfsManager(private val context: Context) {
             applyBrowserConfig(targetDir, uiScale.coerceIn(1.0f, 3.0f))
             applyGtk3CsdFix(targetDir)
             syncPocketLxWallpaper(targetDir)
-            syncGuestVulkanIcd(targetDir)
+            syncGuestVulkanIcd(targetDir, distro)
+            syncGuestImeBridge(targetDir, distro)
             ensureFallbackSessionStartScript(targetDir)
             patchSessionStartGpuMode(targetDir)
+            patchInstalledDesktopApps(targetDir)
         } else if (desktop == DesktopEnvironment.XFCE) {
             applyXfceDisplaySettings(targetDir, uiScale.coerceIn(1.0f, 3.0f), xftDpi.coerceIn(96, 240))
             applyBrowserConfig(targetDir, uiScale.coerceIn(1.0f, 3.0f))
             applyGtk3CsdFix(targetDir)
             syncPocketLxWallpaper(targetDir)
-            syncGuestVulkanIcd(targetDir)
+            syncGuestVulkanIcd(targetDir, distro)
+            syncGuestImeBridge(targetDir, distro)
             ensureFallbackSessionStartScript(targetDir)
             patchSessionStartGpuMode(targetDir)
+            patchInstalledDesktopApps(targetDir)
+        }
+    }
+
+    private fun installArchHelperScripts(targetDir: File) {
+        val localBin = File(targetDir, "usr/local/bin").apply { mkdirs() }
+        val initScript = File(localBin, "pocketlx-arch-init")
+        val initContent = """
+            #!/bin/sh
+            set -e
+            MARKER="/etc/pacman.d/gnupg/.pocketlx_initialized"
+            if [ -f "${'$'}MARKER" ]; then
+                exit 0
+            fi
+            ARCH="${'$'}(uname -m)"
+            KEYRING="archlinux"
+            if [ "${'$'}ARCH" = "aarch64" ] || [ "${'$'}ARCH" = "arm64" ]; then
+                KEYRING="archlinuxarm"
+            fi
+            echo "[PocketLX] Initializing pacman keyring (${'$'}KEYRING)..."
+            pacman-key --init
+            pacman-key --populate "${'$'}KEYRING"
+            mkdir -p /etc/pacman.d/gnupg
+            touch "${'$'}MARKER"
+            echo "[PocketLX] Keyring ready. You can now run: pacman -Syu"
+        """.trimIndent() + "\n"
+        if (Files.isSymbolicLink(initScript.toPath()) ||
+            !initScript.exists() ||
+            runCatching { initScript.readText(Charsets.UTF_8) }.getOrNull() != initContent
+        ) {
+            runCatching {
+                writeTextReplacingSymlink(initScript, initContent)
+                tryChmod(initScript.path, 0b111_101_101)
+            }
+        }
+
+        val profileDir = File(targetDir, "etc/profile.d").apply { mkdirs() }
+        val profileScript = File(profileDir, "pocketlx-arch.sh")
+        val profileContent = """
+            if [ -t 1 ] && [ ! -f /etc/pacman.d/gnupg/.pocketlx_initialized ]; then
+                echo "[PocketLX] First-time Arch setup: run 'pocketlx-arch-init && pacman -Syu' to initialize keys & rolling updates."
+            fi
+        """.trimIndent() + "\n"
+        if (Files.isSymbolicLink(profileScript.toPath()) ||
+            !profileScript.exists() ||
+            runCatching { profileScript.readText(Charsets.UTF_8) }.getOrNull() != profileContent
+        ) {
+            runCatching {
+                writeTextReplacingSymlink(profileScript, profileContent)
+                tryChmod(profileScript.path, 0b110_100_100)
+            }
         }
     }
 
@@ -1159,112 +1961,7 @@ class RootfsManager(private val context: Context) {
         if (!scriptFile.exists() || !scriptFile.isFile) return
         try {
             val content = scriptFile.readText(Charsets.UTF_8)
-            var updated = content
-
-            if (!updated.contains("POCKETLX_GPU_MODE")) {
-                val gpuBlockReplacement = """
-export POCKETLX_GPU_MODE="${'$'}{POCKETLX_GPU_MODE:-zink}"
-if [ "${'$'}POCKETLX_GPU_MODE" = "software" ]; then
-    unset VK_ICD_FILENAMES || true
-    export LIBGL_ALWAYS_SOFTWARE="1"
-    export MESA_LOADER_DRIVER_OVERRIDE="llvmpipe"
-    export GALLIUM_DRIVER="llvmpipe"
-else
-    unset LIBGL_ALWAYS_SOFTWARE || true
-    DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json"
-    if [ "${'$'}(uname -m)" = "x86_64" ] && [ -f "/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json" ]; then
-        DEFAULT_VK_ICD="/usr/share/vulkan/icd.d/pocketlx_icd.x86_64.json"
-    fi
-    if [ -z "${'$'}{VK_ICD_FILENAMES:-}" ]; then
-        export VK_ICD_FILENAMES="${'$'}DEFAULT_VK_ICD"
-    elif [[ "${'$'}{VK_ICD_FILENAMES}" == /usr/share/vulkan/icd.d/pocketlx_icd.*.json ]] && [ ! -f "${'$'}{VK_ICD_FILENAMES}" ]; then
-        export VK_ICD_FILENAMES="${'$'}DEFAULT_VK_ICD"
-    else
-        export VK_ICD_FILENAMES
-    fi
-    export MESA_LOADER_DRIVER_OVERRIDE="${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-zink}"
-    export GALLIUM_DRIVER="${'$'}{GALLIUM_DRIVER:-zink}"
-    export LIBGL_KOPPER_DRI2="${'$'}{LIBGL_KOPPER_DRI2:-1}"
-    if [ "${'$'}POCKETLX_GPU_MODE" = "zink_safe" ]; then
-        export ZINK_DEBUG="${'$'}{ZINK_DEBUG:-sync}"
-        export MESA_SHADER_CACHE_DISABLE="${'$'}{MESA_SHADER_CACHE_DISABLE:-1}"
-        export QSG_RENDER_LOOP="${'$'}{QSG_RENDER_LOOP:-basic}"
-    fi
-fi
-                """.trimIndent()
-
-                updated = updated.replace(
-                    Regex("(?m)^# Never allow software GL override\\s*\\nunset LIBGL_ALWAYS_SOFTWARE \\|\\| true\\s*\\n"),
-                    ""
-                )
-                val vkBlockRegex = Regex(
-                    """(?s)DEFAULT_VK_ICD=.*?export LIBGL_KOPPER_DRI2="[^"]*""""
-                )
-                if (vkBlockRegex.containsMatchIn(updated)) {
-                    updated = vkBlockRegex.replace(updated, Matcher.quoteReplacement(gpuBlockReplacement))
-                } else {
-                    val fallbackRegex = Regex(
-                        """(?m)^export MESA_LOADER_DRIVER_OVERRIDE=.*\nexport GALLIUM_DRIVER=.*(?:\nexport LIBGL_KOPPER_DRI2=.*)?"""
-                    )
-                    if (fallbackRegex.containsMatchIn(updated)) {
-                        updated = fallbackRegex.replace(updated, Matcher.quoteReplacement(gpuBlockReplacement))
-                    }
-                }
-            }
-
-            if (!updated.contains("QT_XCB_GL_INTEGRATION")) {
-                val qtPlatformRegex = Regex("""(?m)^export QT_QPA_PLATFORM=.*$""")
-                val match = qtPlatformRegex.find(updated)
-                if (match != null) {
-                    val inserted = match.value + "\nexport QT_XCB_GL_INTEGRATION=\"\${QT_XCB_GL_INTEGRATION:-xcb_egl}\""
-                    updated = updated.replaceRange(match.range, inserted)
-                }
-            }
-
-            val kdeXlibMatch = Regex("""(?m)^(\s*export XLIB_SKIP_ARGB_VISUALS="1"\s*)$""").find(updated)
-            if (kdeXlibMatch != null) {
-                val afterLine = updated.substring(kdeXlibMatch.range.last + 1).take(120)
-                if (!afterLine.contains("QSG_RENDER_LOOP")) {
-                    val indent = Regex("""^\s*""").find(kdeXlibMatch.value)?.value.orEmpty()
-                    val inserted = kdeXlibMatch.value + "\n${indent}export QSG_RENDER_LOOP=\"\${QSG_RENDER_LOOP:-basic}\""
-                    updated = updated.replaceRange(kdeXlibMatch.range, inserted)
-                }
-            }
-
-            if (updated.contains("dbus-update-activation-environment") &&
-                !updated.contains("POCKETLX_GPU_MODE LIBGL_ALWAYS_SOFTWARE")
-            ) {
-                updated = updated.replace(
-                    "dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR ",
-                    "dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR POCKETLX_GPU_MODE LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE ZINK_DEBUG MESA_SHADER_CACHE_DISABLE QSG_RENDER_LOOP "
-                )
-            }
-
-            val dbusLineRegex = Regex("""(?m)^(\s*dbus-update-activation-environment\s+)(.*)$""")
-            updated = dbusLineRegex.replace(updated) { match ->
-                var args = match.groupValues[2]
-                if (!args.contains("QT_XCB_GL_INTEGRATION")) {
-                    args = "QT_XCB_GL_INTEGRATION $args"
-                }
-                if (!args.contains("XCURSOR_SIZE")) {
-                    args = "XCURSOR_SIZE XCURSOR_THEME $args"
-                }
-                if (!args.contains("PULSE_SERVER")) {
-                    args = "PULSE_SERVER PULSE_COOKIE $args"
-                }
-                match.groupValues[1] + args
-            }
-
-            if (!updated.contains("xrdb -merge")) {
-                val xwaylandReady = """log_msg "Xwayland ready on ${'$'}DISPLAY (pid=${'$'}XWAYLAND_PID)""""
-                if (updated.contains(xwaylandReady)) {
-                    updated = updated.replace(
-                        xwaylandReady,
-                        xwaylandReady + "\n\nif command -v xrdb >/dev/null 2>&1 && [ -f \"${'$'}HOME/.Xresources\" ]; then\n    xrdb -merge \"${'$'}HOME/.Xresources\" 2>/dev/null || true\nfi"
-                    )
-                }
-            }
-
+            val updated = patchSessionStartScriptContent(content)
             if (updated != content) {
                 scriptFile.writeText(updated, Charsets.UTF_8)
                 tryChmod(scriptFile.path, 0b111_101_101)
@@ -1275,10 +1972,14 @@ fi
         }
     }
 
-    private fun syncGuestVulkanIcd(targetDir: File) {
-        val (assetPath, relDest) = when (GuestArch.host()) {
-            GuestArch.ARM64 -> "guest-icd/aarch64/libvulkan_pocketlx.so" to "usr/lib/aarch64-linux-gnu/libvulkan_pocketlx.so"
-            GuestArch.AMD64 -> "guest-icd/x86_64/libvulkan_pocketlx.so" to "usr/lib/x86_64-linux-gnu/libvulkan_pocketlx.so"
+    private fun syncGuestVulkanIcd(targetDir: File, distro: ContainerDistro = ContainerDistro.UBUNTU) {
+        val arch = GuestArch.host()
+        val isArch = distro == ContainerDistro.ARCH || File(targetDir, "etc/arch-release").exists()
+        val (assetPath, relDest) = when (arch) {
+            GuestArch.ARM64 -> "guest-icd/aarch64/libvulkan_pocketlx.so" to
+                if (isArch) "usr/lib/libvulkan_pocketlx.so" else "usr/lib/aarch64-linux-gnu/libvulkan_pocketlx.so"
+            GuestArch.AMD64 -> "guest-icd/x86_64/libvulkan_pocketlx.so" to
+                if (isArch) "usr/lib/libvulkan_pocketlx.so" else "usr/lib/x86_64-linux-gnu/libvulkan_pocketlx.so"
         }
         val assetBytes = runCatching {
             context.assets.open(assetPath).use { it.readBytes() }
@@ -1291,29 +1992,91 @@ fi
         val upToDate = runCatching {
             dest.exists() && dest.length() == assetBytes.size.toLong() && Arrays.equals(dest.readBytes(), assetBytes)
         }.getOrDefault(false)
-        if (upToDate) return
-
-        val tmp = File(parent, "${dest.name}.tmp")
-        try {
-            tmp.writeBytes(assetBytes)
-            tryChmod(tmp.path, 0b111_101_101)
+        if (!upToDate) {
+            val tmp = File(parent, "${dest.name}.tmp")
             try {
-                Files.move(
-                    tmp.toPath(),
-                    dest.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: Throwable) {
-                Files.move(
-                    tmp.toPath(),
-                    dest.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
+                tmp.writeBytes(assetBytes)
+                tryChmod(tmp.path, 0b111_101_101)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        dest.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: Throwable) {
+                    Files.move(
+                        tmp.toPath(),
+                        dest.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to sync guest Vulkan ICD to ${dest.path}: ${t.message}")
+                runCatching { tmp.delete() }
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to sync guest Vulkan ICD to ${dest.path}: ${t.message}")
-            runCatching { tmp.delete() }
+        }
+
+        if (isArch) {
+            val icdDir = File(targetDir, "usr/share/vulkan/icd.d").apply { mkdirs() }
+            val icdFile = File(icdDir, arch.vkIcdFilename)
+            val icdJson = """
+                {
+                    "file_format_version": "1.0.0",
+                    "ICD": {
+                        "library_path": "/usr/lib/libvulkan_pocketlx.so",
+                        "api_version": "1.1.0"
+                    }
+                }
+            """.trimIndent() + "\n"
+            if (!icdFile.exists() || runCatching { icdFile.readText(Charsets.UTF_8) }.getOrNull() != icdJson) {
+                runCatching { icdFile.writeText(icdJson, Charsets.UTF_8) }
+            }
+        }
+    }
+
+    private fun syncGuestImeBridge(targetDir: File, distro: ContainerDistro = ContainerDistro.UBUNTU) {
+        if (distro == ContainerDistro.ALPINE || File(targetDir, "etc/alpine-release").exists()) {
+            return
+        }
+        val assetPath = when (GuestArch.host()) {
+            GuestArch.ARM64 -> "guest-bridges/aarch64/pocketlx-ime-bridge"
+            GuestArch.AMD64 -> "guest-bridges/x86_64/pocketlx-ime-bridge"
+        }
+        val assetBytes = runCatching {
+            context.assets.open(assetPath).use { it.readBytes() }
+        }.getOrNull() ?: return
+
+        val dest = File(targetDir, "usr/local/bin/pocketlx-ime-bridge")
+        val parent = dest.parentFile ?: return
+        if (!parent.exists()) parent.mkdirs()
+
+        val upToDate = runCatching {
+            dest.exists() && dest.length() == assetBytes.size.toLong() && Arrays.equals(dest.readBytes(), assetBytes)
+        }.getOrDefault(false)
+        if (!upToDate) {
+            val tmp = File(parent, "${dest.name}.tmp")
+            try {
+                tmp.writeBytes(assetBytes)
+                tryChmod(tmp.path, 0b111_101_101)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        dest.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: Throwable) {
+                    Files.move(
+                        tmp.toPath(),
+                        dest.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to sync guest IME bridge to ${dest.path}: ${t.message}")
+                runCatching { tmp.delete() }
+            }
         }
     }
 
@@ -1629,9 +2392,6 @@ fi
             }
         }
 
-        val wallpaperSentinel = File(configDir, ".pocketlx_wallpaper_initialized")
-        if (wallpaperSentinel.exists()) return
-
         val pocketLxWallpaper = File(targetDir, "usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg")
         val targetWallpaperUri = if (pocketLxWallpaper.exists()) {
             "file:///usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg"
@@ -1642,6 +2402,14 @@ fi
         }
 
         val appletsRc = File(configDir, "plasma-org.kde.plasma.desktop-appletsrc")
+        val wallpaperSentinel = File(configDir, ".pocketlx_wallpaper_initialized")
+        if (wallpaperSentinel.exists()) {
+            if (repairMissingWallpaperPaths(targetDir, appletsRc, targetWallpaperUri)) {
+                Log.i(TAG, "Repaired broken wallpaper URI in plasma-org.kde.plasma.desktop-appletsrc")
+            }
+            return
+        }
+
         if (appletsRc.exists() && appletsRc.isFile) {
             runCatching {
                 val rcText = appletsRc.readText(Charsets.UTF_8)
@@ -1691,25 +2459,36 @@ fi
             # PocketLX rootless Android runtime flags for Chromium
             export CHROMIUM_FLAGS="${'$'}CHROMIUM_FLAGS --no-sandbox --no-zygote --disable-seccomp-filter-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --no-first-run --test-type --force-device-scale-factor=$scaleStr"
         """.trimIndent() + "\n"
-        File(chromiumDir, "99-pocketlx").writeText(chromiumFlags, Charsets.UTF_8)
+        writeTextReplacingSymlink(File(chromiumDir, "99-pocketlx"), chromiumFlags)
 
+        val browserCmd = when {
+            File(targetDir, "usr/bin/firefox").exists() ||
+                File(targetDir, "usr/local/bin/firefox").exists() -> "firefox"
+            File(targetDir, "usr/bin/firefox-esr").exists() -> "firefox-esr"
+            else -> "firefox"
+        }
+        val terminalCmd = if (File(targetDir, "usr/bin/xfce4-terminal").exists()) {
+            "xfce4-terminal"
+        } else {
+            "debian-x-terminal-emulator"
+        }
         val helpersRc = """
-            WebBrowser=firefox
-            TerminalEmulator=debian-x-terminal-emulator
+            WebBrowser=$browserCmd
+            TerminalEmulator=$terminalCmd
             FileManager=thunar
         """.trimIndent() + "\n"
         val userXfceDir = File(targetDir, "root/.config/xfce4")
         if (!userXfceDir.exists()) userXfceDir.mkdirs()
         val userHelpers = File(userXfceDir, "helpers.rc")
-        if (!userHelpers.exists()) {
-            userHelpers.writeText(helpersRc, Charsets.UTF_8)
+        if (!userHelpers.exists() || Files.isSymbolicLink(userHelpers.toPath())) {
+            writeTextReplacingSymlink(userHelpers, helpersRc)
         }
 
         val etcXfceDir = File(targetDir, "etc/xdg/xfce4")
         if (etcXfceDir.exists()) {
             val etcHelpers = File(etcXfceDir, "helpers.rc")
-            if (!etcHelpers.exists()) {
-                etcHelpers.writeText(helpersRc, Charsets.UTF_8)
+            if (!etcHelpers.exists() || Files.isSymbolicLink(etcHelpers.toPath())) {
+                writeTextReplacingSymlink(etcHelpers, helpersRc)
             }
         }
     }
@@ -2156,7 +2935,40 @@ fi
 
     private data class HardLink(val target: String, val linkPath: String)
 
-    private fun extractTar(input: InputStream, destRoot: File) {
+    private fun ensureParentDirSafe(file: File, destRoot: File) {
+        val parent = file.parentFile ?: return
+        val rootPath = destRoot.canonicalPath.trimEnd(File.separatorChar)
+        val rootPrefix = "$rootPath${File.separatorChar}"
+        val parts = mutableListOf<File>()
+        var cur: File? = parent
+        while (cur != null && cur.path != destRoot.path && cur.path.startsWith(destRoot.path)) {
+            parts.add(cur)
+            cur = cur.parentFile
+        }
+        for (dir in parts.asReversed()) {
+            val p = dir.toPath()
+            if (Files.isSymbolicLink(p)) {
+                val linkTarget = runCatching { Files.readSymbolicLink(p).toString() }.getOrNull() ?: continue
+                val resolved = if (linkTarget.startsWith("/")) {
+                    File(destRoot, linkTarget.trimStart('/'))
+                } else {
+                    File(dir.parentFile ?: destRoot, linkTarget)
+                }
+                val resolvedCanonical = runCatching { resolved.canonicalPath }.getOrNull() ?: continue
+                if (resolvedCanonical == rootPath || resolvedCanonical.startsWith(rootPrefix)) {
+                    resolved.mkdirs()
+                }
+            } else if (!dir.exists()) {
+                dir.mkdirs()
+            }
+        }
+    }
+
+    private fun extractTar(
+        input: InputStream,
+        destRoot: File,
+        isCancelled: () -> Boolean = { false }
+    ) {
         val header = ByteArray(512)
         val buf = ByteArray(32 * 1024)
         var pendingLongName: String? = null
@@ -2166,6 +2978,7 @@ fi
         val deferredHardLinks = mutableListOf<HardLink>()
 
         while (true) {
+            if (isCancelled()) throw InterruptedIOException("已取消解压")
             if (!readFully(input, header, 512)) break
             if (isAllZero(header)) break
 
@@ -2226,12 +3039,13 @@ fi
 
             when (typeFlag) {
                 '5' -> {
+                    ensureParentDirSafe(outFile, destRoot)
                     outFile.mkdirs()
                     skipFully(input, size + paddedSkip)
                     tryChmod(outFile.path, (mode and 0x1FF) or 0x1C0) // ensure owner rwx
                 }
                 '2' -> {
-                    outFile.parentFile?.mkdirs()
+                    ensureParentDirSafe(outFile, destRoot)
                     skipFully(input, size + paddedSkip)
                     tryDelete(outFile)
                     try {
@@ -2241,7 +3055,7 @@ fi
                     }
                 }
                 '1' -> {
-                    outFile.parentFile?.mkdirs()
+                    ensureParentDirSafe(outFile, destRoot)
                     skipFully(input, size + paddedSkip)
                     val cleanTarget = sanitizeRelPath(linkTarget)
                     if (cleanTarget.isNotEmpty()) {
@@ -2249,7 +3063,7 @@ fi
                     }
                 }
                 '0', '\u0000' -> {
-                    outFile.parentFile?.mkdirs()
+                    ensureParentDirSafe(outFile, destRoot)
                     tryDelete(outFile)
                     FileOutputStream(outFile).use { fos ->
                         var remaining = size
@@ -2276,7 +3090,20 @@ fi
                 tryDelete(File(hl.linkPath))
                 Os.link(hl.target, hl.linkPath)
             } catch (e: Throwable) {
-                Log.w(TAG, "hardlink failed ${hl.linkPath} -> ${hl.target}: ${e.message}")
+                try {
+                    val src = File(hl.target)
+                    val dst = File(hl.linkPath)
+                    if (src.exists() && src.isFile) {
+                        dst.parentFile?.mkdirs()
+                        Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        val mode = runCatching { Os.lstat(src.path).st_mode and 0x1FF }.getOrDefault(0b110_100_100)
+                        tryChmod(dst.path, mode or 0x180)
+                    } else {
+                        Log.w(TAG, "hardlink failed ${hl.linkPath} -> ${hl.target}: ${e.message}")
+                    }
+                } catch (copyErr: Throwable) {
+                    Log.w(TAG, "hardlink+copy fallback failed ${hl.linkPath} -> ${hl.target}: ${copyErr.message}")
+                }
             }
         }
     }
@@ -2290,10 +3117,58 @@ fi
         tryChmod(File(rootfsDir, "tmp").path, 0b111_111_111)
         tryChmod(File(rootfsDir, "dev/shm").path, 0b111_111_111)
 
-        File(rootfsDir, "etc/resolv.conf").writeText(
+        writeTextReplacingSymlink(
+            File(rootfsDir, "etc/resolv.conf"),
             "nameserver 8.8.8.8\nnameserver 1.1.1.1\n"
         )
-        File(rootfsDir, "etc/hostname").writeText("pocketlx\n")
+        writeTextReplacingSymlink(File(rootfsDir, "etc/hostname"), "pocketlx\n")
+    }
+
+    private fun resolveExtractedRootfsDir(stagingDir: File): File {
+        fun looksLikeRootfs(dir: File): Boolean {
+            val hasShell = listOf("bin/sh", "usr/bin/sh", "bin/bash", "usr/bin/bash")
+                .any { File(dir, it).exists() }
+            return hasShell || hasAnyDynamicLinker(dir)
+        }
+        if (looksLikeRootfs(stagingDir)) return stagingDir
+        val childDirs = stagingDir.listFiles()?.filter {
+            it.isDirectory && !Files.isSymbolicLink(it.toPath())
+        }.orEmpty()
+        if (childDirs.size == 1 && looksLikeRootfs(childDirs[0])) {
+            return childDirs[0]
+        }
+        return stagingDir
+    }
+
+    private fun ensureDirReplacingDanglingSymlink(dir: File, forceReplaceSymlink: Boolean = false) {
+        val path = dir.toPath()
+        val isSymlink = Files.isSymbolicLink(path) || runCatching {
+            (Os.lstat(dir.path).st_mode and 0xF000) == 0xA000
+        }.getOrDefault(false)
+        if (isSymlink && (forceReplaceSymlink || !dir.exists())) {
+            runCatching { Files.deleteIfExists(path) }.onFailure { tryDelete(dir) }
+            if (Files.isSymbolicLink(path)) {
+                tryDelete(dir)
+            }
+        }
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+    }
+
+    private fun writeTextReplacingSymlink(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val path = file.toPath()
+        val isSymlink = Files.isSymbolicLink(path) || runCatching {
+            (Os.lstat(file.path).st_mode and 0xF000) == 0xA000
+        }.getOrDefault(false)
+        if (isSymlink) {
+            runCatching { Files.deleteIfExists(path) }.onFailure { tryDelete(file) }
+            if (Files.isSymbolicLink(path)) {
+                tryDelete(file)
+            }
+        }
+        file.writeText(text, Charsets.UTF_8)
     }
 
     private fun sanitizeRelPath(raw: String): String {

@@ -5,6 +5,7 @@ import android.system.Os
 import android.util.Log
 import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
+import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.RootfsManifest
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
@@ -39,6 +40,7 @@ class ContainerStore(private val context: Context) {
                 ContainerDistro.DEBIAN -> "db"
                 ContainerDistro.DEEPIN -> "dp"
                 ContainerDistro.ALPINE -> "al"
+                ContainerDistro.ARCH -> "ar"
                 ContainerDistro.CUSTOM -> "lx"
             }
             return "$prefix-$shortHash"
@@ -240,7 +242,10 @@ class ContainerStore(private val context: Context) {
     fun deleteContainer(id: String): Boolean {
         if (!isSafeContainerId(id)) return false
         val dir = containerDir(id)
-        val deleted = if (dir.exists()) deleteRecursiveSafe(dir) else true
+        var deleted = if (dir.exists()) deleteRecursiveSafe(dir) else true
+        if ((!deleted || dir.exists()) && PocketLxSettings.isRootAccessGranted(context)) {
+            deleted = RootEngineManager.deleteDirectoryAsRoot(context.filesDir, dir)
+        }
         if (PocketLxSettings.getLastContainerId(context) == id) {
             val next = listContainers().firstOrNull()?.id
             PocketLxSettings.setLastContainerId(context, next)

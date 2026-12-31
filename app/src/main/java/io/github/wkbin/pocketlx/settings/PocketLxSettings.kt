@@ -2,6 +2,7 @@ package io.github.wkbin.pocketlx.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 
@@ -86,6 +87,42 @@ enum class UiScaleMode(
     }
 }
 
+enum class DisplayOrientationMode(
+    val id: String,
+    val titleZh: String,
+    val titleEn: String,
+    val activityOrientation: Int
+) {
+    FOLLOW_SYSTEM(
+        id = "follow_system",
+        titleZh = "跟随系统",
+        titleEn = "Follow System",
+        activityOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    ),
+    LANDSCAPE(
+        id = "landscape",
+        titleZh = "默认横屏",
+        titleEn = "Landscape",
+        activityOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    ),
+    PORTRAIT(
+        id = "portrait",
+        titleZh = "默认竖屏",
+        titleEn = "Portrait",
+        activityOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    );
+
+    fun localizedTitle(context: Context): String =
+        if (PocketLxSettings.isChineseLocale(context)) titleZh else titleEn
+
+    companion object {
+        fun fromId(id: String?): DisplayOrientationMode {
+            val norm = id?.trim()?.lowercase()
+            return entries.firstOrNull { it.id == norm } ?: FOLLOW_SYSTEM
+        }
+    }
+}
+
 enum class DesktopMenuTrigger(
     val id: String,
     val labelZh: String
@@ -102,6 +139,51 @@ enum class DesktopMenuTrigger(
     }
 }
 
+enum class ContainerEngine(
+    val id: String,
+    val titleZh: String,
+    val subtitleZh: String,
+    val titleEn: String,
+    val subtitleEn: String
+) {
+    LXKERNEL(
+        id = "lxkernel",
+        titleZh = "免 Root 引擎（默认）",
+        subtitleZh = "进程内 seccomp-bpf，兼容 4K/16K 页与普通手机",
+        titleEn = "Rootless Engine (Default)",
+        subtitleEn = "In-process seccomp-bpf, 4K/16K page safe"
+    ),
+    ROOT_CHROOT(
+        id = "root_chroot",
+        titleZh = "Root 原生引擎（chroot）",
+        subtitleZh = "需授权 Root；真内核 root、零系统调用拦截、支持挂载",
+        titleEn = "Root Native Engine (chroot)",
+        subtitleEn = "Requires Root; real uid=0, zero syscall trap, real mounts"
+    ),
+    ROOT_PID1(
+        id = "root_pid1",
+        titleZh = "Root 真内核容器（PID 1）",
+        subtitleZh = "真 PID/MNT/UTS/IPC 命名空间 + setns 复用，支持常驻与 systemd",
+        titleEn = "Root Kernel Container (PID 1)",
+        subtitleEn = "Real PID/MNT/UTS/IPC namespaces + setns attach; systemd/reaper PID 1"
+    );
+
+    fun isRootBased(): Boolean = this == ROOT_CHROOT || this == ROOT_PID1
+
+    fun localizedTitle(context: Context): String =
+        if (PocketLxSettings.isChineseLocale(context)) titleZh else titleEn
+
+    fun localizedSubtitle(context: Context): String =
+        if (PocketLxSettings.isChineseLocale(context)) subtitleZh else subtitleEn
+
+    companion object {
+        fun fromId(id: String?): ContainerEngine {
+            val norm = id?.trim()?.lowercase()
+            return entries.firstOrNull { it.id == norm } ?: LXKERNEL
+        }
+    }
+}
+
 object PocketLxSettings {
     const val PREFS_NAME = "pocketlx_settings_prefs"
     private const val KEY_GPU_MODE = "gpu_render_mode"
@@ -112,6 +194,8 @@ object PocketLxSettings {
     private const val KEY_LAST_CONTAINER_ID = "last_container_id"
     private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
     private const val KEY_APP_LANGUAGE = "app_language"
+    private const val KEY_ROOT_ACCESS_GRANTED = "root_access_granted"
+    private const val KEY_DEFAULT_CONTAINER_ENGINE = "default_container_engine"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -177,6 +261,20 @@ object PocketLxSettings {
     fun setAppLanguage(context: Context, language: AppLanguage) {
         prefs(context).edit().putString(KEY_APP_LANGUAGE, language.id).apply()
         applyAppLanguage(context)
+    }
+
+    fun isRootAccessGranted(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ROOT_ACCESS_GRANTED, false)
+
+    fun setRootAccessGranted(context: Context, granted: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ROOT_ACCESS_GRANTED, granted).apply()
+    }
+
+    fun getDefaultContainerEngine(context: Context): ContainerEngine =
+        ContainerEngine.fromId(prefs(context).getString(KEY_DEFAULT_CONTAINER_ENGINE, null))
+
+    fun setDefaultContainerEngine(context: Context, engine: ContainerEngine) {
+        prefs(context).edit().putString(KEY_DEFAULT_CONTAINER_ENGINE, engine.id).apply()
     }
 
     fun applyAppLanguage(context: Context) {

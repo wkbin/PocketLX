@@ -7,8 +7,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import io.github.wkbin.pocketlx.container.CustomMountSpec
+import io.github.wkbin.pocketlx.container.LinuxContainer
 import java.io.File
 
 object SharedStorageHelper {
@@ -67,6 +70,40 @@ object SharedStorageHelper {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${context.packageName}")
         )
+    }
+
+    fun resolveTreeUriToHostPath(uri: Uri): String? {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return null
+        return resolveDocumentIdToHostPath(docId)
+    }
+
+    internal fun resolveDocumentIdToHostPath(docId: String): String? {
+        val colon = docId.indexOf(':')
+        if (colon <= 0) return null
+        val volume = docId.substring(0, colon)
+        val rel = docId.substring(colon + 1).trim('/').replace('\\', '/')
+        if (rel.split('/').any { it == ".." }) return null
+        val base = if (volume.equals("primary", ignoreCase = true)) {
+            "/storage/emulated/0"
+        } else if (volume.equals("home", ignoreCase = true)) {
+            "/storage/emulated/0/Documents"
+        } else {
+            "/storage/$volume"
+        }
+        return if (rel.isEmpty()) base else "$base/$rel"
+    }
+
+    fun ensureCustomMountPoints(rootfsDir: File, mounts: List<CustomMountSpec>) {
+        if (mounts.isEmpty() || !rootfsDir.exists()) return
+        for (m in mounts) {
+            if (!LinuxContainer.isValidCustomGuestPath(m.guestPath)) continue
+            val norm = LinuxContainer.normalizeGuestMountPath(m.guestPath).trimStart('/')
+            if (norm.isEmpty()) continue
+            runCatching {
+                val mp = File(rootfsDir, norm)
+                if (!mp.exists()) mp.mkdirs()
+            }
+        }
     }
 
     fun createAllFilesFallbackIntent(): Intent {

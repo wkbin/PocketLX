@@ -1,8 +1,14 @@
 package io.github.wkbin.pocketlx
 
+import io.github.wkbin.pocketlx.container.LinuxContainer
+import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.GuestArch
+import io.github.wkbin.pocketlx.settings.ContainerEngine
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class DesktopLaunchConfig(
@@ -16,13 +22,20 @@ data class DesktopLaunchConfig(
     val gpuMode: GpuRenderMode = GpuRenderMode.ZINK_HARDWARE,
     val audioEnabled: Boolean = true,
     val sharedHostDir: String? = null,
+    val customMountsEnv: String? = null,
     val cursorThemeOverride: String? = null,
+    val hostname: String? = null,
+    val prebootedEnterPid: Int? = null,
     val extraEnv: Map<String, String> = emptyMap()
 )
 
 class PocketLxSession(
     private val loaderPath: String,
-    private val rootfsPath: String
+    private val rootfsPath: String,
+    private val engine: ContainerEngine = ContainerEngine.LXKERNEL,
+    private val rootHelperPath: String? = null,
+    private val suPath: String? = null,
+    private val pid1UseSystemd: Boolean = false
 ) {
     companion object {
         const val MAX_RUN_COMMAND_CHARS = 2 * 1024 * 1024
@@ -30,12 +43,72 @@ class PocketLxSession(
         private const val WAIT_PID_POLL_MS = 20L
         private const val TRUNCATION_MARKER = "\n...[PocketLX output truncated at 2 MB]"
         private val FORBIDDEN_SOFTWARE_ENV_KEYS = setOf("LIBGL_ALWAYS_SOFTWARE")
+
+        fun buildCommandEnv(
+            baseEnv: Map<String, String>,
+            hostname: String,
+            sharedHostDir: String?,
+            customMountsEnv: String?,
+            extraEnv: Map<String, String>
+        ): Array<String> {
+            val envMap = LinkedHashMap<String, String>(baseEnv)
+            val cleanHost = LinuxContainer.sanitizeHostname(hostname)
+            envMap["HOSTNAME"] = cleanHost
+            for ((rawKey, rawVal) in extraEnv) {
+                val key = rawKey.trim()
+                if (!LinuxContainer.isValidEnvKey(key)) continue
+                envMap[key] = LinuxContainer.sanitizeEnvValue(rawVal)
+            }
+            val sharedDir = sharedHostDir?.trim()
+            if (!sharedDir.isNullOrEmpty()) {
+                envMap["__POCKETLX_SHARED_HOST"] = sharedDir
+            } else {
+                envMap.remove("__POCKETLX_SHARED_HOST")
+            }
+            val mounts = customMountsEnv?.trim()
+            if (!mounts.isNullOrEmpty()) {
+                envMap["__POCKETLX_MOUNTS"] = mounts
+            } else {
+                envMap.remove("__POCKETLX_MOUNTS")
+            }
+            envMap["__POCKETLX_HOSTNAME"] = cleanHost
+            return envMap.entries.map { "${it.key}=${it.value}" }.toTypedArray()
+        }
+
+        fun buildShellEnv(
+            hostname: String,
+            sharedHostDir: String?,
+            customMountsEnv: String?,
+            extraEnv: Map<String, String>,
+            shellBin: String = "/bin/bash"
+        ): Array<String> {
+            val base = linkedMapOf(
+                "HOME" to "/root",
+                "USER" to "root",
+                "LOGNAME" to "root",
+                "SHELL" to shellBin,
+                "TERM" to "xterm-256color",
+                "COLORTERM" to "truecolor",
+                "LANG" to "C.UTF-8",
+                "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            )
+            return buildCommandEnv(
+                baseEnv = base,
+                hostname = hostname,
+                sharedHostDir = sharedHostDir,
+                customMountsEnv = customMountsEnv,
+                extraEnv = extraEnv
+            )
+        }
     }
 
-    private var masterFd: Int = -1
-    private var childPid: Int = -1
+    @Volatile private var masterFd: Int = -1
+    @Volatile private var childPid: Int = -1
+    @Volatile private var activeRootSessionId: String? = null
     private val running = AtomicBoolean(false)
     private var readerThread: Thread? = null
+    private val writeLock = Any()
+    private var writeExecutor: ExecutorService? = null
 
     fun isRunning(): Boolean = running.get()
 
@@ -80,31 +153,124 @@ class PocketLxSession(
         debugLog: Boolean = false,
         targetRootfsPath: String = rootfsPath
     ): Boolean {
-        stop()
-        val pair = PocketLxNative.nativeSpawn(
-            loaderPath = loaderPath,
-            rootfsPath = targetRootfsPath,
+        return startInteractivePty(
             guestCmd = guestCmd,
             args = args,
             env = env,
             rows = 36,
             cols = 100,
-            debugLog = debugLog
-        ) ?: return false
+            onBytes = { data, len ->
+                onOutput(String(data, 0, len, Charsets.UTF_8))
+            },
+            onExit = onExit,
+            debugLog = debugLog,
+            targetRootfsPath = targetRootfsPath
+        )
+    }
 
-        masterFd = pair[0]
-        childPid = pair[1]
+    private fun spawnNative(
+        targetRootfsPath: String,
+        guestCmd: String,
+        args: Array<String>,
+        env: Array<String>,
+        rows: Int,
+        cols: Int,
+        debugLog: Boolean
+    ): Pair<IntArray?, String?> {
+        val helper = rootHelperPath
+        return if (engine.isRootBased() && !helper.isNullOrBlank()) {
+            val sid = "plx" + UUID.randomUUID().toString().replace("-", "").take(16)
+            var envWithSid = env + "__POCKETLX_SESSION_ID=$sid"
+            if (engine == ContainerEngine.ROOT_PID1 && env.none { it.startsWith("__POCKETLX_ENTER_PID=") }) {
+                val envMap = env.mapNotNull { entry ->
+                    val eq = entry.indexOf('=')
+                    if (eq > 0) entry.substring(0, eq) to entry.substring(eq + 1) else null
+                }.toMap()
+                val bootRes = RootEngineManager.bootPid1Container(
+                    rootfsDir = java.io.File(targetRootfsPath),
+                    rootHelperPath = helper,
+                    sharedHostDir = envMap["__POCKETLX_SHARED_HOST"],
+                    customMountsEnv = envMap["__POCKETLX_MOUNTS"],
+                    hostname = envMap["__POCKETLX_HOSTNAME"].orEmpty(),
+                    useSystemd = pid1UseSystemd
+                )
+                if (bootRes.ok && bootRes.hostPid > 1) {
+                    envWithSid = envWithSid + "__POCKETLX_ENTER_PID=${bootRes.hostPid}"
+                }
+            }
+            val pair = PocketLxNative.nativeSpawnRoot(
+                suPath = suPath.orEmpty(),
+                rootHelperPath = helper,
+                rootfsPath = targetRootfsPath,
+                guestCmd = guestCmd,
+                args = args,
+                env = envWithSid,
+                rows = rows,
+                cols = cols,
+                debugLog = debugLog
+            )
+            pair to (if (pair != null) sid else null)
+        } else {
+            val pair = PocketLxNative.nativeSpawn(
+                loaderPath = loaderPath,
+                rootfsPath = targetRootfsPath,
+                guestCmd = guestCmd,
+                args = args,
+                env = env,
+                rows = rows,
+                cols = cols,
+                debugLog = debugLog
+            )
+            pair to null
+        }
+    }
+
+    fun startInteractivePty(
+        guestCmd: String,
+        args: Array<String>,
+        env: Array<String>,
+        rows: Int,
+        cols: Int,
+        onBytes: (ByteArray, Int) -> Unit,
+        onExit: (Int) -> Unit,
+        debugLog: Boolean = false,
+        targetRootfsPath: String = rootfsPath
+    ): Boolean {
+        stop()
+        val safeRows = rows.coerceIn(4, 500)
+        val safeCols = cols.coerceIn(10, 500)
+        val (pair, rootSessionId) = spawnNative(
+            targetRootfsPath = targetRootfsPath,
+            guestCmd = guestCmd,
+            args = args,
+            env = env,
+            rows = safeRows,
+            cols = safeCols,
+            debugLog = debugLog
+        )
+        if (pair == null) return false
+
+        val fd = pair[0]
+        val pid = pair[1]
+        masterFd = fd
+        childPid = pid
+        activeRootSessionId = rootSessionId
         running.set(true)
 
         readerThread = Thread({
             val buf = ByteArray(8192)
             while (running.get()) {
-                val n = PocketLxNative.nativeRead(masterFd, buf)
+                val n = PocketLxNative.nativeRead(fd, buf)
                 if (n <= 0) break
-                onOutput(String(buf, 0, n, Charsets.UTF_8))
+                onBytes(buf.copyOf(n), n)
             }
-            val code = if (childPid > 0) PocketLxNative.nativeWaitPid(childPid, false) else -1
-            running.set(false)
+            val code = if (pid > 0) PocketLxNative.nativeWaitPid(pid, false) else -1
+            if (childPid == pid) {
+                running.set(false)
+                if (activeRootSessionId == rootSessionId) {
+                    activeRootSessionId = null
+                }
+            }
             onExit(code)
         }, "PocketLX-PTY").apply {
             isDaemon = true
@@ -145,6 +311,7 @@ class PocketLxSession(
             "HOME" to "/root",
             "USER" to "root",
             "LOGNAME" to "root",
+            "SHELL" to "/bin/bash",
             "TERM" to "xterm-256color",
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "LANG" to config.locale,
@@ -237,22 +404,45 @@ class PocketLxSession(
         if (!sharedDir.isNullOrEmpty()) {
             envMap["__POCKETLX_SHARED_HOST"] = sharedDir
         }
+        val mountsEnv = config.customMountsEnv?.trim()
+        if (!mountsEnv.isNullOrEmpty()) {
+            envMap["__POCKETLX_MOUNTS"] = mountsEnv
+        }
 
         val allowSoftwareOverride = config.gpuMode == GpuRenderMode.SOFTWARE_LLVMPIPE
         for ((rawKey, rawVal) in config.extraEnv) {
             val key = rawKey.trim()
-            if (key.isEmpty()) continue
+            if (key.isEmpty() || !LinuxContainer.isValidEnvKey(key)) continue
+            val sanitizedVal = LinuxContainer.sanitizeEnvValue(rawVal)
             if (!allowSoftwareOverride) {
                 if (FORBIDDEN_SOFTWARE_ENV_KEYS.contains(key)) continue
                 if ((key == "GALLIUM_DRIVER" || key == "MESA_LOADER_DRIVER_OVERRIDE") &&
-                    (rawVal.equals("llvmpipe", ignoreCase = true) ||
-                        rawVal.equals("softpipe", ignoreCase = true) ||
-                        rawVal.equals("swrast", ignoreCase = true))
+                    (sanitizedVal.equals("llvmpipe", ignoreCase = true) ||
+                        sanitizedVal.equals("softpipe", ignoreCase = true) ||
+                        sanitizedVal.equals("swrast", ignoreCase = true))
                 ) {
                     continue
                 }
             }
-            envMap[key] = rawVal
+            envMap[key] = sanitizedVal
+        }
+
+        // Re-assert internal loader directives so user extraEnv can never override them.
+        if (!sharedDir.isNullOrEmpty()) {
+            envMap["__POCKETLX_SHARED_HOST"] = sharedDir
+        }
+        if (!mountsEnv.isNullOrEmpty()) {
+            envMap["__POCKETLX_MOUNTS"] = mountsEnv
+        }
+        val hostRaw = config.hostname?.trim()
+        if (!hostRaw.isNullOrEmpty()) {
+            val cleanHost = LinuxContainer.sanitizeHostname(hostRaw)
+            envMap["HOSTNAME"] = cleanHost
+            envMap["__POCKETLX_HOSTNAME"] = cleanHost
+        }
+        val enterPid = config.prebootedEnterPid
+        if (enterPid != null && enterPid > 1) {
+            envMap["__POCKETLX_ENTER_PID"] = enterPid.toString()
         }
 
         return envMap.entries.map { "${it.key}=${it.value}" }.toTypedArray()
@@ -263,16 +453,16 @@ class PocketLxSession(
         debugLog: Boolean = false,
         timeoutMs: Long = WAIT_PID_TIMEOUT_MS
     ): Pair<Int, String> {
-        val pair = PocketLxNative.nativeSpawn(
-            loaderPath = loaderPath,
-            rootfsPath = rootfsPath,
+        val (pair, rootSessionId) = spawnNative(
+            targetRootfsPath = rootfsPath,
             guestCmd = "/bin/sh",
             args = arrayOf("-c", command),
             env = emptyArray(),
             rows = 40,
             cols = 120,
             debugLog = debugLog
-        ) ?: return Pair(-1, "[PocketLX] nativeSpawn failed")
+        )
+        if (pair == null) return Pair(-1, "[PocketLX] nativeSpawn failed")
 
         val fd = pair[0]
         val pid = pair[1]
@@ -298,7 +488,7 @@ class PocketLxSession(
                     }
                 }
             }
-            waitForPidWithTimeout(pid, timeoutMs)
+            waitForPidWithTimeout(pid, timeoutMs, rootSessionId)
         } finally {
             PocketLxNative.nativeClose(fd)
         }
@@ -309,7 +499,8 @@ class PocketLxSession(
 
     private fun waitForPidWithTimeout(
         pid: Int,
-        timeoutMs: Long = WAIT_PID_TIMEOUT_MS
+        timeoutMs: Long = WAIT_PID_TIMEOUT_MS,
+        rootSessionId: String? = null
     ): Int {
         if (pid <= 0) return -1
         val deadlineMs = System.currentTimeMillis() + timeoutMs
@@ -319,6 +510,9 @@ class PocketLxSession(
                 return code
             }
             if (System.currentTimeMillis() >= deadlineMs) {
+                if (rootSessionId != null) {
+                    RootEngineManager.killRootSession(rootSessionId)
+                }
                 PocketLxNative.nativeKill(pid, 15) // SIGTERM
                 val killDeadlineMs = System.currentTimeMillis() + 500L
                 while (System.currentTimeMillis() < killDeadlineMs) {
@@ -338,6 +532,9 @@ class PocketLxSession(
                 Thread.sleep(WAIT_PID_POLL_MS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
+                if (rootSessionId != null) {
+                    RootEngineManager.killRootSession(rootSessionId)
+                }
                 PocketLxNative.nativeKill(pid, 15)
                 return PocketLxNative.nativeWaitPid(pid, false)
             }
@@ -345,24 +542,67 @@ class PocketLxSession(
     }
 
     fun sendLine(line: String) {
-        if (!running.get() || masterFd < 0) return
-        val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
-        Thread({
-            PocketLxNative.nativeWrite(masterFd, bytes)
-        }, "PocketLX-Write").start()
+        writeBytes((line + "\n").toByteArray(Charsets.UTF_8))
+    }
+
+    fun writeBytes(data: ByteArray) {
+        if (data.isEmpty() || !running.get()) return
+        val fd = masterFd
+        if (fd < 0) return
+        val payload = data.copyOf()
+        val exec = synchronized(writeLock) {
+            writeExecutor?.takeIf { !it.isShutdown } ?: Executors.newSingleThreadExecutor { r ->
+                Thread(r, "PocketLX-PTY-Write").apply { isDaemon = true }
+            }.also { writeExecutor = it }
+        }
+        runCatching {
+            exec.execute {
+                if (running.get() && masterFd == fd && fd >= 0) {
+                    PocketLxNative.nativeWrite(fd, payload)
+                }
+            }
+        }
+    }
+
+    fun resize(rows: Int, cols: Int) {
+        val fd = masterFd
+        if (!running.get() || fd < 0) return
+        val safeRows = rows.coerceIn(4, 500)
+        val safeCols = cols.coerceIn(10, 500)
+        runCatching {
+            PocketLxNative.nativeResize(fd, safeRows, safeCols)
+        }
     }
 
     fun stop() {
         running.set(false)
         val pid = childPid
         val fd = masterFd
+        val rootSid = activeRootSessionId
         childPid = -1
         masterFd = -1
+        activeRootSessionId = null
         if (pid > 0) {
             PocketLxNative.nativeKill(pid, 15) // SIGTERM
         }
         if (fd >= 0) {
             PocketLxNative.nativeClose(fd)
+        }
+        if (rootSid != null) {
+            Thread({
+                RootEngineManager.killRootSession(rootSid)
+            }, "PocketLX-RootKill").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    fun release() {
+        stop()
+        synchronized(writeLock) {
+            writeExecutor?.shutdownNow()
+            writeExecutor = null
         }
     }
 }

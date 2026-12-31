@@ -270,6 +270,8 @@ object DiagnosticsExporter {
         sb.appendLine("gpuMode: ${PocketLxSettings.getGpuRenderMode(context).id}")
         sb.appendLine("uiScaleMode: ${PocketLxSettings.getUiScaleMode(context).id}")
         sb.appendLine("verboseSessionLog: ${PocketLxSettings.isVerboseSessionLogEnabled(context)}")
+        sb.appendLine("rootAccessGranted: ${PocketLxSettings.isRootAccessGranted(context)}")
+        sb.appendLine("defaultEngine: ${PocketLxSettings.getDefaultContainerEngine(context).id}")
         sb.appendLine("selectedDesktop: ${OnboardingPrefs.getSelectedDesktop(context).id}")
         sb.appendLine("imageMirror: ${OnboardingPrefs.getSelectedImageMirrorId(context)}")
         sb.appendLine("aptMirror: ${OnboardingPrefs.getSelectedAptMirrorId(context)}")
@@ -289,7 +291,7 @@ object DiagnosticsExporter {
                 val cRootfs = containerStore.rootfsDir(c.id)
                 appendRootfsSummary(
                     sb,
-                    "Container ${c.id} (${c.name} / ${c.distro.id} / ${c.desktop.id} / gpu=${c.gpuMode.id} / scale=${c.uiScaleMode.id})",
+                    "Container ${c.id} (${c.name} / ${c.distro.id} / ${c.desktop.id} / engine=${c.engine.id} / gpu=${c.gpuMode.id} / scale=${c.uiScaleMode.id})",
                     cRootfs
                 )
             }
@@ -320,9 +322,10 @@ object DiagnosticsExporter {
         }
         sb.appendLine()
 
-        val logRootDir = if (ubuntuDir.exists()) ubuntuDir else rootfsDir
+        val logRootDir = if (rootfsDir.exists()) rootfsDir else ubuntuDir
         appendOptionalBridgeLog(sb, "IME Bridge Log (/tmp/pocketlx-ime-bridge.log)", File(logRootDir, "tmp/pocketlx-ime-bridge.log"))
         appendOptionalBridgeLog(sb, "Clipboard Bridge Log (/tmp/pocketlx-clip-bridge.log)", File(logRootDir, "tmp/pocketlx-clip-bridge.log"))
+        appendOptionalBridgeLog(sb, "VS Code Launch Log (/tmp/pocketlx_vscode.log)", File(logRootDir, "tmp/pocketlx_vscode.log"))
 
         sb.appendLine("=== Logcat (PocketLX*) ===")
         sb.appendLine(captureLogcat())

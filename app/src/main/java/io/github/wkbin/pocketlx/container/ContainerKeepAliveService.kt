@@ -24,15 +24,43 @@ class ContainerKeepAliveService : Service() {
         const val ACTION_STOP = "io.github.wkbin.pocketlx.action.STOP_CONTAINER"
         const val EXTRA_CONTAINER_ID = "extra_container_id"
         const val EXTRA_CONTAINER_NAME = "extra_container_name"
+        const val EXTRA_IS_HEADLESS = "extra_is_headless"
 
-        fun start(context: Context, containerId: String, containerName: String) {
+        fun start(
+            context: Context,
+            containerId: String,
+            containerName: String,
+            isHeadless: Boolean = false
+        ) {
             val intent = Intent(context.applicationContext, ContainerKeepAliveService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_CONTAINER_ID, containerId)
                 putExtra(EXTRA_CONTAINER_NAME, containerName)
+                putExtra(EXTRA_IS_HEADLESS, isHeadless)
             }
             runCatching {
                 ContextCompat.startForegroundService(context.applicationContext, intent)
+            }
+        }
+
+        fun refreshOrStop(context: Context) {
+            if (ContainerRuntimeManager.activeDesktopContainerId != null) {
+                return
+            }
+            val headless = ContainerRuntimeManager.firstActiveHeadless()
+            if (headless != null) {
+                start(context, headless.first, headless.second, isHeadless = true)
+            } else {
+                stop(context)
+            }
+        }
+
+        fun stopOrFallbackToHeadless(context: Context) {
+            val headless = ContainerRuntimeManager.firstActiveHeadless()
+            if (headless != null) {
+                start(context, headless.first, headless.second, isHeadless = true)
+            } else {
+                stop(context)
             }
         }
 
@@ -48,20 +76,23 @@ class ContainerKeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            ContainerRuntimeManager.requestStopDesktop()
+            ContainerRuntimeManager.requestStopAll()
             stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
         }
 
+        val isHeadless = intent?.getBooleanExtra(EXTRA_IS_HEADLESS, false) ?: false
         val containerId = intent?.getStringExtra(EXTRA_CONTAINER_ID)
-            ?: ContainerRuntimeManager.activeDesktopContainerId.orEmpty()
+            ?: ContainerRuntimeManager.activeDesktopContainerId
+            ?: ContainerRuntimeManager.firstActiveHeadless()?.first.orEmpty()
         val containerName = intent?.getStringExtra(EXTRA_CONTAINER_NAME)
             ?.takeIf { it.isNotBlank() }
+            ?: ContainerRuntimeManager.firstActiveHeadless()?.second
             ?: "Linux"
 
         ensureChannel()
-        val notification = buildNotification(containerId, containerName)
+        val notification = buildNotification(containerId, containerName, isHeadless)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -108,12 +139,26 @@ class ContainerKeepAliveService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(containerId: String, containerName: String): Notification {
-        val openIntent = Intent(this, DesktopActivity::class.java).apply {
-            if (containerId.isNotBlank()) {
-                putExtra(DesktopActivity.EXTRA_CONTAINER_ID, containerId)
+    private fun buildNotification(
+        containerId: String,
+        containerName: String,
+        isHeadless: Boolean
+    ): Notification {
+        val openAsHeadless = isHeadless && ContainerRuntimeManager.activeDesktopContainerId == null
+        val openIntent = if (openAsHeadless) {
+            Intent(this, ContainerDetailActivity::class.java).apply {
+                if (containerId.isNotBlank()) {
+                    putExtra(ContainerDetailActivity.EXTRA_CONTAINER_ID, containerId)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        } else {
+            Intent(this, DesktopActivity::class.java).apply {
+                if (containerId.isNotBlank()) {
+                    putExtra(DesktopActivity.EXTRA_CONTAINER_ID, containerId)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
         }
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
@@ -124,10 +169,14 @@ class ContainerKeepAliveService : Service() {
         }
         val stopPending = PendingIntent.getService(this, 1, stopIntent, piFlags)
 
+        val contentText = getString(
+            if (openAsHeadless) R.string.keepalive_notif_text_headless else R.string.keepalive_notif_text
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(getString(R.string.keepalive_notif_title, containerName))
-            .setContentText(getString(R.string.keepalive_notif_text))
+            .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
