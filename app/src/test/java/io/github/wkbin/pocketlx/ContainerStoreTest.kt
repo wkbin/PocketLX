@@ -7,6 +7,7 @@ import io.github.wkbin.pocketlx.container.ContainerDistro
 import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.container.LinuxContainer
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
+import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.rootfs.RootfsManifest
 import io.github.wkbin.pocketlx.rootfs.RootfsReadySentinel
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
@@ -77,6 +78,9 @@ class ContainerStoreTest {
         assertFalse(cli.hasDesktop())
         assertEquals("CLI", cli.desktopBadgeText())
         assertEquals(cli, LinuxContainer.fromJson(cli.toJson()))
+        assertTrue(ContainerStore.generateContainerId(ContainerDistro.ARCH).startsWith("ar-"))
+        assertTrue(ContainerDistro.DEBIAN.supportsOnlineDownload)
+        assertTrue(ContainerDistro.ARCH.supportsOnlineDownload)
     }
 
     @Test
@@ -198,5 +202,51 @@ class ContainerStoreTest {
 
         mgr.deleteDirectoryRecursive(src)
         mgr.deleteDirectoryRecursive(dst)
+    }
+
+    @Test
+    fun ensureContainerConfigReplacesDanglingResolvConfSymlinkForArch() {
+        val archRoot = File(context.cacheDir, "arch_symlink_test")
+        val mgr = RootfsManager(context)
+        mgr.deleteDirectoryRecursive(archRoot)
+        val etcDir = File(archRoot, "etc").apply { mkdirs() }
+        val resolvFile = File(etcDir, "resolv.conf")
+        val createdSymlink = runCatching {
+            java.nio.file.Files.createSymbolicLink(
+                resolvFile.toPath(),
+                java.nio.file.Paths.get("/run/systemd/resolve/stub-resolv.conf")
+            )
+        }.isSuccess
+        if (!createdSymlink) {
+            runCatching { Os.symlink("/run/systemd/resolve/stub-resolv.conf", resolvFile.path) }
+        }
+        val devShm = File(archRoot, "dev/shm").apply { parentFile?.mkdirs() }
+        val createdShmLink = runCatching {
+            java.nio.file.Files.createSymbolicLink(
+                devShm.toPath(),
+                java.nio.file.Paths.get("/run/shm")
+            )
+        }.isSuccess
+        if (!createdShmLink) {
+            runCatching { Os.symlink("/run/shm", devShm.path) }
+        }
+
+        mgr.ensureContainerConfig(
+            targetDir = archRoot,
+            distro = ContainerDistro.ARCH,
+            aptMirror = MirrorConfig.APT_TUNA
+        )
+
+        assertTrue(resolvFile.exists())
+        assertFalse(java.nio.file.Files.isSymbolicLink(resolvFile.toPath()))
+        assertTrue(resolvFile.readText(Charsets.UTF_8).contains("nameserver 223.5.5.5"))
+        assertTrue(devShm.exists())
+        assertTrue(devShm.isDirectory)
+        assertFalse(java.nio.file.Files.isSymbolicLink(devShm.toPath()))
+        assertTrue(File(archRoot, "etc/pacman.d/mirrorlist").exists())
+        assertTrue(File(archRoot, "etc/pacman.conf").exists())
+        assertTrue(File(archRoot, "usr/local/bin/pocketlx-arch-init").exists())
+
+        mgr.deleteDirectoryRecursive(archRoot)
     }
 }

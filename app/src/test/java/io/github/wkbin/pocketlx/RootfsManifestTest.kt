@@ -116,9 +116,13 @@ class RootfsManifestTest {
     fun distroMetadataLookupWorks() {
         assertEquals("alpine", Distro.ALPINE.id)
         assertEquals("ubuntu-noble", Distro.UBUNTU_NOBLE.id)
+        assertEquals("debian-bookworm", Distro.DEBIAN_BOOKWORM.id)
+        assertEquals("arch", Distro.ARCH_LINUX.id)
         assertNotNull(Distro.UBUNTU_NOBLE.displayName)
         assertEquals(Distro.ALPINE, Distro.fromId("alpine"))
         assertEquals(Distro.UBUNTU_NOBLE, Distro.fromId("UBUNTU-NOBLE"))
+        assertEquals(Distro.DEBIAN_BOOKWORM, Distro.fromId("debian-bookworm"))
+        assertEquals(Distro.ARCH_LINUX, Distro.fromId("ARCH"))
         assertNull(Distro.fromId("unknown-distro"))
         assertNull(Distro.fromId(null))
     }
@@ -146,5 +150,33 @@ class RootfsManifestTest {
         val parsed = RootfsReadySentinel.fromJson(legacyJson)
         assertNotNull(parsed)
         assertEquals(DesktopEnvironment.XFCE.id, parsed?.desktop)
+    }
+
+    @Test
+    fun configureArchPacmanMergesExistingIgnorePkgAndNoExtract() {
+        val archRootfs = tempFolder.newFolder("arch_merge")
+        val etcDir = File(archRootfs, "etc").apply { mkdirs() }
+        File(etcDir, "pacman.conf").writeText(
+            """
+            [options]
+            IgnorePkg = custom-pkg linux
+            NoExtract = etc/hosts
+            #DisableSandbox
+            DownloadUser = alpm
+            CheckSpace
+
+            [core]
+            Include = /etc/pacman.d/mirrorlist
+            """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+
+        RootfsManifest.configureArchPacman(archRootfs, MirrorConfig.APT_OFFICIAL, GuestArch.ARM64)
+        val updated = File(etcDir, "pacman.conf").readText(Charsets.UTF_8)
+        assertTrue(updated.contains("DisableSandbox"))
+        assertTrue(updated.contains("# DownloadUser = alpm"))
+        assertTrue(updated.contains("# CheckSpace"))
+        assertTrue(updated.contains("IgnorePkg = custom-pkg linux linux-aarch64 linux-aarch64-headers linux-headers linux-lts linux-firmware linux-firmware-*"))
+        assertTrue(updated.contains("NoExtract = etc/hosts etc/resolv.conf"))
     }
 }

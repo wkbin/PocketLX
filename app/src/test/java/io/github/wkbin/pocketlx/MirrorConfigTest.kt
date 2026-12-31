@@ -280,4 +280,155 @@ class MirrorConfigTest {
             MirrorConfig.buildManifestUrl(MirrorConfig.PRESET_GH_PROXY, GuestArch.ARM64, DesktopEnvironment.KDE)
         )
     }
+
+    @Test
+    fun debianGoldenUrlsAndMirrorsWorkForArm64AndAmd64() {
+        assertEquals(
+            "debian-12-xfce-arm64.tar.zst",
+            MirrorConfig.debianArchiveFilename(GuestArch.ARM64, DesktopEnvironment.XFCE)
+        )
+        assertEquals(
+            "debian-12-xfce-amd64.tar.zst.sha256",
+            MirrorConfig.debianSha256Filename(GuestArch.AMD64, DesktopEnvironment.XFCE)
+        )
+        assertEquals(
+            "https://gh-proxy.com/https://github.com/wkbin/PocketLX/releases/download/golden-latest/debian-12-xfce-arm64.tar.zst",
+            MirrorConfig.buildDebianArchiveUrl(MirrorConfig.PRESET_GH_PROXY, GuestArch.ARM64, DesktopEnvironment.XFCE)
+        )
+        assertEquals(
+            "https://github.com/wkbin/PocketLX/releases/download/golden-latest/debian-12-xfce-amd64.tar.zst.sha256",
+            MirrorConfig.buildDebianSha256Url(MirrorConfig.PRESET_GITHUB_DIRECT, GuestArch.AMD64, DesktopEnvironment.XFCE)
+        )
+        assertEquals(
+            "https://github.com/wkbin/PocketLX/releases/download/golden-latest/debian-12-xfce-arm64.manifest.json",
+            MirrorConfig.buildDebianManifestUrl(MirrorConfig.PRESET_GITHUB_DIRECT, GuestArch.ARM64, DesktopEnvironment.XFCE)
+        )
+        assertEquals("https://mirrors.tuna.tsinghua.edu.cn/debian", MirrorConfig.APT_TUNA.debianUri())
+        assertEquals("https://mirrors.tuna.tsinghua.edu.cn/debian-security", MirrorConfig.APT_TUNA.debianSecurityUri())
+        assertEquals("https://mirrors.ustc.edu.cn/debian", MirrorConfig.APT_USTC.debianUri())
+        assertEquals("https://mirrors.aliyun.com/debian", MirrorConfig.APT_ALIYUN.debianUri())
+        assertEquals("https://deb.debian.org/debian", MirrorConfig.APT_OFFICIAL.debianUri())
+        assertEquals("https://deb.debian.org/debian-security", MirrorConfig.APT_OFFICIAL.debianSecurityUri())
+    }
+
+    @Test
+    fun archBootstrapFallbackAndMirrorUrlsWorkForArm64AndAmd64() {
+        assertEquals("ArchLinuxARM-aarch64-latest.tar.gz", MirrorConfig.archBootstrapFilename(GuestArch.ARM64))
+        assertEquals("archlinux-bootstrap-x86_64.tar.zst", MirrorConfig.archBootstrapFilename(GuestArch.AMD64))
+
+        val armUrls = MirrorConfig.archBootstrapUrls(GuestArch.ARM64, MirrorConfig.APT_TUNA)
+        assertEquals(
+            "https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
+            armUrls.first()
+        )
+        assertTrue(armUrls.contains("http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"))
+        assertEquals(armUrls.size, armUrls.toSet().size)
+
+        val amdUrls = MirrorConfig.archBootstrapUrls(GuestArch.AMD64, MirrorConfig.APT_USTC)
+        assertEquals(
+            "https://mirrors.ustc.edu.cn/archlinux/iso/latest/archlinux-bootstrap-x86_64.tar.zst",
+            amdUrls.first()
+        )
+        assertTrue(amdUrls.contains("https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst"))
+        assertEquals(amdUrls.size, amdUrls.toSet().size)
+
+        assertEquals(
+            "https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/\$arch/\$repo",
+            MirrorConfig.APT_TUNA.archMirrorUrl(GuestArch.ARM64)
+        )
+        assertEquals(
+            "https://geo.mirror.pkgbuild.com/\$repo/os/\$arch",
+            MirrorConfig.APT_OFFICIAL.archMirrorUrl(GuestArch.AMD64)
+        )
+    }
+
+    @Test
+    fun configureDebianAptMirrorWritesDeb822AndCommentsLegacySources() {
+        val rootfs = tempFolder.newFolder("debian_rootfs")
+        val aptDir = File(rootfs, "etc/apt").apply { mkdirs() }
+        val legacyFile = File(aptDir, "sources.list")
+        legacyFile.writeText(
+            """
+            deb http://deb.debian.org/debian bookworm main
+            deb http://security.debian.org/debian-security bookworm-security main
+            deb http://example.org/thirdparty bookworm main
+            """.trimIndent() + "\n"
+        )
+
+        RootfsManifest.configureDebianAptMirror(rootfs, MirrorConfig.APT_TUNA)
+        val debSources = File(rootfs, "etc/apt/sources.list.d/debian.sources").readText(Charsets.UTF_8)
+        assertTrue(debSources.contains("URIs: https://mirrors.tuna.tsinghua.edu.cn/debian"))
+        assertTrue(debSources.contains("Suites: bookworm bookworm-updates bookworm-backports"))
+        assertTrue(debSources.contains("URIs: https://mirrors.tuna.tsinghua.edu.cn/debian-security"))
+        assertTrue(debSources.contains("Suites: bookworm-security"))
+        assertTrue(debSources.contains("Components: main contrib non-free non-free-firmware"))
+        assertTrue(debSources.contains("Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg"))
+
+        val updatedLegacy = legacyFile.readLines(Charsets.UTF_8)
+        assertTrue(updatedLegacy[0].startsWith("# Disabled by PocketLX"))
+        assertTrue(updatedLegacy[1].startsWith("# Disabled by PocketLX"))
+        assertFalse(updatedLegacy[2].startsWith("#"))
+    }
+
+    @Test
+    fun aptMirrorConfigDetectsOsReleaseCodename() {
+        val debianTrixie = tempFolder.newFolder("debian_trixie")
+        File(debianTrixie, "etc").mkdirs()
+        File(debianTrixie, "etc/os-release").writeText("ID=debian\nVERSION_CODENAME=trixie\n")
+        RootfsManifest.configureDebianAptMirror(debianTrixie, MirrorConfig.APT_TUNA)
+        val trixieSources = File(debianTrixie, "etc/apt/sources.list.d/debian.sources").readText(Charsets.UTF_8)
+        assertTrue(trixieSources.contains("Suites: trixie trixie-updates trixie-backports"))
+        assertTrue(trixieSources.contains("Suites: trixie-security"))
+        assertTrue(trixieSources.contains("Components: main contrib non-free non-free-firmware"))
+
+        val debianBullseye = tempFolder.newFolder("debian_bullseye")
+        File(debianBullseye, "etc").mkdirs()
+        File(debianBullseye, "etc/os-release").writeText("ID=debian\nVERSION_CODENAME=\"bullseye\"\n")
+        RootfsManifest.configureDebianAptMirror(debianBullseye, MirrorConfig.APT_OFFICIAL)
+        val bullseyeSources = File(debianBullseye, "etc/apt/sources.list.d/debian.sources").readText(Charsets.UTF_8)
+        assertTrue(bullseyeSources.contains("Suites: bullseye bullseye-updates bullseye-backports"))
+        assertTrue(bullseyeSources.contains("Components: main contrib non-free\n"))
+        assertFalse(bullseyeSources.contains("non-free-firmware"))
+
+        val ubuntuJammy = tempFolder.newFolder("ubuntu_jammy")
+        File(ubuntuJammy, "etc").mkdirs()
+        File(ubuntuJammy, "etc/os-release").writeText("ID=ubuntu\nVERSION_CODENAME=jammy\n")
+        RootfsManifest.configureUbuntuAptMirror(ubuntuJammy, MirrorConfig.APT_USTC, GuestArch.ARM64)
+        val jammySources = File(ubuntuJammy, "etc/apt/sources.list.d/ubuntu.sources").readText(Charsets.UTF_8)
+        assertTrue(jammySources.contains("Suites: jammy jammy-updates jammy-backports jammy-security"))
+    }
+
+    @Test
+    fun configureArchPacmanPatchesOptionsIdempotentlyAndWritesMirrorlist() {
+        val rootfs = tempFolder.newFolder("arch_rootfs")
+        val etcDir = File(rootfs, "etc").apply { mkdirs() }
+        val confFile = File(etcDir, "pacman.conf")
+        confFile.writeText(
+            """
+            [options]
+            HoldPkg = pacman glibc
+            CheckSpace
+            DownloadUser = alpm
+            #DisableSandbox
+
+            [core]
+            Include = /etc/pacman.d/mirrorlist
+            """.trimIndent() + "\n"
+        )
+
+        RootfsManifest.configureArchPacman(rootfs, MirrorConfig.APT_TUNA, GuestArch.ARM64)
+        RootfsManifest.configureArchPacman(rootfs, MirrorConfig.APT_TUNA, GuestArch.ARM64)
+
+        val mirrorlist = File(rootfs, "etc/pacman.d/mirrorlist").readLines(Charsets.UTF_8)
+        assertTrue(mirrorlist.any { it == "Server = https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/\$arch/\$repo" })
+        assertTrue(mirrorlist.any { it == "Server = http://mirror.archlinuxarm.org/\$arch/\$repo" })
+
+        val lines = confFile.readLines(Charsets.UTF_8)
+        assertEquals(1, lines.count { it.trim() == "DisableSandbox" })
+        assertEquals(1, lines.count { it.trim().startsWith("IgnorePkg =") })
+        assertEquals(1, lines.count { it.trim().startsWith("NoExtract =") })
+        assertTrue(lines.none { it.trim().startsWith("DownloadUser =") })
+        assertTrue(lines.none { it.trim() == "CheckSpace" })
+        assertTrue(lines.any { it.contains("etc/resolv.conf") })
+    }
 }

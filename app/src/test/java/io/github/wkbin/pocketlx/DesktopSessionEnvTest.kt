@@ -24,6 +24,7 @@ class DesktopSessionEnvTest {
         assertEquals("wayland-0", env["WAYLAND_DISPLAY"])
         assertEquals(":0", env["DISPLAY"])
         assertEquals("/tmp", env["XDG_RUNTIME_DIR"])
+        assertEquals("/bin/bash", env["SHELL"])
         assertEquals(
             "/usr/share/vulkan/icd.d/pocketlx_icd.aarch64.json",
             env["VK_ICD_FILENAMES"]
@@ -44,6 +45,10 @@ class DesktopSessionEnvTest {
         assertEquals("1", env["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"])
         assertEquals("1", env["MOZ_FAKE_NO_SANDBOX"])
         assertEquals("system", env["MOZ_GTK_TITLEBAR_DECORATION"])
+        assertFalse(
+            "ZINK_DEBUG must not be forced in XFCE ZINK_HARDWARE mode",
+            env.containsKey("ZINK_DEBUG")
+        )
         assertFalse(
             "LIBGL_ALWAYS_SOFTWARE must never be present",
             env.containsKey("LIBGL_ALWAYS_SOFTWARE")
@@ -138,6 +143,9 @@ class DesktopSessionEnvTest {
         assertEquals("0", env["QT_AUTO_SCREEN_SCALE_FACTOR"])
         assertEquals("N", env["KWIN_COMPOSE"])
         assertEquals("basic", env["QSG_RENDER_LOOP"])
+        assertFalse(env.containsKey("ZINK_DEBUG"))
+        assertFalse(env.containsKey("QT_QUICK_BACKEND"))
+        assertEquals("zink", env["GALLIUM_DRIVER"])
         assertEquals("2", env["QT_SCALE_FACTOR"])
         assertEquals("2", env["GDK_SCALE"])
         assertEquals("48", env["XCURSOR_SIZE"])
@@ -172,6 +180,7 @@ class DesktopSessionEnvTest {
         assertEquals("1", env["LIBGL_ALWAYS_SOFTWARE"])
         assertEquals("llvmpipe", env["GALLIUM_DRIVER"])
         assertEquals("llvmpipe", env["MESA_LOADER_DRIVER_OVERRIDE"])
+        assertFalse(env.containsKey("ZINK_DEBUG"))
         assertFalse(env.containsKey("VK_ICD_FILENAMES"))
         assertFalse(env.containsKey("LIBGL_KOPPER_DRI2"))
     }

@@ -1,11 +1,18 @@
 package io.github.wkbin.pocketlx
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class ConfigPersistenceTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
 
     @Test
     fun upsertIniKeyPreservesUserThemeAndUpdatesOnlyTargetKey() {
@@ -85,5 +92,62 @@ class ConfigPersistenceTest {
             it.substring(0, idx) to it.substring(idx + 1)
         }
         assertEquals("Bibata-Modern-Ice", env["XCURSOR_THEME"])
+    }
+
+    @Test
+    fun repairMissingWallpaperPathsKeepsValidAndFixesBrokenUris() {
+        val rootfs = tmp.newFolder("rootfs_wp")
+        val validImg = File(rootfs, "root/.local/share/wallpapers/custom.png").apply {
+            parentFile?.mkdirs()
+            writeText("img")
+        }
+        assertTrue(validImg.exists())
+        val fallbackUri = "file:///usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg"
+        val appletsRc = File(rootfs, "root/.config/plasma-org.kde.plasma.desktop-appletsrc").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """
+                [Containments][1][Wallpaper][org.kde.image][General]
+                Image=file:///root/.local/share/wallpapers/custom.png
+
+                [Containments][2][Wallpaper][org.kde.image][General]
+                Image=file:///usr/share/wallpapers/MissingTheme/contents/images/1920x1080.png
+                """.trimIndent() + "\n"
+            )
+        }
+
+        val changed = RootfsManager.repairMissingWallpaperPaths(rootfs, appletsRc, fallbackUri)
+        assertTrue(changed)
+        val out = appletsRc.readText(Charsets.UTF_8)
+        assertTrue(out.contains("Image=file:///root/.local/share/wallpapers/custom.png"))
+        assertTrue(out.contains("Image=$fallbackUri"))
+        assertFalse(RootfsManager.repairMissingWallpaperPaths(rootfs, appletsRc, fallbackUri))
+    }
+
+    @Test
+    fun patchSessionStartScriptContentStripsKdeZinkSyncAndProtectsSetU() {
+        val input = """
+            if [ "${'$'}POCKETLX_GPU_MODE" = "zink_safe" ]; then
+                export ZINK_DEBUG="${'$'}{ZINK_DEBUG:-sync}"
+                export MESA_SHADER_CACHE_DISABLE="${'$'}{MESA_SHADER_CACHE_DISABLE:-1}"
+                export QSG_RENDER_LOOP="${'$'}{QSG_RENDER_LOOP:-basic}"
+            fi
+            if [ "${'$'}SESSION_DESKTOP" = "kde" ]; then
+                export XLIB_SKIP_ARGB_VISUALS="1"
+                export QSG_RENDER_LOOP="${'$'}{QSG_RENDER_LOOP:-basic}"
+                export QT_QUICK_BACKEND="software"
+                if [ "${'$'}POCKETLX_GPU_MODE" != "software" ]; then
+                    export ZINK_DEBUG="${'$'}{ZINK_DEBUG:-sync}"
+                fi
+            fi
+            log_msg "Starting session (XDG_RUNTIME_DIR=${'$'}XDG_RUNTIME_DIR WAYLAND_DISPLAY=${'$'}WAYLAND_DISPLAY DISPLAY=${'$'}DISPLAY VK_ICD_FILENAMES=${'$'}VK_ICD_FILENAMES GALLIUM_DRIVER=${'$'}GALLIUM_DRIVER)"
+        """.trimIndent() + "\n"
+
+        val out = RootfsManager.patchSessionStartScriptContent(input)
+        assertTrue(out.contains("if [ \"\$POCKETLX_GPU_MODE\" = \"zink_safe\" ]; then\n    export ZINK_DEBUG=\"\${ZINK_DEBUG:-sync}\""))
+        assertFalse(out.contains("if [ \"\$POCKETLX_GPU_MODE\" != \"software\" ]; then"))
+        assertFalse(out.contains("QT_QUICK_BACKEND"))
+        assertTrue(out.contains("VK_ICD_FILENAMES=\${VK_ICD_FILENAMES:-none}"))
+        assertTrue(out.contains("GALLIUM_DRIVER=\${GALLIUM_DRIVER:-}"))
     }
 }
