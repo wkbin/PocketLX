@@ -43,8 +43,8 @@ android {
         applicationId = "io.github.wkbin.pocketlx"
         minSdk = 29
         targetSdk = 36
-        versionCode = versionCodeOverride ?: 1
-        versionName = versionNameOverride ?: "0.1.0-m1"
+        versionCode = versionCodeOverride ?: 200
+        versionName = versionNameOverride ?: "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
