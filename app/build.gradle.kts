@@ -110,10 +110,33 @@ android {
     }
 }
 
+val robolectricSdk by configurations.creating {
+    isTransitive = false
+}
+
+val robolectricOfflineDir = layout.buildDirectory.dir("robolectric-sdks")
+
+val prepareRobolectricSdks by tasks.registering(Sync::class) {
+    from(robolectricSdk)
+    into(robolectricOfflineDir)
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(prepareRobolectricSdks)
+    systemProperty("robolectric.offline", "true")
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf("-Drobolectric.dependency.dir=${robolectricOfflineDir.get().asFile.absolutePath}")
+        }
+    )
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
+
+    robolectricSdk("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
