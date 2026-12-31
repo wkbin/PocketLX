@@ -44,22 +44,29 @@
             app:tint="@color/text_primary" />
     </LinearLayout>
 
-    <ScrollView
-        android:id="@+id/scrollViewDetail"
+    <LinearLayout
+        android:id="@+id/detailPanesContainer"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:fillViewport="true">
+        android:orientation="vertical">
 
-        <LinearLayout
-            android:id="@+id/detailContent"
+        <ScrollView
+            android:id="@+id/scrollViewDetail"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="20dp"
-            android:paddingBottom="28dp">
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true">
 
-            <!-- LEVEL 1: Compact Overview -->
+            <LinearLayout
+                android:id="@+id/detailContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingBottom="28dp">
+
+                <!-- LEVEL 1: Compact Overview -->
             <LinearLayout
                 android:id="@+id/detailOverviewContainer"
                 android:layout_width="match_parent"
@@ -607,6 +614,32 @@
                         app:tint="@color/text_secondary" />
                 </LinearLayout>
             </LinearLayout>
+        </LinearLayout>
+        </ScrollView>
+
+        <View
+            android:id="@+id/detailPaneDivider"
+            android:layout_width="1dp"
+            android:layout_height="match_parent"
+            android:alpha="0.55"
+            android:background="@color/border_subtle"
+            android:visibility="gone" />
+
+        <ScrollView
+            android:id="@+id/scrollViewSubpage"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/detailSubpageContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingBottom="28dp">
 
             <!-- LEVEL 2: Sub-pages -->
             <LinearLayout
@@ -1327,6 +1360,7 @@
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
-    </ScrollView>
+            </LinearLayout>
+        </ScrollView>
+    </LinearLayout>
 </LinearLayout>

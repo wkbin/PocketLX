@@ -12,6 +12,7 @@ import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -36,6 +37,7 @@ import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.rootfs.MirrorPreset
 import io.github.wkbin.pocketlx.rootfs.MirrorProbeResult
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import java.io.File
 import java.io.InterruptedIOException
 import java.util.Locale
@@ -74,6 +76,8 @@ class OnboardingActivity : AppCompatActivity() {
     private val cancelInstallFlag = AtomicBoolean(false)
 
     // Header
+    private lateinit var onboardingHeader: View
+    private lateinit var onboardingContentFrame: FrameLayout
     private lateinit var tvStepIndicator: TextView
     private lateinit var progressWizard: LinearProgressIndicator
     private lateinit var scrollOnboarding: ScrollView
@@ -147,6 +151,7 @@ class OnboardingActivity : AppCompatActivity() {
         rootfsManager = RootfsManager(this)
         bindViews()
         applyEdgeToEdgeInsets()
+        applyAdaptiveLayout()
         setupListeners()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -217,7 +222,35 @@ class OnboardingActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val mode = AdaptiveLayout.classify(config)
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = onboardingHeader,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = 680,
+            tabletMinPaddingDp = 28
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = onboardingContentFrame,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 18,
+            tabletMaxWidthDp = 680,
+            tabletMinPaddingDp = 28
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
+        ViewCompat.requestApplyInsets(findViewById(R.id.onboardingRoot))
+    }
+
     private fun bindViews() {
+        onboardingHeader = findViewById(R.id.onboardingHeader)
+        onboardingContentFrame = findViewById(R.id.onboardingContentFrame)
         tvStepIndicator = findViewById(R.id.tvStepIndicator)
         progressWizard = findViewById(R.id.progressWizard)
         scrollOnboarding = findViewById(R.id.scrollOnboarding)

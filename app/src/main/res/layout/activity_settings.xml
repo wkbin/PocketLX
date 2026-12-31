@@ -78,9 +78,16 @@
         android:paddingBottom="18dp">
 
         <LinearLayout
+            android:id="@+id/settingsColumnsContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/settingsColLeft"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
 
             <!-- Card 1: 图形与显示 -->
             <com.google.android.material.card.MaterialCardView
@@ -468,9 +475,17 @@
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/settingsColRight"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
 
             <!-- Card 2: 日志与崩溃排查 -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardSettingsLogs"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
@@ -646,6 +661,7 @@
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 
@@ -663,6 +679,7 @@
             android:background="@color/border_subtle" />
 
         <LinearLayout
+            android:id="@+id/settingsFooterInner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"

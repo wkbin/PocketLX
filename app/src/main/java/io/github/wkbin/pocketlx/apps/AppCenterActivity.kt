@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -32,6 +33,7 @@ import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.shortcuts.AppShortcutManager
 import io.github.wkbin.pocketlx.shortcuts.DesktopEntryScanner
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import java.io.File
 
 class AppCenterActivity : AppCompatActivity() {
@@ -47,6 +49,7 @@ class AppCenterActivity : AppCompatActivity() {
 
     private lateinit var appCenterRoot: LinearLayout
     private lateinit var appCenterTopBar: LinearLayout
+    private lateinit var scrollAppCategoryChips: HorizontalScrollView
     private lateinit var tvAppCenterSubtitle: TextView
     private lateinit var chipGroupAppCategory: ChipGroup
     private lateinit var layoutAppCatalogList: LinearLayout
@@ -73,11 +76,13 @@ class AppCenterActivity : AppCompatActivity() {
 
         appCenterRoot = findViewById(R.id.appCenterRoot)
         appCenterTopBar = findViewById(R.id.appCenterTopBar)
+        scrollAppCategoryChips = findViewById(R.id.scrollAppCategoryChips)
         tvAppCenterSubtitle = findViewById(R.id.tvAppCenterSubtitle)
         chipGroupAppCategory = findViewById(R.id.chipGroupAppCategory)
         layoutAppCatalogList = findViewById(R.id.layoutAppCatalogList)
 
         applyEdgeToEdgeInsets()
+        applyAdaptiveLayout()
         findViewById<ImageButton>(R.id.btnAppCenterBack).setOnClickListener { finish() }
         tvAppCenterSubtitle.text = "${container.name} · ${container.localizedSubtitle(this)}"
 
@@ -125,91 +130,180 @@ class AppCenterActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(appCenterRoot)
     }
 
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val mode = AdaptiveLayout.classify(config)
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = appCenterTopBar,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 16,
+            tabletMaxWidthDp = 1160,
+            tabletMinPaddingDp = 24
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = scrollAppCategoryChips,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = 1160,
+            tabletMinPaddingDp = 28
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = layoutAppCatalogList,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = 1160,
+            tabletMinPaddingDp = 28
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
+        renderCatalog()
+        ViewCompat.requestApplyInsets(appCenterRoot)
+    }
+
     private fun renderCatalog() {
         val isZh = PocketLxSettings.isChineseLocale(this)
         val apps = LinuxAppCatalog.appsForDistro(container.distro, selectedCategory)
         layoutAppCatalogList.removeAllViews()
         val inflater = LayoutInflater.from(this)
-        val gapPx = (3f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val config = resources.configuration
+        val cols = AdaptiveLayout.appCenterGridColumns(
+            config.smallestScreenWidthDp,
+            config.screenWidthDp
+        )
 
-        apps.forEachIndexed { idx, spec ->
-            val row = inflater.inflate(R.layout.item_app_catalog_card, layoutAppCatalogList, false)
-            val bgRes = when {
-                apps.size == 1 -> R.drawable.bg_m3_group_single
-                idx == 0 -> R.drawable.bg_m3_group_top
-                idx == apps.lastIndex -> R.drawable.bg_m3_group_bottom
-                else -> R.drawable.bg_m3_group_mid
-            }
-            row.setBackgroundResource(bgRes)
-            if (idx > 0) {
-                (row.layoutParams as? LinearLayout.LayoutParams)?.let {
-                    it.topMargin = gapPx
-                    row.layoutParams = it
+        if (cols <= 1) {
+            val gapPx = (3f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+            apps.forEachIndexed { idx, spec ->
+                val row = inflater.inflate(R.layout.item_app_catalog_card, layoutAppCatalogList, false)
+                val bgRes = when {
+                    apps.size == 1 -> R.drawable.bg_m3_group_single
+                    idx == 0 -> R.drawable.bg_m3_group_top
+                    idx == apps.lastIndex -> R.drawable.bg_m3_group_bottom
+                    else -> R.drawable.bg_m3_group_mid
                 }
-            }
-
-            val tvName = row.findViewById<TextView>(R.id.tvAppName)
-            val tvBadge = row.findViewById<TextView>(R.id.tvAppInstalledBadge)
-            val tvDesc = row.findViewById<TextView>(R.id.tvAppDesc)
-            val btnAction = row.findViewById<MaterialButton>(R.id.btnAppAction)
-            val btnPin = row.findViewById<MaterialButton>(R.id.btnAppPin)
-
-            val installed = spec.isInstalled(rootfsDir)
-            tvName.text = spec.localizedName(isZh)
-            tvDesc.text = spec.localizedDesc(isZh)
-            tvBadge.visibility = if (installed) View.VISIBLE else View.GONE
-            if (installed) {
-                tvBadge.backgroundTintList = ColorStateList.valueOf(
-                    ContextCompat.getColor(this, R.color.badge_ok_bg)
-                )
-            }
-
-            if (installed) {
-                btnAction.setText(R.string.apps_btn_uninstall)
-                btnAction.backgroundTintList = ColorStateList.valueOf(
-                    ContextCompat.getColor(this, R.color.m3_secondary_pill)
-                )
-                btnAction.setTextColor(ContextCompat.getColor(this, R.color.m3_on_secondary_pill))
-                btnAction.setOnClickListener { runAppCommand(spec, install = false) }
-            } else {
-                btnAction.setText(R.string.apps_btn_install)
-                btnAction.backgroundTintList = ColorStateList.valueOf(
-                    ContextCompat.getColor(this, R.color.m3_primary_pill)
-                )
-                btnAction.setTextColor(ContextCompat.getColor(this, R.color.m3_on_primary_pill))
-                btnAction.setOnClickListener { runAppCommand(spec, install = true) }
-            }
-
-            if (installed && container.hasDesktop() && spec.desktopFileHint != null) {
-                btnPin.visibility = View.VISIBLE
-                btnPin.setOnClickListener {
-                    val entries = DesktopEntryScanner.scan(rootfsDir, isZh)
-                    val matched = entries.firstOrNull {
-                        it.id.contains(spec.desktopFileHint, ignoreCase = true)
-                    }
-                    if (matched != null) {
-                        val ok = AppShortcutManager.pinShortcut(
-                            context = this,
-                            container = container,
-                            label = matched.name,
-                            execCommand = matched.execCommand,
-                            iconFile = matched.iconFile,
-                            terminalApp = matched.terminal
-                        )
-                        Toast.makeText(
-                            this,
-                            if (ok) R.string.shortcuts_pin_sent else R.string.shortcuts_pin_unsupported,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        Toast.makeText(this, R.string.shortcuts_desktop_not_found, Toast.LENGTH_SHORT).show()
+                row.setBackgroundResource(bgRes)
+                if (idx > 0) {
+                    (row.layoutParams as? LinearLayout.LayoutParams)?.let {
+                        it.topMargin = gapPx
+                        row.layoutParams = it
                     }
                 }
-            } else {
-                btnPin.visibility = View.GONE
+                bindAppCard(row, spec, isZh)
+                layoutAppCatalogList.addView(row)
             }
+            return
+        }
 
-            layoutAppCatalogList.addView(row)
+        val gapPx = AdaptiveLayout.dpToPx(layoutAppCatalogList, 12)
+        apps.chunked(cols).forEachIndexed { rowIdx, rowSpecs ->
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isBaselineAligned = false
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = if (rowIdx > 0) gapPx else 0
+                }
+            }
+            for (colIdx in 0 until cols) {
+                val spec = rowSpecs.getOrNull(colIdx)
+                if (spec != null) {
+                    val card = inflater.inflate(R.layout.item_app_catalog_card, rowLayout, false)
+                    card.setBackgroundResource(R.drawable.bg_m3_group_single)
+                    card.layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        1f
+                    ).apply {
+                        marginEnd = if (colIdx < cols - 1) gapPx else 0
+                    }
+                    val tvDesc = card.findViewById<TextView>(R.id.tvAppDesc)
+                    (tvDesc.layoutParams as? LinearLayout.LayoutParams)?.let { descLp ->
+                        descLp.height = 0
+                        descLp.weight = 1f
+                        tvDesc.layoutParams = descLp
+                    }
+                    bindAppCard(card, spec, isZh)
+                    rowLayout.addView(card)
+                } else {
+                    val spacer = View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                            marginEnd = if (colIdx < cols - 1) gapPx else 0
+                        }
+                    }
+                    rowLayout.addView(spacer)
+                }
+            }
+            layoutAppCatalogList.addView(rowLayout)
+        }
+    }
+
+    private fun bindAppCard(row: View, spec: LinuxAppSpec, isZh: Boolean) {
+        val tvName = row.findViewById<TextView>(R.id.tvAppName)
+        val tvBadge = row.findViewById<TextView>(R.id.tvAppInstalledBadge)
+        val tvDesc = row.findViewById<TextView>(R.id.tvAppDesc)
+        val btnAction = row.findViewById<MaterialButton>(R.id.btnAppAction)
+        val btnPin = row.findViewById<MaterialButton>(R.id.btnAppPin)
+
+        val installed = spec.isInstalled(rootfsDir)
+        tvName.text = spec.localizedName(isZh)
+        tvDesc.text = spec.localizedDesc(isZh)
+        tvBadge.visibility = if (installed) View.VISIBLE else View.GONE
+        if (installed) {
+            tvBadge.backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(this, R.color.badge_ok_bg)
+            )
+        }
+
+        if (installed) {
+            btnAction.setText(R.string.apps_btn_uninstall)
+            btnAction.backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(this, R.color.m3_secondary_pill)
+            )
+            btnAction.setTextColor(ContextCompat.getColor(this, R.color.m3_on_secondary_pill))
+            btnAction.setOnClickListener { runAppCommand(spec, install = false) }
+        } else {
+            btnAction.setText(R.string.apps_btn_install)
+            btnAction.backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(this, R.color.m3_primary_pill)
+            )
+            btnAction.setTextColor(ContextCompat.getColor(this, R.color.m3_on_primary_pill))
+            btnAction.setOnClickListener { runAppCommand(spec, install = true) }
+        }
+
+        if (installed && container.hasDesktop() && spec.desktopFileHint != null) {
+            btnPin.visibility = View.VISIBLE
+            btnPin.setOnClickListener {
+                val entries = DesktopEntryScanner.scan(rootfsDir, isZh)
+                val matched = entries.firstOrNull {
+                    it.id.contains(spec.desktopFileHint, ignoreCase = true)
+                }
+                if (matched != null) {
+                    val ok = AppShortcutManager.pinShortcut(
+                        context = this,
+                        container = container,
+                        label = matched.name,
+                        execCommand = matched.execCommand,
+                        iconFile = matched.iconFile,
+                        terminalApp = matched.terminal
+                    )
+                    Toast.makeText(
+                        this,
+                        if (ok) R.string.shortcuts_pin_sent else R.string.shortcuts_pin_unsupported,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(this, R.string.shortcuts_desktop_not_found, Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            btnPin.visibility = View.GONE
         }
     }
 

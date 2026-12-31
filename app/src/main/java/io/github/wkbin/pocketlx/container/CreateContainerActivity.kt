@@ -52,6 +52,7 @@ import io.github.wkbin.pocketlx.settings.GpuRenderMode
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.settings.UiScaleMode
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import io.github.wkbin.pocketlx.ui.WavyCircularProgressView
 import io.github.wkbin.pocketlx.ui.WavyLinearProgressView
 import java.io.InterruptedIOException
@@ -116,6 +117,7 @@ class CreateContainerActivity : AppCompatActivity() {
     private lateinit var wizardRoot: LinearLayout
     private lateinit var wizardTopBar: LinearLayout
     private lateinit var wizardScrollView: ScrollView
+    private lateinit var wizardScrollContent: LinearLayout
     private lateinit var wizardFooter: FrameLayout
     private lateinit var btnWizardClose: ImageButton
     private lateinit var progressWizardTop: WavyLinearProgressView
@@ -232,6 +234,7 @@ class CreateContainerActivity : AppCompatActivity() {
 
         bindViews()
         applyEdgeToEdgeInsets()
+        applyAdaptiveLayout()
         setupListeners()
 
         checkOnlyMode = intent.getBooleanExtra(EXTRA_CHECK_ONLY, false)
@@ -277,6 +280,7 @@ class CreateContainerActivity : AppCompatActivity() {
         wizardRoot = findViewById(R.id.wizardRoot)
         wizardTopBar = findViewById(R.id.wizardTopBar)
         wizardScrollView = findViewById(R.id.wizardScrollView)
+        wizardScrollContent = findViewById(R.id.wizardScrollContent)
         wizardFooter = findViewById(R.id.wizardFooter)
         btnWizardClose = findViewById(R.id.btnWizardClose)
         progressWizardTop = findViewById(R.id.progressWizardTop)
@@ -379,6 +383,40 @@ class CreateContainerActivity : AppCompatActivity() {
             )
             insets
         }
+        ViewCompat.requestApplyInsets(wizardRoot)
+    }
+
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val mode = AdaptiveLayout.classify(config)
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = wizardTopBar,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 18,
+            tabletMaxWidthDp = 680,
+            tabletMinPaddingDp = 28
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = wizardScrollContent,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = 680,
+            tabletMinPaddingDp = 28
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = wizardFooter,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = 680,
+            tabletMinPaddingDp = 28
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
         ViewCompat.requestApplyInsets(wizardRoot)
     }
 

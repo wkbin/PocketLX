@@ -34,6 +34,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import io.github.wkbin.pocketlx.ui.WavyLinearProgressView
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
@@ -77,6 +78,7 @@ class ContainerDetailActivity : AppCompatActivity() {
     }
 
     private var activeSection: DetailSection = DetailSection.OVERVIEW
+    private var isTwoPaneMode: Boolean = false
 
     private lateinit var containerStore: ContainerStore
     private lateinit var rootfsManager: RootfsManager
@@ -88,8 +90,12 @@ class ContainerDetailActivity : AppCompatActivity() {
 
     private lateinit var detailRoot: LinearLayout
     private lateinit var detailTopBar: LinearLayout
+    private lateinit var detailPanesContainer: LinearLayout
+    private lateinit var detailPaneDivider: View
     private lateinit var scrollViewDetail: ScrollView
     private lateinit var detailContent: LinearLayout
+    private lateinit var scrollViewSubpage: ScrollView
+    private lateinit var detailSubpageContent: LinearLayout
     private lateinit var detailOverviewContainer: LinearLayout
     private lateinit var detailSubpageContainer: LinearLayout
     private lateinit var tvSubpageTitle: TextView
@@ -209,14 +215,19 @@ class ContainerDetailActivity : AppCompatActivity() {
         setupListeners()
         ContainerRuntimeManager.addListener(runtimeListener)
         bindContainer()
+        applyAdaptiveLayout()
         loadStorageSizeAsync()
     }
 
     private fun bindViews() {
         detailRoot = findViewById(R.id.detailRoot)
         detailTopBar = findViewById(R.id.detailTopBar)
+        detailPanesContainer = findViewById(R.id.detailPanesContainer)
+        detailPaneDivider = findViewById(R.id.detailPaneDivider)
         scrollViewDetail = findViewById(R.id.scrollViewDetail)
         detailContent = findViewById(R.id.detailContent)
+        scrollViewSubpage = findViewById(R.id.scrollViewSubpage)
+        detailSubpageContent = findViewById(R.id.detailSubpageContent)
         detailOverviewContainer = findViewById(R.id.detailOverviewContainer)
         detailSubpageContainer = findViewById(R.id.detailSubpageContainer)
         tvSubpageTitle = findViewById(R.id.tvSubpageTitle)
@@ -275,6 +286,7 @@ class ContainerDetailActivity : AppCompatActivity() {
         }
         val baseTop = detailTopBar.paddingTop
         val baseBottom = detailContent.paddingBottom
+        val baseSubpageBottom = detailSubpageContent.paddingBottom
         ViewCompat.setOnApplyWindowInsetsListener(detailRoot) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -292,8 +304,104 @@ class ContainerDetailActivity : AppCompatActivity() {
                 detailContent.paddingRight,
                 baseBottom + bars.bottom
             )
+            detailSubpageContent.setPadding(
+                detailSubpageContent.paddingLeft,
+                detailSubpageContent.paddingTop,
+                detailSubpageContent.paddingRight,
+                baseSubpageBottom + bars.bottom
+            )
             insets
         }
+        ViewCompat.requestApplyInsets(detailRoot)
+    }
+
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val mode = AdaptiveLayout.classify(config)
+        val twoPane = mode.isExpanded
+        isTwoPaneMode = twoPane
+
+        if (twoPane) {
+            detailPanesContainer.orientation = LinearLayout.HORIZONTAL
+            detailPanesContainer.isBaselineAligned = false
+            AdaptiveLayout.applyCenteredHorizontalPadding(
+                view = detailTopBar,
+                config = config,
+                mode = mode,
+                phonePaddingDp = 16,
+                tabletMaxWidthDp = 1240,
+                tabletMinPaddingDp = 24
+            )
+            AdaptiveLayout.applyCenteredHorizontalPadding(
+                view = detailPanesContainer,
+                config = config,
+                mode = mode,
+                phonePaddingDp = 0,
+                tabletMaxWidthDp = 1240,
+                tabletMinPaddingDp = 12
+            )
+            scrollViewDetail.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0.92f
+            )
+            scrollViewSubpage.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1.18f
+            )
+            detailPaneDivider.visibility = View.VISIBLE
+            val leftPad = AdaptiveLayout.dpToPx(detailContent, 20)
+            val rightPad = AdaptiveLayout.dpToPx(detailSubpageContent, 24)
+            detailContent.setPadding(leftPad, detailContent.paddingTop, leftPad, detailContent.paddingBottom)
+            detailSubpageContent.setPadding(rightPad, detailSubpageContent.paddingTop, rightPad, detailSubpageContent.paddingBottom)
+            if (activeSection == DetailSection.OVERVIEW) {
+                activeSection = DetailSection.DISPLAY
+            }
+        } else {
+            detailPanesContainer.orientation = LinearLayout.VERTICAL
+            detailPanesContainer.setPadding(0, 0, 0, 0)
+            detailPaneDivider.visibility = View.GONE
+            scrollViewDetail.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            scrollViewSubpage.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            AdaptiveLayout.applyCenteredHorizontalPadding(
+                view = detailTopBar,
+                config = config,
+                mode = mode,
+                phonePaddingDp = 16,
+                tabletMaxWidthDp = 680,
+                tabletMinPaddingDp = 24
+            )
+            AdaptiveLayout.applyCenteredHorizontalPadding(
+                view = detailContent,
+                config = config,
+                mode = mode,
+                phonePaddingDp = 20,
+                tabletMaxWidthDp = 680,
+                tabletMinPaddingDp = 28
+            )
+            AdaptiveLayout.applyCenteredHorizontalPadding(
+                view = detailSubpageContent,
+                config = config,
+                mode = mode,
+                phonePaddingDp = 20,
+                tabletMaxWidthDp = 680,
+                tabletMinPaddingDp = 28
+            )
+        }
+        showSection(activeSection, animate = false)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
         ViewCompat.requestApplyInsets(detailRoot)
     }
 
@@ -528,7 +636,7 @@ class ContainerDetailActivity : AppCompatActivity() {
     }
 
     private fun handleDetailBack() {
-        if (activeSection != DetailSection.OVERVIEW) {
+        if (!isTwoPaneMode && activeSection != DetailSection.OVERVIEW) {
             showSection(DetailSection.OVERVIEW)
         } else {
             finish()
@@ -536,16 +644,54 @@ class ContainerDetailActivity : AppCompatActivity() {
     }
 
     private fun showSection(section: DetailSection, animate: Boolean = true) {
-        activeSection = section
         val c = container
+        if (isTwoPaneMode) {
+            val effective = if (section == DetailSection.OVERVIEW) DetailSection.DISPLAY else section
+            activeSection = effective
+            scrollViewDetail.visibility = View.VISIBLE
+            detailOverviewContainer.visibility = View.VISIBLE
+            scrollViewSubpage.visibility = View.VISIBLE
+            detailSubpageContainer.visibility = View.VISIBLE
+            btnDetailMore.visibility = View.VISIBLE
+            subGroupDisplay.visibility = if (effective == DetailSection.DISPLAY) View.VISIBLE else View.GONE
+            subGroupSystem.visibility = if (effective == DetailSection.SYSTEM) View.VISIBLE else View.GONE
+            subGroupStorage.visibility = if (effective == DetailSection.STORAGE) View.VISIBLE else View.GONE
+            tvSubpageTitle.setText(
+                when (effective) {
+                    DetailSection.DISPLAY -> R.string.detail_group_display
+                    DetailSection.SYSTEM -> R.string.detail_group_system
+                    DetailSection.STORAGE -> R.string.detail_group_storage
+                    DetailSection.OVERVIEW -> R.string.detail_group_display
+                }
+            )
+            tvSubpageSubtitle.text = if (c != null) "${c.name} · ${c.localizedSubtitle(this)}" else ""
+            scrollViewSubpage.scrollTo(0, 0)
+            updateTwoPaneSelectionHighlight(effective)
+            if (animate) {
+                detailSubpageContainer.animate().cancel()
+                detailSubpageContainer.alpha = 0f
+                detailSubpageContainer.animate().alpha(1f).setDuration(140L).start()
+            } else {
+                detailSubpageContainer.alpha = 1f
+            }
+            return
+        }
+
+        activeSection = section
+        updateTwoPaneSelectionHighlight(null)
         val targetView: View
         if (section == DetailSection.OVERVIEW) {
+            scrollViewDetail.visibility = View.VISIBLE
             detailOverviewContainer.visibility = View.VISIBLE
+            scrollViewSubpage.visibility = View.GONE
             detailSubpageContainer.visibility = View.GONE
             btnDetailMore.visibility = View.VISIBLE
+            scrollViewDetail.scrollTo(0, 0)
             targetView = detailOverviewContainer
         } else {
+            scrollViewDetail.visibility = View.GONE
             detailOverviewContainer.visibility = View.GONE
+            scrollViewSubpage.visibility = View.VISIBLE
             detailSubpageContainer.visibility = View.VISIBLE
             btnDetailMore.visibility = View.GONE
             subGroupDisplay.visibility = if (section == DetailSection.DISPLAY) View.VISIBLE else View.GONE
@@ -560,9 +706,9 @@ class ContainerDetailActivity : AppCompatActivity() {
                 }
             )
             tvSubpageSubtitle.text = if (c != null) "${c.name} · ${c.localizedSubtitle(this)}" else ""
+            scrollViewSubpage.scrollTo(0, 0)
             targetView = detailSubpageContainer
         }
-        scrollViewDetail.scrollTo(0, 0)
         if (animate) {
             targetView.animate().cancel()
             targetView.alpha = 0f
@@ -570,6 +716,22 @@ class ContainerDetailActivity : AppCompatActivity() {
         } else {
             targetView.alpha = 1f
         }
+    }
+
+    private fun updateTwoPaneSelectionHighlight(active: DetailSection?) {
+        val selectedTint = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.bg_card_selected))
+        ViewCompat.setBackgroundTintList(
+            rowDetailGroupDisplay,
+            if (active == DetailSection.DISPLAY) selectedTint else null
+        )
+        ViewCompat.setBackgroundTintList(
+            rowDetailGroupSystem,
+            if (active == DetailSection.SYSTEM) selectedTint else null
+        )
+        ViewCompat.setBackgroundTintList(
+            rowDetailGroupStorage,
+            if (active == DetailSection.STORAGE) selectedTint else null
+        )
     }
 
     private fun applyGroupRowBackgrounds(rows: List<View>) {

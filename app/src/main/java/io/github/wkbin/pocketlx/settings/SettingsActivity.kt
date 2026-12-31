@@ -36,6 +36,7 @@ import io.github.wkbin.pocketlx.onboarding.OnboardingActivity
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.GuestArch
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -58,7 +59,13 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var settingsRoot: LinearLayout
     private lateinit var settingsHeader: LinearLayout
+    private lateinit var scrollSettings: ScrollView
+    private lateinit var settingsColumnsContainer: LinearLayout
+    private lateinit var settingsColLeft: LinearLayout
+    private lateinit var settingsColRight: LinearLayout
+    private lateinit var cardSettingsLogs: MaterialCardView
     private lateinit var settingsFooter: LinearLayout
+    private lateinit var settingsFooterInner: LinearLayout
     private lateinit var btnSettingsBack: ImageButton
     private lateinit var tvSettingsSubtitle: TextView
 
@@ -96,6 +103,7 @@ class SettingsActivity : AppCompatActivity() {
 
         bindViews()
         applyEdgeToEdgeInsets()
+        applyAdaptiveLayout()
         bindInitialState()
         setupListeners()
     }
@@ -103,7 +111,13 @@ class SettingsActivity : AppCompatActivity() {
     private fun bindViews() {
         settingsRoot = findViewById(R.id.settingsRoot)
         settingsHeader = findViewById(R.id.settingsHeader)
+        scrollSettings = findViewById(R.id.scrollSettings)
+        settingsColumnsContainer = findViewById(R.id.settingsColumnsContainer)
+        settingsColLeft = findViewById(R.id.settingsColLeft)
+        settingsColRight = findViewById(R.id.settingsColRight)
+        cardSettingsLogs = findViewById(R.id.cardSettingsLogs)
         settingsFooter = findViewById(R.id.settingsFooter)
+        settingsFooterInner = findViewById(R.id.settingsFooterInner)
         btnSettingsBack = findViewById(R.id.btnSettingsBack)
         tvSettingsSubtitle = findViewById(R.id.tvSettingsSubtitle)
 
@@ -159,6 +173,55 @@ class SettingsActivity : AppCompatActivity() {
             )
             insets
         }
+        ViewCompat.requestApplyInsets(settingsRoot)
+    }
+
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val mode = AdaptiveLayout.classify(config)
+        val twoCol = mode.isExpanded
+        AdaptiveLayout.applyTwoColumnLayout(
+            container = settingsColumnsContainer,
+            leftCol = settingsColLeft,
+            rightCol = settingsColRight,
+            isTwoColumn = twoCol,
+            leftWeight = 1.1f,
+            rightWeight = 0.95f,
+            columnGapDp = 16
+        )
+        (cardSettingsLogs.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = AdaptiveLayout.dpToPx(cardSettingsLogs, if (twoCol) 0 else 12)
+            cardSettingsLogs.layoutParams = lp
+        }
+        val maxWidthDp = if (twoCol) 1120 else 680
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = settingsHeader,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 12,
+            tabletMaxWidthDp = maxWidthDp,
+            tabletMinPaddingDp = 24
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = scrollSettings,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 16,
+            tabletMaxWidthDp = maxWidthDp,
+            tabletMinPaddingDp = 24
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = settingsFooterInner,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 16,
+            tabletMaxWidthDp = 520,
+            tabletMinPaddingDp = 24
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
         ViewCompat.requestApplyInsets(settingsRoot)
     }
 

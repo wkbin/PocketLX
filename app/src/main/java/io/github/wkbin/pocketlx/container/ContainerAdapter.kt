@@ -20,6 +20,14 @@ class ContainerAdapter(
 
     private var items: List<LinuxContainer> = emptyList()
 
+    var isGridMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyDataSetChanged()
+            }
+        }
+
     fun submitList(newItems: List<LinuxContainer>) {
         items = newItems
         notifyDataSetChanged()
@@ -58,6 +66,7 @@ class ContainerAdapter(
             } else {
                 ctx.getString(R.string.hub_status_stopped)
             }
+            tvMeta.minLines = if (isGridMode) 2 else 1
             tvMeta.text = "$statusWord · ${item.localizedSubtitle(ctx)}"
 
             if (running) {

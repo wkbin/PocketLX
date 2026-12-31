@@ -40,6 +40,7 @@ import io.github.wkbin.pocketlx.settings.ContainerEngine
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
 import io.github.wkbin.pocketlx.telemetry.HostBatteryBridge
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -132,7 +133,7 @@ class ContainerShellActivity : AppCompatActivity() {
         bindViews()
         applyEdgeToEdgeInsets()
         setupTerminal()
-        buildExtraKeysBar()
+        applyAdaptiveLayout()
         setupHeaderActions()
 
         val isZh = PocketLxSettings.isChineseLocale(this)
@@ -204,6 +205,27 @@ class ContainerShellActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(shellRoot)
     }
 
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val isTablet = AdaptiveLayout.classify(config).isTablet
+        val headerPadH = AdaptiveLayout.dpToPx(shellHeader, if (isTablet) 20 else 12)
+        shellHeader.setPadding(
+            headerPadH,
+            shellHeader.paddingTop,
+            headerPadH,
+            shellHeader.paddingBottom
+        )
+        btnToggleKeyboard.layoutParams = (btnToggleKeyboard.layoutParams as LinearLayout.LayoutParams).apply {
+            height = AdaptiveLayout.dpToPx(btnToggleKeyboard, if (isTablet) 36 else 32)
+        }
+        buildExtraKeysBar(isTablet)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
+        ViewCompat.requestApplyInsets(shellRoot)
+    }
+
     private fun setupTerminal() {
         terminalView.emulator = emulator
         terminalView.onSendBytes = { bytes ->
@@ -246,9 +268,12 @@ class ContainerShellActivity : AppCompatActivity() {
         btnToggleKeyboard.setOnClickListener { terminalView.toggleSoftKeyboard() }
     }
 
-    private fun buildExtraKeysBar() {
+    private fun buildExtraKeysBar(isTablet: Boolean = AdaptiveLayout.classify(this).isTablet) {
         layoutExtraKeys.removeAllViews()
         val d = resources.displayMetrics.density
+        val keyHeightPx = ((if (isTablet) 36f else 32f) * d).toInt()
+        val keyPadHPx = ((if (isTablet) 13f else 10f) * d).toInt()
+        val keyMarginEndPx = ((if (isTablet) 6f else 5f) * d).toInt()
         val keys = listOf(
             ExtraKeySpec("esc", "ESC") { terminalView.sendSpecialKey(TerminalKeyEncoder.SpecialKey.ESC) },
             ExtraKeySpec("tab", "TAB") { terminalView.sendSpecialKey(TerminalKeyEncoder.SpecialKey.TAB) },
@@ -286,14 +311,14 @@ class ContainerShellActivity : AppCompatActivity() {
                 insetBottom = 0
                 gravity = Gravity.CENTER
                 cornerRadius = (8f * d).toInt()
-                setPadding((10f * d).toInt(), 0, (10f * d).toInt(), 0)
+                setPadding(keyPadHPx, 0, keyPadHPx, 0)
                 setTextColor(Color.parseColor("#E2E8F0"))
                 backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (32f * d).toInt()
+                    keyHeightPx
                 ).apply {
-                    marginEnd = (5f * d).toInt()
+                    marginEnd = keyMarginEndPx
                 }
                 setOnClickListener { spec.onClick() }
             }

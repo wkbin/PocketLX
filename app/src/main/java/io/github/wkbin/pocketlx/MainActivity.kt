@@ -27,6 +27,7 @@ import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomnavigation.BottomNavigationView
@@ -35,6 +36,8 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.navigationrail.NavigationRailView
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import io.github.wkbin.pocketlx.ui.WavyLinearProgressView
 import io.github.wkbin.pocketlx.container.ContainerAdapter
 import io.github.wkbin.pocketlx.container.ContainerDetailActivity
@@ -99,6 +102,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fabCreateContainer: ExtendedFloatingActionButton
 
     private lateinit var tabSettings: LinearLayout
+    private lateinit var settingsHeader: LinearLayout
+    private lateinit var settingsTabContent: LinearLayout
+    private lateinit var settingsColumnsContainer: LinearLayout
+    private lateinit var settingsColPrimary: LinearLayout
+    private lateinit var settingsColSecondary: LinearLayout
+    private lateinit var tvSettingsSectionGlobal: TextView
     private lateinit var tvHubBrandVersion: TextView
     private lateinit var rowCheckUpdate: LinearLayout
     private lateinit var tvUpdateStatus: TextView
@@ -121,6 +130,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvGlobalCrashSummary: TextView
     private lateinit var rowQqGroup: LinearLayout
     private lateinit var bottomNavHub: BottomNavigationView
+    private lateinit var navRailHub: NavigationRailView
+    private lateinit var navRailDivider: View
+
+    private var selectedHubTabId: Int = R.id.nav_containers
+    private var syncingNavSelection = false
+    private var currentGridDecoration: RecyclerView.ItemDecoration? = null
+    private var currentContainerSpanCount = 1
 
     private var suppressSettingsListeners = false
     private var checkingUpdate = false
@@ -176,13 +192,15 @@ class MainActivity : AppCompatActivity() {
         applyEdgeToEdgeInsets()
         setupContainersTab()
         setupSettingsTab()
-        setupBottomNav()
+        setupNavigation()
+        applyAdaptiveLayout()
 
-        if (intent.getStringExtra(EXTRA_OPEN_TAB) == TAB_SETTINGS) {
-            bottomNavHub.selectedItemId = R.id.nav_settings
+        val initialTab = if (intent.getStringExtra(EXTRA_OPEN_TAB) == TAB_SETTINGS) {
+            R.id.nav_settings
         } else {
-            bottomNavHub.selectedItemId = R.id.nav_containers
+            R.id.nav_containers
         }
+        selectHubTab(initialTab)
 
         ContainerRuntimeManager.addListener(runtimeListener)
         refreshContainers()
@@ -280,6 +298,12 @@ class MainActivity : AppCompatActivity() {
         fabCreateContainer = findViewById(R.id.fabCreateContainer)
 
         tabSettings = findViewById(R.id.tabSettings)
+        settingsHeader = findViewById(R.id.settingsHeader)
+        settingsTabContent = findViewById(R.id.settingsTabContent)
+        settingsColumnsContainer = findViewById(R.id.settingsColumnsContainer)
+        settingsColPrimary = findViewById(R.id.settingsColPrimary)
+        settingsColSecondary = findViewById(R.id.settingsColSecondary)
+        tvSettingsSectionGlobal = findViewById(R.id.tvSettingsSectionGlobal)
         tvHubBrandVersion = findViewById(R.id.tvHubBrandVersion)
         rowCheckUpdate = findViewById(R.id.rowCheckUpdate)
         tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
@@ -302,6 +326,8 @@ class MainActivity : AppCompatActivity() {
         tvGlobalCrashSummary = findViewById(R.id.tvGlobalCrashSummary)
         rowQqGroup = findViewById(R.id.rowQqGroup)
         bottomNavHub = findViewById(R.id.bottomNavHub)
+        navRailHub = findViewById(R.id.navRailHub)
+        navRailDivider = findViewById(R.id.navRailDivider)
     }
 
     private fun applyEdgeToEdgeInsets() {
@@ -312,21 +338,184 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = !isNight
         }
         val baseNavBottom = bottomNavHub.paddingBottom
+        val baseRailBottom = navRailHub.paddingBottom
+        val baseRvBottom = rvContainers.paddingBottom
+        val baseSettingsBottom = settingsTabContent.paddingBottom
+        val baseFabBottomMargin =
+            (fabCreateContainer.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin ?: 0
 
         ViewCompat.setOnApplyWindowInsetsListener(hubRoot) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            val isTablet = AdaptiveLayout.classify(this).isTablet
             // Keep top/side system bar insets on hubRoot so pinned headers & scrollable content clip cleanly
             v.setPadding(bars.left, bars.top, bars.right, 0)
-            bottomNavHub.setPadding(
-                0,
-                bottomNavHub.paddingTop,
-                0,
-                baseNavBottom + bars.bottom
-            )
+            if (isTablet) {
+                bottomNavHub.setPadding(0, bottomNavHub.paddingTop, 0, baseNavBottom)
+                navRailHub.setPadding(
+                    navRailHub.paddingLeft,
+                    navRailHub.paddingTop,
+                    navRailHub.paddingRight,
+                    baseRailBottom + bars.bottom
+                )
+                rvContainers.setPadding(
+                    rvContainers.paddingLeft,
+                    rvContainers.paddingTop,
+                    rvContainers.paddingRight,
+                    baseRvBottom + bars.bottom
+                )
+                settingsTabContent.setPadding(
+                    settingsTabContent.paddingLeft,
+                    settingsTabContent.paddingTop,
+                    settingsTabContent.paddingRight,
+                    baseSettingsBottom + bars.bottom
+                )
+                (fabCreateContainer.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                    lp.bottomMargin = baseFabBottomMargin + bars.bottom
+                    fabCreateContainer.layoutParams = lp
+                }
+            } else {
+                bottomNavHub.setPadding(
+                    0,
+                    bottomNavHub.paddingTop,
+                    0,
+                    baseNavBottom + bars.bottom
+                )
+                navRailHub.setPadding(
+                    navRailHub.paddingLeft,
+                    navRailHub.paddingTop,
+                    navRailHub.paddingRight,
+                    baseRailBottom
+                )
+                rvContainers.setPadding(
+                    rvContainers.paddingLeft,
+                    rvContainers.paddingTop,
+                    rvContainers.paddingRight,
+                    baseRvBottom
+                )
+                settingsTabContent.setPadding(
+                    settingsTabContent.paddingLeft,
+                    settingsTabContent.paddingTop,
+                    settingsTabContent.paddingRight,
+                    baseSettingsBottom
+                )
+                (fabCreateContainer.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                    lp.bottomMargin = baseFabBottomMargin
+                    fabCreateContainer.layoutParams = lp
+                }
+            }
             insets
         }
+        ViewCompat.requestApplyInsets(hubRoot)
+    }
+
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val mode = AdaptiveLayout.classify(config)
+        val isTablet = mode.isTablet
+        bottomNavHub.visibility = if (isTablet) View.GONE else View.VISIBLE
+        navRailHub.visibility = if (isTablet) View.VISIBLE else View.GONE
+        navRailDivider.visibility = if (isTablet) View.VISIBLE else View.GONE
+
+        val railWidthDp = if (isTablet) AdaptiveLayout.NAV_RAIL_WIDTH_DP else 0
+
+        // Containers tab: adaptive grid + centered header/content
+        val span = AdaptiveLayout.containerGridSpanCount(
+            config.smallestScreenWidthDp,
+            config.screenWidthDp
+        )
+        val lm = rvContainers.layoutManager
+        val needsLmSwitch = span != currentContainerSpanCount ||
+            (span > 1 && lm !is GridLayoutManager) ||
+            (span == 1 && lm is GridLayoutManager)
+        if (needsLmSwitch) {
+            currentGridDecoration?.let {
+                rvContainers.removeItemDecoration(it)
+                currentGridDecoration = null
+            }
+            rvContainers.layoutManager = if (span > 1) {
+                GridLayoutManager(this, span)
+            } else {
+                LinearLayoutManager(this)
+            }
+            if (span > 1) {
+                val deco = AdaptiveLayout.GridHorizontalSpacingItemDecoration(
+                    spanCount = span,
+                    spacingPx = AdaptiveLayout.dpToPx(rvContainers, 16)
+                )
+                rvContainers.addItemDecoration(deco)
+                currentGridDecoration = deco
+            }
+            currentContainerSpanCount = span
+            adapter.isGridMode = span > 1
+        }
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = containersHeader,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 24,
+            tabletMaxWidthDp = 1160,
+            tabletMinPaddingDp = 32,
+            reservedWidthDp = railWidthDp
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = rvContainers,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = 1160,
+            tabletMinPaddingDp = 28,
+            reservedWidthDp = railWidthDp
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = layoutContainersEmpty,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 36,
+            tabletMaxWidthDp = 480,
+            tabletMinPaddingDp = 36,
+            reservedWidthDp = railWidthDp
+        )
+
+        // Settings tab: 2-column layout on expanded tablets, centered single-column on medium tablets
+        val twoCol = mode.isExpanded
+        AdaptiveLayout.applyTwoColumnLayout(
+            container = settingsColumnsContainer,
+            leftCol = settingsColPrimary,
+            rightCol = settingsColSecondary,
+            isTwoColumn = twoCol,
+            leftWeight = 1f,
+            rightWeight = 1.05f,
+            columnGapDp = 24
+        )
+        (tvSettingsSectionGlobal.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = AdaptiveLayout.dpToPx(tvSettingsSectionGlobal, if (twoCol) 4 else 24)
+            tvSettingsSectionGlobal.layoutParams = lp
+        }
+        val settingsMaxWidthDp = if (twoCol) 1120 else 680
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = settingsHeader,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 24,
+            tabletMaxWidthDp = settingsMaxWidthDp,
+            tabletMinPaddingDp = 32,
+            reservedWidthDp = railWidthDp
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = settingsTabContent,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = settingsMaxWidthDp,
+            tabletMinPaddingDp = 28,
+            reservedWidthDp = railWidthDp
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
         ViewCompat.requestApplyInsets(hubRoot)
     }
 
@@ -436,17 +625,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupBottomNav() {
-        bottomNavHub.setOnItemSelectedListener { item ->
-            val showContainers = item.itemId == R.id.nav_containers
-            tabContainers.visibility = if (showContainers) View.VISIBLE else View.GONE
-            tabSettings.visibility = if (showContainers) View.GONE else View.VISIBLE
-            if (showContainers) {
-                refreshContainers()
-            } else {
-                refreshGlobalSettingsUi()
+    private fun setupNavigation() {
+        val listener = { itemId: Int ->
+            if (!syncingNavSelection) {
+                selectHubTab(itemId)
             }
             true
+        }
+        bottomNavHub.setOnItemSelectedListener { listener(it.itemId) }
+        navRailHub.setOnItemSelectedListener { listener(it.itemId) }
+    }
+
+    private fun selectHubTab(itemId: Int) {
+        selectedHubTabId = itemId
+        val showContainers = itemId == R.id.nav_containers
+        tabContainers.visibility = if (showContainers) View.VISIBLE else View.GONE
+        tabSettings.visibility = if (showContainers) View.GONE else View.VISIBLE
+        if (!syncingNavSelection) {
+            syncingNavSelection = true
+            try {
+                if (bottomNavHub.selectedItemId != itemId) {
+                    bottomNavHub.selectedItemId = itemId
+                }
+                if (navRailHub.selectedItemId != itemId) {
+                    navRailHub.selectedItemId = itemId
+                }
+            } finally {
+                syncingNavSelection = false
+            }
+        }
+        if (showContainers) {
+            refreshContainers()
+        } else {
+            refreshGlobalSettingsUi()
         }
     }
 

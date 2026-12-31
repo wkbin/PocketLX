@@ -83,6 +83,7 @@
         android:fillViewport="true">
 
         <FrameLayout
+            android:id="@+id/onboardingContentFrame"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingHorizontal="18dp"

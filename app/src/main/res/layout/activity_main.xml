@@ -7,11 +7,42 @@
     android:background="@color/bg_root"
     android:orientation="vertical">
 
-    <!-- Main Tab Area -->
-    <FrameLayout
+    <!-- Main Body: optional NavigationRail (tablet) + Tab Area -->
+    <LinearLayout
+        android:id="@+id/hubBody"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <com.google.android.material.navigationrail.NavigationRailView
+            android:id="@+id/navRailHub"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:background="@color/m3_nav_bg"
+            android:visibility="gone"
+            app:headerLayout="@layout/view_nav_rail_header"
+            app:itemActiveIndicatorStyle="@style/Widget.Material3.NavigationRailView.ActiveIndicator"
+            app:itemIconTint="@color/text_primary"
+            app:itemTextColor="@color/text_primary"
+            app:labelVisibilityMode="labeled"
+            app:menu="@menu/menu_hub_bottom_nav"
+            app:menuGravity="top" />
+
+        <View
+            android:id="@+id/navRailDivider"
+            android:layout_width="1dp"
+            android:layout_height="match_parent"
+            android:alpha="0.55"
+            android:background="@color/border_subtle"
+            android:visibility="gone" />
+
+        <!-- Main Tab Area -->
+        <FrameLayout
+            android:id="@+id/hubTabHost"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1">
 
         <!-- Tab 1: Containers Hub (Droidmony Screenshot 1 layout) -->
         <FrameLayout
@@ -192,6 +223,18 @@
                     android:paddingHorizontal="20dp"
                     android:paddingTop="16dp"
                     android:paddingBottom="32dp">
+
+                    <LinearLayout
+                        android:id="@+id/settingsColumnsContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:id="@+id/settingsColPrimary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
 
                     <!-- Brand Hero Card with PocketLX Tux Icon -->
                     <com.google.android.material.card.MaterialCardView
@@ -490,8 +533,17 @@
                     </com.google.android.material.button.MaterialButtonToggleGroup>
                 </LinearLayout>
 
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/settingsColSecondary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
                 <!-- Section: Global Defaults & Diagnostics -->
                 <TextView
+                    android:id="@+id/tvSettingsSectionGlobal"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
@@ -913,10 +965,13 @@
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_secondary" />
                 </LinearLayout>
+                        </LinearLayout>
+                    </LinearLayout>
                 </LinearLayout>
             </ScrollView>
         </LinearLayout>
-    </FrameLayout>
+        </FrameLayout>
+    </LinearLayout>
 
     <!-- Bottom 2-Tab Material 3 Navigation Bar -->
     <com.google.android.material.bottomnavigation.BottomNavigationView

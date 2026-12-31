@@ -3,14 +3,15 @@ package io.github.wkbin.pocketlx
 import android.content.Context
 import android.content.Intent
 import android.view.View
-import android.widget.EditText
-import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.navigationrail.NavigationRailView
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -33,7 +34,7 @@ class MainActivityM1GuardInstrumentedTest {
         device.wakeUp()
         device.executeShellCommand("wm dismiss-keyguard")
         device.executeShellCommand(
-            "am start -W -n io.github.wkbin.pocketlx/.MainActivity --ez skip_onboarding true"
+            "am start -W -n io.github.wkbin.pocketlx/.MainActivity --ez ${MainActivity.EXTRA_SKIP_AUTO_START} true"
         )
         device.waitForIdle(2_000L)
     }
@@ -49,63 +50,55 @@ class MainActivityM1GuardInstrumentedTest {
     }
 
     @Test
-    fun skipOnboardingExtraKeepsMainActivityActiveWithoutRedirect() {
+    fun hubStaysActiveAndSwitchesTabsWithoutOnboardingRedirect() {
         bringAppToForeground()
         val intent = Intent(ctx, MainActivity::class.java).apply {
-            putExtra("skip_onboarding", true)
+            putExtra(MainActivity.EXTRA_SKIP_AUTO_START, true)
         }
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            var isDesktopFullscreen = false
+            assertViewShown(scenario, R.id.tabContainers, "tabContainers")
+            assertViewShown(scenario, R.id.fabCreateContainer, "fabCreateContainer")
+
             scenario.onActivity { activity ->
-                val desktop = activity.findViewById<View>(R.id.panelDesktop)
-                isDesktopFullscreen = desktop != null && desktop.visibility == View.VISIBLE && desktop.isShown
+                val isTablet = AdaptiveLayout.classify(activity).isTablet
+                val bottomNav = activity.findViewById<BottomNavigationView>(R.id.bottomNavHub)
+                val navRail = activity.findViewById<NavigationRailView>(R.id.navRailHub)
+                if (isTablet) {
+                    assertEquals(View.VISIBLE, navRail.visibility)
+                    assertEquals(View.GONE, bottomNav.visibility)
+                    navRail.selectedItemId = R.id.nav_settings
+                } else {
+                    assertEquals(View.VISIBLE, bottomNav.visibility)
+                    assertEquals(View.GONE, navRail.visibility)
+                    bottomNav.selectedItemId = R.id.nav_settings
+                }
             }
-            if (isDesktopFullscreen) {
-                // Ubuntu is installed: desktop opens in pure fullscreen mode (toolbar intentionally hidden)
-                assertViewShown(scenario, R.id.surfaceDesktop, "surfaceDesktop")
-                assertViewShown(scenario, R.id.trackpadOverlay, "trackpadOverlay")
-            } else {
-                assertViewShown(scenario, R.id.btnSelfTest, "btnSelfTest")
-                assertViewShown(scenario, R.id.btnTabTerminal, "btnTabTerminal")
-                assertViewShown(scenario, R.id.btnTabDesktop, "btnTabDesktop")
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
 
-                scenario.onActivity { activity ->
-                    val tabTerminal = activity.findViewById<View>(R.id.btnTabTerminal)
-                    assertTrue("btnTabTerminal must be clickable", tabTerminal.isEnabled)
-                    tabTerminal.performClick()
-                }
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-
-                var etCommandOk = false
-                scenario.onActivity { activity ->
-                    val et = activity.findViewById<EditText>(R.id.etCommand)
-                    etCommandOk = et != null && et.visibility == View.VISIBLE && et.isShown
-                }
-                assertTrue("Expected etCommand to be visible after clicking Terminal tab", etCommandOk)
+            assertViewShown(scenario, R.id.tabSettings, "tabSettings")
+            scenario.onActivity { activity ->
+                assertEquals(View.GONE, activity.findViewById<View>(R.id.tabContainers).visibility)
             }
         }
     }
 
     @Test
-    fun m1AutoBootstrapAndSelfTestExtrasBypassOnboardingRedirect() {
+    fun openSettingsTabExtraNavigatesDirectlyToGlobalSettings() {
         bringAppToForeground()
         val intent = Intent(ctx, MainActivity::class.java).apply {
-            putExtra("auto_bootstrap", true)
-            putExtra("run_selftest", true)
+            putExtra(MainActivity.EXTRA_SKIP_AUTO_START, true)
+            putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_SETTINGS)
         }
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            assertViewShown(scenario, R.id.btnSelfTest, "btnSelfTest")
-            assertViewShown(scenario, R.id.tvOutput, "tvOutput")
-
-            var outputText = ""
+            assertViewShown(scenario, R.id.tabSettings, "tabSettings")
+            assertViewShown(scenario, R.id.rowGlobalDiagnostics, "rowGlobalDiagnostics")
             scenario.onActivity { activity ->
-                outputText = activity.findViewById<TextView>(R.id.tvOutput).text?.toString().orEmpty()
+                assertEquals(View.GONE, activity.findViewById<View>(R.id.tabContainers).visibility)
             }
-            assertTrue("Expected tvOutput to be populated", outputText.isNotBlank())
         }
     }
 }

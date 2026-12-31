@@ -28,8 +28,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import io.github.wkbin.pocketlx.ui.AdaptiveLayout
 import io.github.wkbin.pocketlx.PocketLxSession
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
@@ -76,6 +78,10 @@ class DevServerActivity : AppCompatActivity() {
     private lateinit var devServerRoot: LinearLayout
     private lateinit var devServerTopBar: LinearLayout
     private lateinit var devServerContent: LinearLayout
+    private lateinit var devServerColumnsContainer: LinearLayout
+    private lateinit var devServerColLeft: LinearLayout
+    private lateinit var devServerColRight: LinearLayout
+    private lateinit var cardDevCodeServer: MaterialCardView
     private lateinit var tvDevSubtitle: TextView
     private lateinit var tvDevLanIp: TextView
     private lateinit var tvDevLanSummary: TextView
@@ -143,6 +149,7 @@ class DevServerActivity : AppCompatActivity() {
 
         bindViews()
         applyEdgeToEdgeInsets()
+        applyAdaptiveLayout()
         setupListeners()
         ContainerRuntimeManager.addListener(runtimeListener)
         renderStaticState()
@@ -179,6 +186,10 @@ class DevServerActivity : AppCompatActivity() {
         devServerRoot = findViewById(R.id.devServerRoot)
         devServerTopBar = findViewById(R.id.devServerTopBar)
         devServerContent = findViewById(R.id.devServerContent)
+        devServerColumnsContainer = findViewById(R.id.devServerColumnsContainer)
+        devServerColLeft = findViewById(R.id.devServerColLeft)
+        devServerColRight = findViewById(R.id.devServerColRight)
+        cardDevCodeServer = findViewById(R.id.cardDevCodeServer)
         tvDevSubtitle = findViewById(R.id.tvDevSubtitle)
         tvDevLanIp = findViewById(R.id.tvDevLanIp)
         tvDevLanSummary = findViewById(R.id.tvDevLanSummary)
@@ -237,6 +248,47 @@ class DevServerActivity : AppCompatActivity() {
             )
             insets
         }
+        ViewCompat.requestApplyInsets(devServerRoot)
+    }
+
+    private fun applyAdaptiveLayout(config: Configuration = resources.configuration) {
+        val mode = AdaptiveLayout.classify(config)
+        val twoCol = mode.isExpanded
+        AdaptiveLayout.applyTwoColumnLayout(
+            container = devServerColumnsContainer,
+            leftCol = devServerColLeft,
+            rightCol = devServerColRight,
+            isTwoColumn = twoCol,
+            leftWeight = 1f,
+            rightWeight = 1f,
+            columnGapDp = 16
+        )
+        (cardDevCodeServer.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = AdaptiveLayout.dpToPx(cardDevCodeServer, if (twoCol) 18 else 14)
+            cardDevCodeServer.layoutParams = lp
+        }
+        val maxWidthDp = if (twoCol) 1160 else 680
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = devServerTopBar,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 16,
+            tabletMaxWidthDp = maxWidthDp,
+            tabletMinPaddingDp = 24
+        )
+        AdaptiveLayout.applyCenteredHorizontalPadding(
+            view = devServerContent,
+            config = config,
+            mode = mode,
+            phonePaddingDp = 20,
+            tabletMaxWidthDp = maxWidthDp,
+            tabletMinPaddingDp = 28
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout(newConfig)
         ViewCompat.requestApplyInsets(devServerRoot)
     }
 
