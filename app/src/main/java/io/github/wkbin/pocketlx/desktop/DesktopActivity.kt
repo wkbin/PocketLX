@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.hardware.input.InputManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -54,6 +55,7 @@ import io.github.wkbin.pocketlx.display.PocketLxDisplayNative
 import io.github.wkbin.pocketlx.extdisplay.DesktopPresentation
 import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayManager
 import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayMode
+import io.github.wkbin.pocketlx.extdisplay.ExternalTouchpadDeckView
 import io.github.wkbin.pocketlx.ime.LxImeInputView
 import io.github.wkbin.pocketlx.input.InputBridge
 import io.github.wkbin.pocketlx.input.InputTouchMode
@@ -99,6 +101,7 @@ class DesktopActivity : AppCompatActivity() {
     private lateinit var desktopRoot: FrameLayout
     private lateinit var surfaceDesktop: SurfaceView
     private lateinit var lxImeView: LxImeInputView
+    private lateinit var externalTouchpadDeck: ExternalTouchpadDeckView
     private lateinit var trackpadOverlay: VirtualTrackpadOverlay
     private lateinit var splashOverlay: PocketLxSplashView
     private lateinit var cardDesktopBanner: MaterialCardView
@@ -128,6 +131,22 @@ class DesktopActivity : AppCompatActivity() {
     private var desktopBackDialog: AlertDialog? = null
     private var diagnosticsDialog: AlertDialog? = null
     private var lastBackDialogEventMs: Long = 0L
+    private var savedScreenBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    private var inputManager: InputManager? = null
+    private var pointerCaptureHintShown = false
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            Log.i(TAG, "Input device added: id=$deviceId")
+        }
+
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            Log.i(TAG, "Input device removed: id=$deviceId")
+            runOnUiThread { inputBridge.releaseAllPressedKeys() }
+        }
+
+        override fun onInputDeviceChanged(deviceId: Int) = Unit
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -239,6 +258,7 @@ class DesktopActivity : AppCompatActivity() {
         desktopRoot = findViewById(R.id.desktopRoot)
         surfaceDesktop = findViewById(R.id.surfaceDesktop)
         lxImeView = findViewById(R.id.lxImeView)
+        externalTouchpadDeck = findViewById(R.id.externalTouchpadDeck)
         trackpadOverlay = findViewById(R.id.trackpadOverlay)
         splashOverlay = findViewById(R.id.splashOverlay)
         cardDesktopBanner = findViewById(R.id.cardDesktopBanner)
@@ -329,10 +349,30 @@ class DesktopActivity : AppCompatActivity() {
 
         inputBridge = InputBridge(desktopController).apply {
             isComposingProvider = { lxImeView.isComposing() }
+            isImeFocusedProvider = { lxImeView.hasFocus() }
+            isPointerCapturedProvider = {
+                surfaceDesktop.hasPointerCapture() ||
+                    (externalDisplayManager.getActivePresentation()?.getSurfaceView()?.hasPointerCapture() == true)
+            }
+            onPointerCaptureChanged = { captured ->
+                runOnUiThread {
+                    trackpadOverlay.updateHudPointerCapture(captured)
+                }
+            }
+            onReleasePointerCaptureRequested = {
+                runOnUiThread {
+                    releaseAllPointerCapture()
+                    Toast.makeText(this@DesktopActivity, R.string.desktop_pointer_released, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        applyPeripheralSettings()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            surfaceDesktop.defaultFocusHighlightEnabled = false
         }
         inputBridge.attachToSurfaceView(surfaceDesktop)
-        surfaceDesktop.setOnTouchListener { _, event ->
-            inputBridge.maybeCaptureOnHardwareMouseClick(surfaceDesktop, event)
+        surfaceDesktop.setOnTouchListener { view, event ->
+            inputBridge.handleMouseTouchEvent(view, event)
         }
         surfaceDesktop.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
             val w = right - left
@@ -351,9 +391,10 @@ class DesktopActivity : AppCompatActivity() {
 
         lxImeView.setSurfaceController(desktopController)
         trackpadOverlay.bind(desktopController, inputBridge, DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+        installSharedStickyModifierConsumer()
         trackpadOverlay.applyMenuTriggerMode(PocketLxSettings.getDesktopMenuTrigger(this))
         trackpadOverlay.onImeToggleRequested = {
-            inputBridge.releasePointerCapture(surfaceDesktop)
+            releaseAllPointerCapture()
             lxImeView.showIme()
         }
         trackpadOverlay.onBeforePasteRequested = {
@@ -370,9 +411,13 @@ class DesktopActivity : AppCompatActivity() {
             trackpadOverlay.updateHudKeyMode(inputBridge.keyRoutingMode == KeyRoutingMode.RAW_DIRECT_MODE)
         }
         trackpadOverlay.onResetZoomRequested = { trackpadOverlay.resetZoom() }
+        trackpadOverlay.onPointerCaptureToggleRequested = {
+            togglePointerCaptureOnActiveSurface()
+        }
         trackpadOverlay.onExternalDisplayClickRequested = {
-            if (externalDisplayManager.hasExternalDisplay()) {
-                externalDisplayManager.toggleExternalDisplayMode()
+            if (externalDisplayManager.hasExternalDisplay() || externalDisplayManager.refreshDisplayScan()) {
+                val nextMode = externalDisplayManager.toggleExternalDisplayMode()
+                PocketLxSettings.setExternalDisplayMode(this, nextMode)
             } else {
                 Toast.makeText(this, R.string.desktop_dp_hint, Toast.LENGTH_SHORT).show()
             }
@@ -415,35 +460,95 @@ class DesktopActivity : AppCompatActivity() {
         }
         trackpadOverlay.onExportDiagnosticsRequested = { exportAndShowDiagnostics() }
 
+        externalTouchpadDeck.onImeToggleRequested = {
+            releaseAllPointerCapture()
+            lxImeView.showIme()
+        }
+        externalTouchpadDeck.onBeforePasteRequested = {
+            if (::clipboardSyncManager.isInitialized) {
+                clipboardSyncManager.syncHostClipboardToGuest()
+            }
+        }
+        externalTouchpadDeck.onSwitchToMirrorRequested = {
+            if (externalDisplayManager.hasExternalDisplay()) {
+                externalDisplayManager.setExternalDisplayMode(ExternalDisplayMode.MIRROR_OR_INDEPENDENT)
+                PocketLxSettings.setExternalDisplayMode(this, ExternalDisplayMode.MIRROR_OR_INDEPENDENT)
+            }
+        }
+        externalTouchpadDeck.onOpenMenuRequested = {
+            trackpadOverlay.expandDock()
+        }
+        externalTouchpadDeck.onDimModeChanged = { dimmed ->
+            applyDeckDimBrightness(dimmed)
+        }
+
         clipboardSyncManager = ClipboardSyncManager(this, desktopController)
+        val initialExtMode = PocketLxSettings.getExternalDisplayMode(this)
         externalDisplayManager = ExternalDisplayManager(
             activity = this,
             displayController = desktopController,
             primarySurfaceViewProvider = { surfaceDesktop },
+            inputBridge = inputBridge,
+            initialMode = initialExtMode,
+            onPresentationKeyEvent = { ev -> dispatchKeyEvent(ev) },
+            onPresentationPointerCaptureChanged = { captured -> handleHostPointerCaptureChanged(captured) },
             listener = object : ExternalDisplayManager.Listener {
                 override fun onExternalDisplayConnected(display: Display, presentation: DesktopPresentation) {
                     runOnUiThread {
                         val extId = display.displayId
                         inputBridge.setDisplayId(extId)
                         trackpadOverlay.bind(desktopController, inputBridge, extId)
+                        externalTouchpadDeck.bind(desktopController, inputBridge, extId)
+                        installSharedStickyModifierConsumer()
+                        externalTouchpadDeck.updateDisplayInfo(presentation.getDisplaySummary())
                         desktopController.getLogicalSize(extId)?.let { (lw, lh) ->
                             trackpadOverlay.setSurfaceSize(lw, lh)
+                            externalTouchpadDeck.setSurfaceSize(lw, lh)
                             inputBridge.setLogicalSize(lw, lh)
                         }
-                        trackpadOverlay.updateHudExternalDisplay("外接:镜像", connected = true)
+                        val touchpadMode = externalDisplayManager.externalDisplayMode == ExternalDisplayMode.TOUCHPAD_CONTROLLER
+                        updateExternalDeckVisibility(touchpadMode)
+                        val label = if (touchpadMode) {
+                            getString(R.string.desktop_ext_status_touchpad)
+                        } else {
+                            getString(R.string.desktop_ext_status_mirror)
+                        }
+                        trackpadOverlay.updateHudExternalDisplay(label, connected = true)
+                    }
+                }
+
+                override fun onExternalSurfaceReady(
+                    display: Display,
+                    logicalWidth: Int,
+                    logicalHeight: Int,
+                    refreshHz: Float
+                ) {
+                    runOnUiThread {
+                        trackpadOverlay.setSurfaceSize(logicalWidth, logicalHeight)
+                        externalTouchpadDeck.setSurfaceSize(logicalWidth, logicalHeight)
+                        inputBridge.setLogicalSize(logicalWidth, logicalHeight)
+                        val label = display.name?.takeIf { it.isNotBlank() } ?: getString(R.string.desktop_ext_default_name)
+                        externalTouchpadDeck.updateDisplayInfo(
+                            "$label · ${logicalWidth}×${logicalHeight} ${refreshHz.toInt()}Hz"
+                        )
                     }
                 }
 
                 override fun onExternalDisplayDisconnected(displayId: Int) {
                     runOnUiThread {
                         val primaryId = DesktopSurfaceController.PRIMARY_DISPLAY_ID
+                        updateExternalDeckVisibility(false)
                         inputBridge.setDisplayId(primaryId)
                         trackpadOverlay.bind(desktopController, inputBridge, primaryId)
+                        installSharedStickyModifierConsumer()
                         desktopController.getLogicalSize(primaryId)?.let { (lw, lh) ->
                             trackpadOverlay.setSurfaceSize(lw, lh)
                             inputBridge.setLogicalSize(lw, lh)
                         }
-                        trackpadOverlay.updateHudExternalDisplay("外接屏", connected = false)
+                        trackpadOverlay.updateHudExternalDisplay(
+                            getString(R.string.ws_ext_display_off),
+                            connected = false
+                        )
                     }
                 }
 
@@ -452,21 +557,116 @@ class DesktopActivity : AppCompatActivity() {
                     mode: ExternalDisplayMode
                 ) {
                     runOnUiThread {
+                        val connected = externalDisplayManager.hasExternalDisplay()
+                        updateExternalDeckVisibility(connected && touchpadControllerActive)
                         if (touchpadControllerActive) {
                             trackpadOverlay.setTouchMode(InputTouchMode.TRACKPAD)
                         }
-                        val label = if (mode == ExternalDisplayMode.TOUCHPAD_CONTROLLER) "外接:触控板" else "外接:镜像"
-                        trackpadOverlay.updateHudExternalDisplay(label, connected = externalDisplayManager.hasExternalDisplay())
+                        val label = if (!connected) {
+                            getString(R.string.ws_ext_display_off)
+                        } else if (mode == ExternalDisplayMode.TOUCHPAD_CONTROLLER) {
+                            getString(R.string.desktop_ext_status_touchpad)
+                        } else {
+                            getString(R.string.desktop_ext_status_mirror)
+                        }
+                        trackpadOverlay.updateHudExternalDisplay(label, connected = connected)
                     }
                 }
 
                 override fun onExternalDisplayError(displayId: Int, reason: String) {
                     runOnUiThread {
-                        Toast.makeText(this@DesktopActivity, "外接显示器错误 ($displayId): $reason", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@DesktopActivity,
+                            getString(R.string.desktop_ext_error, displayId, reason),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
         )
+        inputManager = getSystemService(INPUT_SERVICE) as? InputManager
+        savedScreenBrightness = window.attributes.screenBrightness
+    }
+
+    private fun applyPeripheralSettings() {
+        inputBridge.autoPointerCapture = PocketLxSettings.isAutoPointerCaptureEnabled(this)
+        inputBridge.pointerSpeed = PocketLxSettings.getMousePointerSpeed(this)
+        inputBridge.naturalScroll = PocketLxSettings.isNaturalScrollEnabled(this)
+        inputBridge.physicalBackAsEsc = PocketLxSettings.isPhysicalBackAsEscEnabled(this)
+        inputBridge.capsLockRemap = PocketLxSettings.getCapsLockRemap(this)
+    }
+
+    private fun installSharedStickyModifierConsumer() {
+        inputBridge.onConsumeStickyModifiers = {
+            runOnUiThread {
+                trackpadOverlay.clearStickyModifiers()
+                externalTouchpadDeck.clearStickyModifiers()
+            }
+        }
+    }
+
+    private fun handleHostPointerCaptureChanged(hasCapture: Boolean) {
+        inputBridge.onHostPointerCaptureChanged(hasCapture)
+        if (hasCapture && !pointerCaptureHintShown) {
+            pointerCaptureHintShown = true
+            Toast.makeText(this, R.string.desktop_pointer_captured_hint, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun updateExternalDeckVisibility(active: Boolean) {
+        externalTouchpadDeck.visibility = if (active) View.VISIBLE else View.GONE
+        trackpadOverlay.setExternalTouchpadDeckActive(active)
+        if (!active) {
+            externalTouchpadDeck.clearStickyModifiers()
+            externalTouchpadDeck.releaseHeldButtons()
+            externalTouchpadDeck.setDimmed(false)
+            applyDeckDimBrightness(false)
+        }
+    }
+
+    private fun applyDeckDimBrightness(dimmed: Boolean) {
+        val attrs = window.attributes
+        if (dimmed) {
+            if (attrs.screenBrightness != 0.02f) {
+                savedScreenBrightness = attrs.screenBrightness
+            }
+            attrs.screenBrightness = 0.02f
+        } else {
+            attrs.screenBrightness = savedScreenBrightness
+        }
+        window.attributes = attrs
+    }
+
+    private fun activeDesktopSurfaceView(): SurfaceView {
+        val presSv = externalDisplayManager.getActivePresentation()?.getSurfaceView()
+        return if (externalDisplayManager.hasExternalDisplay() &&
+            externalDisplayManager.externalDisplayMode == ExternalDisplayMode.TOUCHPAD_CONTROLLER &&
+            presSv != null
+        ) {
+            presSv
+        } else {
+            surfaceDesktop
+        }
+    }
+
+    private fun togglePointerCaptureOnActiveSurface() {
+        val sv = activeDesktopSurfaceView()
+        if (sv.hasPointerCapture() ||
+            surfaceDesktop.hasPointerCapture() ||
+            (externalDisplayManager.getActivePresentation()?.getSurfaceView()?.hasPointerCapture() == true)
+        ) {
+            releaseAllPointerCapture()
+            Toast.makeText(this, R.string.desktop_pointer_released, Toast.LENGTH_SHORT).show()
+        } else {
+            inputBridge.requestPointerCapture(sv)
+        }
+    }
+
+    private fun releaseAllPointerCapture() {
+        inputBridge.releasePointerCapture(surfaceDesktop)
+        externalDisplayManager.getActivePresentation()?.getSurfaceView()?.let { presSv ->
+            inputBridge.releasePointerCapture(presSv)
+        }
     }
 
     private fun showDesktopBackDialog() {
@@ -572,11 +772,11 @@ class DesktopActivity : AppCompatActivity() {
         ) {
             hostCameraBridge = HostCameraBridge(this, containerRootfsDir).also { it.start() }
         }
-        externalDisplayManager.start()
         if (!desktopSurfaceBound) {
             desktopSurfaceBound = true
             desktopController.bindSurfaceView(surfaceDesktop)
         }
+        externalDisplayManager.start()
         updateDesktopBanner()
     }
 
@@ -620,7 +820,8 @@ class DesktopActivity : AppCompatActivity() {
         val aptMirror = MirrorConfig.DEFAULT_APT_MIRRORS.firstOrNull { it.id == container.aptMirrorId }
             ?: MirrorConfig.DEFAULT_APT_MIRROR
         val verboseLog = PocketLxSettings.isVerboseSessionLogEnabled(this)
-        val scaled = desktopController.getScaledResolution(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+        val scaled = desktopController.getScaledResolution(inputBridge.getDisplayId())
+            ?: desktopController.getScaledResolution(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
             ?: DesktopResolutionScaler.compute(
                 physicalWidth = surfaceDesktop.width.coerceAtLeast(1080),
                 physicalHeight = surfaceDesktop.height.coerceAtLeast(1920),
@@ -912,6 +1113,7 @@ class DesktopActivity : AppCompatActivity() {
         desktopShellStarted = false
         desktopStartupLaunched = false
         inputBridge.releaseAllPressedKeys()
+        updateExternalDeckVisibility(false)
         guestSession.stop()
         hostBatteryBridge?.stop()
         hostBatteryBridge = null
@@ -967,6 +1169,8 @@ class DesktopActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyPeripheralSettings()
+        inputManager?.registerInputDeviceListener(inputDeviceListener, splashHandler)
         trackpadOverlay.applyMenuTriggerMode(PocketLxSettings.getDesktopMenuTrigger(this))
         containerStore.getContainer(container.id)?.let { updated ->
             container = updated
@@ -982,6 +1186,11 @@ class DesktopActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(desktopRoot)
     }
 
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        handleHostPointerCaptureChanged(hasCapture)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) {
@@ -993,8 +1202,17 @@ class DesktopActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        inputManager?.unregisterInputDeviceListener(inputDeviceListener)
+        applyDeckDimBrightness(false)
         inputBridge.releaseAllPressedKeys()
         super.onPause()
+    }
+
+    override fun dispatchKeyShortcutEvent(event: KeyEvent): Boolean {
+        if (desktopController.isSessionActive() && inputBridge.handleKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyShortcutEvent(event)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1008,18 +1226,7 @@ class DesktopActivity : AppCompatActivity() {
         }
         if (desktopController.isSessionActive()) {
             if (inputBridge.handleKeyEvent(event)) return true
-            val handled = super.dispatchKeyEvent(event)
-            if (!handled && !lxImeView.hasFocus() &&
-                (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
-            ) {
-                val linuxCode = KeycodeMap.toLinuxKeycode(event.keyCode)
-                if (linuxCode != KeycodeMap.KEY_RESERVED) {
-                    val mods = KeycodeMap.buildModifierMask(event) or inputBridge.stickyModifierMask
-                    desktopController.injectKey(linuxCode, event.action == KeyEvent.ACTION_DOWN, mods)
-                    return true
-                }
-            }
-            return handled
+            return super.dispatchKeyEvent(event)
         }
         return super.dispatchKeyEvent(event)
     }

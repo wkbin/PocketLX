@@ -672,6 +672,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     var onBeforePasteRequested: (() -> Unit)? = null
     var onKeyModeToggleRequested: (() -> Unit)? = null
     var onResetZoomRequested: (() -> Unit)? = null
+    var onPointerCaptureToggleRequested: (() -> Unit)? = null
     var onExternalDisplayClickRequested: (() -> Unit)? = null
     var onSwitchToTerminalRequested: (() -> Unit)? = null
     var onOpenSetupRequested: (() -> Unit)? = null
@@ -690,6 +691,8 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     private var dockExpanded: Boolean = prefs.getBoolean(KEY_DOCK_EXPANDED, false)
     private var dockPinned: Boolean = prefs.getBoolean(KEY_DOCK_PINNED, false)
     private var shortcutBarVisible: Boolean = prefs.getBoolean(KEY_SHORTCUT_BAR_VISIBLE, false)
+    @Volatile
+    private var externalTouchpadDeckActive: Boolean = false
     private val activeRepeatRunnables = mutableSetOf<Runnable>()
     private val buttonIconRes = mutableMapOf<TextView, Pair<Int, Int>>()
     private lateinit var hudPanel: LinearLayout
@@ -700,6 +703,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     private lateinit var modeToggleBtn: TextView
     private lateinit var barModeToggleBtn: TextView
     private lateinit var keyModeBtn: TextView
+    private lateinit var pointerCaptureBtn: TextView
     private lateinit var extDisplayBtn: TextView
     private lateinit var btnCtrl: TextView
     private lateinit var btnAlt: TextView
@@ -872,9 +876,14 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        // Never swallow hardware mouse / stylus events so InputBridge PointerCapture & hover handle them.
+        // Let ExternalTouchpadDeckView handle touch gestures when active on primary display.
+        if (externalTouchpadDeckActive) {
+            return false
+        }
+        // Never swallow hardware mouse / stylus / physical touchpad events so InputBridge handles them.
         if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
             event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+            event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
             (event.pointerCount > 0 && (
                 event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE ||
                     event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
@@ -947,6 +956,21 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             if (raw) "Keys: Raw" else "Keys: IME"
         }
         styleChipForTier(keyModeBtn, ButtonTier.SECONDARY_TOOL, active = raw)
+    }
+
+    fun updateHudPointerCapture(captured: Boolean) {
+        if (!::pointerCaptureBtn.isInitialized) return
+        pointerCaptureBtn.text = if (isZh) {
+            if (captured) "鼠标:已捕获" else "捕获鼠标"
+        } else {
+            if (captured) "Mouse: Locked" else "Capture Mouse"
+        }
+        styleChipForTier(pointerCaptureBtn, ButtonTier.SECONDARY_TOOL, active = captured)
+    }
+
+    fun setExternalTouchpadDeckActive(active: Boolean) {
+        externalTouchpadDeckActive = active
+        updateDockVisibility()
     }
 
     fun updateHudExternalDisplay(label: String, connected: Boolean) {
@@ -1023,6 +1047,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     private fun updateDockVisibility() {
         if (!::hudPanel.isInitialized || !::toggleDockBtn.isInitialized) return
         val showPill = !dockExpanded &&
+            !externalTouchpadDeckActive &&
             (menuTriggerMode == DesktopMenuTrigger.BUTTON || menuTriggerMode == DesktopMenuTrigger.BOTH)
         hudPanel.visibility = if (dockExpanded) View.VISIBLE else View.GONE
         toggleDockBtn.visibility = if (showPill) View.VISIBLE else View.GONE
@@ -1269,6 +1294,14 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             if (isZh) "按键:输入法" else "Keys: IME",
             ButtonTier.SECONDARY_TOOL
         ) { onKeyModeToggleRequested?.invoke() }
+        pointerCaptureBtn = createTierButton(
+            if (isZh) "捕获鼠标" else "Capture Mouse",
+            ButtonTier.SECONDARY_TOOL
+        ) {
+            collapseIfNotPinned()
+            onPointerCaptureToggleRequested?.invoke()
+        }
+        setButtonIcon(pointerCaptureBtn, R.drawable.ic_mouse, 12, paddingDp = 3)
         extDisplayBtn = createTierButton(
             if (isZh) "外接屏" else "Ext Display",
             ButtonTier.SECONDARY_TOOL
@@ -1278,6 +1311,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         }
         setButtonIcon(extDisplayBtn, R.drawable.ic_display_scale, 12, paddingDp = 3)
         secondaryRow.addView(keyModeBtn, marginEndLp(dp(5)))
+        secondaryRow.addView(pointerCaptureBtn, marginEndLp(dp(5)))
         secondaryRow.addView(
             createTierButton("1:1", ButtonTier.SECONDARY_TOOL) {
                 collapseIfNotPinned()

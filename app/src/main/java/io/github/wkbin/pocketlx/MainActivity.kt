@@ -52,7 +52,9 @@ import io.github.wkbin.pocketlx.onboarding.ReadinessChecker
 import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.rootfs.GuestArch
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
+import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayMode
 import io.github.wkbin.pocketlx.settings.AppLanguage
+import io.github.wkbin.pocketlx.settings.CapsLockRemap
 import io.github.wkbin.pocketlx.settings.ContainerEngine
 import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
@@ -128,6 +130,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchGlobalVerboseLog: MaterialSwitch
     private lateinit var rowGlobalDiagnostics: LinearLayout
     private lateinit var tvGlobalCrashSummary: TextView
+    private lateinit var rowExtDisplayMode: LinearLayout
+    private lateinit var tvExtDisplayModeValue: TextView
+    private lateinit var switchAutoPointerCapture: MaterialSwitch
+    private lateinit var rowMouseSettings: LinearLayout
+    private lateinit var tvMouseSettingsValue: TextView
+    private lateinit var rowKeyboardMapping: LinearLayout
+    private lateinit var tvKeyboardMappingValue: TextView
     private lateinit var rowQqGroup: LinearLayout
     private lateinit var bottomNavHub: BottomNavigationView
     private lateinit var navRailHub: NavigationRailView
@@ -324,6 +333,13 @@ class MainActivity : AppCompatActivity() {
         switchGlobalVerboseLog = findViewById(R.id.switchGlobalVerboseLog)
         rowGlobalDiagnostics = findViewById(R.id.rowGlobalDiagnostics)
         tvGlobalCrashSummary = findViewById(R.id.tvGlobalCrashSummary)
+        rowExtDisplayMode = findViewById(R.id.rowExtDisplayMode)
+        tvExtDisplayModeValue = findViewById(R.id.tvExtDisplayModeValue)
+        switchAutoPointerCapture = findViewById(R.id.switchAutoPointerCapture)
+        rowMouseSettings = findViewById(R.id.rowMouseSettings)
+        tvMouseSettingsValue = findViewById(R.id.tvMouseSettingsValue)
+        rowKeyboardMapping = findViewById(R.id.rowKeyboardMapping)
+        tvKeyboardMappingValue = findViewById(R.id.tvKeyboardMappingValue)
         rowQqGroup = findViewById(R.id.rowQqGroup)
         bottomNavHub = findViewById(R.id.bottomNavHub)
         navRailHub = findViewById(R.id.navRailHub)
@@ -603,6 +619,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         rowGlobalDiagnostics.setOnClickListener { showGlobalDiagnosticsDialog() }
+        rowExtDisplayMode.setOnClickListener { showExternalDisplayModeDialog() }
+        switchAutoPointerCapture.setOnCheckedChangeListener { _, checked ->
+            if (suppressSettingsListeners) return@setOnCheckedChangeListener
+            PocketLxSettings.setAutoPointerCaptureEnabled(this, checked)
+        }
+        rowMouseSettings.setOnClickListener { showMouseSettingsDialog() }
+        rowKeyboardMapping.setOnClickListener { showKeyboardMappingDialog() }
         rowQqGroup.setOnClickListener { openQqGroup() }
     }
 
@@ -689,7 +712,25 @@ class MainActivity : AppCompatActivity() {
         }
         styleMenuTriggerButtons(trigger)
         switchGlobalVerboseLog.isChecked = PocketLxSettings.isVerboseSessionLogEnabled(this)
+        switchAutoPointerCapture.isChecked = PocketLxSettings.isAutoPointerCaptureEnabled(this)
         suppressSettingsListeners = false
+
+        tvExtDisplayModeValue.text = when (PocketLxSettings.getExternalDisplayMode(this)) {
+            ExternalDisplayMode.TOUCHPAD_CONTROLLER -> getString(R.string.settings_ext_display_mode_touchpad)
+            ExternalDisplayMode.MIRROR_OR_INDEPENDENT -> getString(R.string.settings_ext_display_mode_mirror)
+        }
+        val mouseSpeed = PocketLxSettings.getMousePointerSpeed(this)
+        val scrollLabel = getString(
+            if (PocketLxSettings.isNaturalScrollEnabled(this)) {
+                R.string.settings_mouse_scroll_natural
+            } else {
+                R.string.settings_mouse_scroll_standard
+            }
+        )
+        tvMouseSettingsValue.text = getString(R.string.settings_mouse_summary, mouseSpeed, scrollLabel)
+        val backTarget = if (PocketLxSettings.isPhysicalBackAsEscEnabled(this)) "Esc" else "Back"
+        val capsLabel = PocketLxSettings.getCapsLockRemap(this).localizedTitle(this)
+        tvKeyboardMappingValue.text = getString(R.string.settings_keyboard_mapping_summary, backTarget, capsLabel)
 
         val mirrorId = OnboardingPrefs.getSelectedImageMirrorId(this)
         val preset = MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS.firstOrNull { it.id == mirrorId }
@@ -806,6 +847,177 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
                 PocketLxSettings.setAppLanguage(this, langs[which])
                 dialog.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun showExternalDisplayModeDialog() {
+        val modes = listOf(
+            ExternalDisplayMode.TOUCHPAD_CONTROLLER,
+            ExternalDisplayMode.MIRROR_OR_INDEPENDENT
+        )
+        val labels = arrayOf(
+            getString(R.string.settings_ext_display_mode_touchpad),
+            getString(R.string.settings_ext_display_mode_mirror)
+        )
+        val currentIdx = modes.indexOf(PocketLxSettings.getExternalDisplayMode(this)).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_ext_display_mode_title)
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                PocketLxSettings.setExternalDisplayMode(this, modes[which])
+                refreshGlobalSettingsUi()
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun showMouseSettingsDialog() {
+        val speeds = listOf(0.75f, 1.0f, 1.5f, 2.0f)
+        val currentSpeed = PocketLxSettings.getMousePointerSpeed(this)
+        var selectedSpeedIdx = speeds.indices.minByOrNull { kotlin.math.abs(speeds[it] - currentSpeed) } ?: 1
+        var naturalScroll = PocketLxSettings.isNaturalScrollEnabled(this)
+
+        val dp16 = (16f * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp16, dp16, dp16, 0)
+        }
+        val speedTitle = TextView(this).apply {
+            text = getString(R.string.settings_mouse_speed_label)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+            textSize = 13f
+        }
+        val toggle = MaterialButtonToggleGroup(this).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+        }
+        val btnIds = speeds.map { View.generateViewId() }
+        speeds.forEachIndexed { idx, spd ->
+            val btn = MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                id = btnIds[idx]
+                text = if (spd == 1.0f) "1.0x" else if (spd == 2.0f) "2.0x" else "${spd}x"
+                isAllCaps = false
+                textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            toggle.addView(btn)
+        }
+        toggle.check(btnIds[selectedSpeedIdx])
+        toggle.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (isChecked) {
+                val idx = btnIds.indexOf(checkedId)
+                if (idx >= 0) selectedSpeedIdx = idx
+            }
+        }
+        val naturalRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp16, 0, dp16 / 2)
+        }
+        val naturalLabel = TextView(this).apply {
+            text = getString(R.string.settings_mouse_natural_toggle)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val naturalSwitch = MaterialSwitch(this).apply {
+            isChecked = naturalScroll
+            setOnCheckedChangeListener { _, checked -> naturalScroll = checked }
+        }
+        naturalRow.addView(naturalLabel)
+        naturalRow.addView(naturalSwitch)
+
+        container.addView(speedTitle)
+        container.addView(
+            toggle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp16 / 2 }
+        )
+        container.addView(naturalRow)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_mouse_title)
+            .setView(container)
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                PocketLxSettings.setMousePointerSpeed(this, speeds[selectedSpeedIdx])
+                PocketLxSettings.setNaturalScrollEnabled(this, naturalScroll)
+                refreshGlobalSettingsUi()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun showKeyboardMappingDialog() {
+        var backAsEsc = PocketLxSettings.isPhysicalBackAsEscEnabled(this)
+        val remaps = CapsLockRemap.entries
+        var selectedRemapIdx = remaps.indexOf(PocketLxSettings.getCapsLockRemap(this)).coerceAtLeast(0)
+
+        val dp16 = (16f * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp16, dp16 / 2, dp16, 0)
+        }
+        val backRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp16 / 2, 0, dp16)
+        }
+        val backLabel = TextView(this).apply {
+            text = getString(R.string.settings_keyboard_back_as_esc)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val backSwitch = MaterialSwitch(this).apply {
+            isChecked = backAsEsc
+            setOnCheckedChangeListener { _, checked -> backAsEsc = checked }
+        }
+        backRow.addView(backLabel)
+        backRow.addView(backSwitch)
+
+        val capsHeader = TextView(this).apply {
+            text = getString(R.string.settings_keyboard_capslock_label)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+            textSize = 13f
+        }
+        val radioGroup = android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.VERTICAL
+        }
+        val radioIds = remaps.map { View.generateViewId() }
+        remaps.forEachIndexed { idx, remap ->
+            val rb = android.widget.RadioButton(this).apply {
+                id = radioIds[idx]
+                text = remap.localizedTitle(this@MainActivity)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                textSize = 14f
+            }
+            radioGroup.addView(rb)
+        }
+        radioGroup.check(radioIds[selectedRemapIdx])
+        radioGroup.setOnCheckedChangeListener { _, checkedId ->
+            val idx = radioIds.indexOf(checkedId)
+            if (idx >= 0) selectedRemapIdx = idx
+        }
+
+        container.addView(backRow)
+        container.addView(capsHeader)
+        container.addView(radioGroup)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_keyboard_mapping_title)
+            .setView(container)
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                PocketLxSettings.setPhysicalBackAsEscEnabled(this, backAsEsc)
+                PocketLxSettings.setCapsLockRemap(this, remaps[selectedRemapIdx])
+                refreshGlobalSettingsUi()
             }
             .setNegativeButton(R.string.action_cancel, null)
             .show()

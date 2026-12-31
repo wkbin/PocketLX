@@ -10,11 +10,12 @@ object KeycodeMap {
 
     // XKB / Wayland wl_keyboard.modifiers bitmask constants
     // (matches wayland_compositor.cpp kMinimalUsKeymap & LxInputConnection.kt)
-    const val MOD_SHIFT = 1 shl 0 // 1
-    const val MOD_CAPS = 1 shl 1  // 2 (Lock)
-    const val MOD_CTRL = 1 shl 2  // 4 (Control)
-    const val MOD_ALT = 1 shl 3   // 8 (Mod1)
-    const val MOD_META = 1 shl 6  // 64 (Mod4 / Super)
+    const val MOD_SHIFT = 1 shl 0   // 1
+    const val MOD_CAPS = 1 shl 1    // 2 (Lock)
+    const val MOD_CTRL = 1 shl 2    // 4 (Control)
+    const val MOD_ALT = 1 shl 3     // 8 (Mod1)
+    const val MOD_NUMLOCK = 1 shl 4 // 16 (Mod2 / NumLock)
+    const val MOD_META = 1 shl 6    // 64 (Mod4 / Super)
 
     // Linux input-event-codes.h constants
     const val KEY_RESERVED = 0
@@ -203,6 +204,7 @@ object KeycodeMap {
         KeyEvent.KEYCODE_ALT_RIGHT to KEY_RIGHTALT,
         KeyEvent.KEYCODE_META_LEFT to KEY_LEFTMETA,
         KeyEvent.KEYCODE_META_RIGHT to KEY_RIGHTMETA,
+        KeyEvent.KEYCODE_SEARCH to KEY_LEFTMETA,
         KeyEvent.KEYCODE_CAPS_LOCK to KEY_CAPSLOCK,
         KeyEvent.KEYCODE_NUM_LOCK to KEY_NUMLOCK,
         KeyEvent.KEYCODE_SCROLL_LOCK to KEY_SCROLLLOCK,
@@ -288,6 +290,7 @@ object KeycodeMap {
         KeyEvent.KEYCODE_ALT_RIGHT,
         KeyEvent.KEYCODE_META_LEFT,
         KeyEvent.KEYCODE_META_RIGHT,
+        KeyEvent.KEYCODE_SEARCH,
         KeyEvent.KEYCODE_CAPS_LOCK,
         KeyEvent.KEYCODE_NUM_LOCK,
         KeyEvent.KEYCODE_SCROLL_LOCK
@@ -365,6 +368,9 @@ object KeycodeMap {
         }
         if ((metaState and KeyEvent.META_CAPS_LOCK_ON) != 0) {
             mask = mask or MOD_CAPS
+        }
+        if ((metaState and KeyEvent.META_NUM_LOCK_ON) != 0) {
+            mask = mask or MOD_NUMLOCK
         }
         if ((metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_CTRL_RIGHT_ON)) != 0) {
             mask = mask or MOD_CTRL

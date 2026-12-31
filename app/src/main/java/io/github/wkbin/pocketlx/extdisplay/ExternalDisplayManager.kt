@@ -7,9 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Display
+import android.view.KeyEvent
 import android.view.SurfaceView
 import android.view.WindowManager
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import io.github.wkbin.pocketlx.input.InputBridge
 
 /**
  * Primary screen behavior when an external DP Alt Mode monitor is attached.
@@ -37,10 +39,15 @@ class ExternalDisplayManager(
     private val activity: Activity,
     private val displayController: DesktopSurfaceController,
     private val primarySurfaceViewProvider: (() -> SurfaceView?)? = null,
+    private val inputBridge: InputBridge? = null,
+    initialMode: ExternalDisplayMode = ExternalDisplayMode.TOUCHPAD_CONTROLLER,
+    private val onPresentationKeyEvent: ((KeyEvent) -> Boolean)? = null,
+    private val onPresentationPointerCaptureChanged: ((Boolean) -> Unit)? = null,
     private val listener: Listener? = null
 ) {
     interface Listener {
         fun onExternalDisplayConnected(display: Display, presentation: DesktopPresentation) {}
+        fun onExternalSurfaceReady(display: Display, logicalWidth: Int, logicalHeight: Int, refreshHz: Float) {}
         fun onExternalDisplayDisconnected(displayId: Int) {}
         fun onPrimaryControllerModeChanged(touchpadControllerActive: Boolean, mode: ExternalDisplayMode) {}
         fun onExternalDisplayError(displayId: Int, reason: String) {}
@@ -62,7 +69,11 @@ class ExternalDisplayManager(
             if (displayId == Display.DEFAULT_DISPLAY) return false
             if ((flags and Display.FLAG_PRIVATE) != 0) return false
             val lowerName = name?.lowercase().orEmpty()
-            if (lowerName.contains("mirrored") || lowerName.contains("virtual")) {
+            if (lowerName.contains("mirrored") ||
+                lowerName.contains("virtual") ||
+                lowerName.contains("screenrecord") ||
+                lowerName.contains("overlay")
+            ) {
                 return false
             }
             return isPresentationCategory || (flags and Display.FLAG_PRESENTATION) != 0
@@ -90,7 +101,7 @@ class ExternalDisplayManager(
     private var activePresentation: DesktopPresentation? = null
     private var activeDisplayId: Int = -1
 
-    var externalDisplayMode: ExternalDisplayMode = ExternalDisplayMode.TOUCHPAD_CONTROLLER
+    var externalDisplayMode: ExternalDisplayMode = initialMode
         private set
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -126,6 +137,13 @@ class ExternalDisplayManager(
     fun getActiveExternalDisplayId(): Int = activeDisplayId
 
     fun getActivePresentation(): DesktopPresentation? = activePresentation
+
+    fun refreshDisplayScan(): Boolean {
+        if (!hasExternalDisplay()) {
+            scanExistingExternalDisplays()
+        }
+        return hasExternalDisplay()
+    }
 
     fun setExternalDisplayMode(mode: ExternalDisplayMode) {
         if (externalDisplayMode == mode) return
@@ -203,8 +221,17 @@ class ExternalDisplayManager(
             activityContext = activity,
             display = display,
             displayController = displayController,
-            onSurfaceReady = { disp, _, w, h ->
-                Log.i(TAG, "External DesktopPresentation surface ready id=${disp.displayId} ${w}x${h}")
+            inputBridge = inputBridge,
+            onKeyEvent = onPresentationKeyEvent,
+            onPointerCaptureChanged = onPresentationPointerCaptureChanged,
+            onSurfaceReady = { disp, _, lw, lh ->
+                val hz = disp.mode.refreshRate.let { if (it > 1f) it else 60f }
+                Log.i(TAG, "External DesktopPresentation surface ready id=${disp.displayId} logical=${lw}x${lh} @ ${hz}Hz")
+                listener?.onExternalSurfaceReady(disp, lw, lh, hz)
+            },
+            onSurfaceResized = { disp, lw, lh, hz ->
+                Log.i(TAG, "External DesktopPresentation surface resized id=${disp.displayId} logical=${lw}x${lh} @ ${hz}Hz")
+                listener?.onExternalSurfaceReady(disp, lw, lh, hz)
             },
             onSurfaceDetached = { disp ->
                 Log.i(TAG, "External DesktopPresentation surface detached id=${disp.displayId}")
@@ -261,19 +288,22 @@ class ExternalDisplayManager(
     }
 
     private fun applyPrimarySurfaceMode(connected: Boolean) {
+        if (connected && externalDisplayMode == ExternalDisplayMode.TOUCHPAD_CONTROLLER) {
+            displayController.pauseSurfaceOutput(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
+            return
+        }
+        displayController.resumeSurfaceOutput(DesktopSurfaceController.PRIMARY_DISPLAY_ID)
         val primarySv = primarySurfaceViewProvider?.invoke() ?: return
-        if (!connected || externalDisplayMode == ExternalDisplayMode.MIRROR_OR_INDEPENDENT) {
-            // Re-bind primary SurfaceView (idempotent if already attached; restores displayId=0 resize)
-            if (primarySv.holder.surface != null &&
-                primarySv.holder.surface.isValid &&
-                primarySv.width > 0 &&
-                primarySv.height > 0
-            ) {
-                displayController.bindSurfaceView(
-                    surfaceView = primarySv,
-                    displayId = DesktopSurfaceController.PRIMARY_DISPLAY_ID
-                )
-            }
+        if (primarySv.holder.surface != null &&
+            primarySv.holder.surface.isValid &&
+            primarySv.width > 0 &&
+            primarySv.height > 0 &&
+            displayController.getLogicalSize(DesktopSurfaceController.PRIMARY_DISPLAY_ID) == null
+        ) {
+            displayController.bindSurfaceView(
+                surfaceView = primarySv,
+                displayId = DesktopSurfaceController.PRIMARY_DISPLAY_ID
+            )
         }
     }
 }

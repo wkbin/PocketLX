@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import io.github.wkbin.pocketlx.settings.CapsLockRemap
 
 /**
  * Explicit keyboard routing modes for physical keyboards attached to Android.
@@ -109,6 +110,36 @@ class InputBridge private constructor(
             sink: InputSink,
             displayId: Int = DesktopSurfaceController.PRIMARY_DISPLAY_ID
         ): InputBridge = InputBridge(sink, displayId)
+
+        data class PeripheralStatus(
+            val hasPhysicalKeyboard: Boolean,
+            val hasPhysicalMouse: Boolean
+        )
+
+        /**
+         * Scans currently connected non-virtual hardware input devices.
+         */
+        fun detectPeripherals(): PeripheralStatus {
+            var hasKeyboard = false
+            var hasMouse = false
+            for (id in InputDevice.getDeviceIds()) {
+                if (id <= 0) continue
+                val dev = InputDevice.getDevice(id) ?: continue
+                if (dev.isVirtual) continue
+                val sources = dev.sources
+                if ((sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
+                    dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+                ) {
+                    hasKeyboard = true
+                }
+                if ((sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                    (sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+                ) {
+                    hasMouse = true
+                }
+            }
+            return PeripheralStatus(hasPhysicalKeyboard = hasKeyboard, hasPhysicalMouse = hasMouse)
+        }
     }
 
     @Volatile
@@ -120,12 +151,52 @@ class InputBridge private constructor(
             }
         }
 
+    @Volatile
+    var autoPointerCapture: Boolean = true
+
+    @Volatile
+    var pointerSpeed: Float = 1.0f
+
+    @Volatile
+    var naturalScroll: Boolean = false
+
+    @Volatile
+    var physicalBackAsEsc: Boolean = true
+
+    @Volatile
+    var capsLockRemap: CapsLockRemap = CapsLockRemap.NONE
+
     /**
      * Callback returning `true` when the active `InputConnection` has a composing region
      * (e.g. Pinyin candidates in progress), so `DEL`/`ENTER` go to the IME instead of evdev.
      */
     @Volatile
     var isComposingProvider: () -> Boolean = { false }
+
+    /**
+     * Callback returning `true` when `LxImeInputView` currently owns focus.
+     * Defaults to `true` to preserve existing IME-mode routing contracts in tests.
+     */
+    @Volatile
+    var isImeFocusedProvider: () -> Boolean = { true }
+
+    /**
+     * Callback returning `true` when any desktop SurfaceView currently holds PointerCapture.
+     */
+    @Volatile
+    var isPointerCapturedProvider: () -> Boolean = { false }
+
+    /**
+     * Invoked when host PointerCapture state changes.
+     */
+    @Volatile
+    var onPointerCaptureChanged: ((Boolean) -> Unit)? = null
+
+    /**
+     * Invoked when the user presses the release chord (`Ctrl+Alt+G`) while captured.
+     */
+    @Volatile
+    var onReleasePointerCaptureRequested: (() -> Unit)? = null
 
     /**
      * Additional modifier bitmask from virtual sticky keys (`Ctrl`/`Alt`/`Super`).
@@ -142,6 +213,8 @@ class InputBridge private constructor(
     private val keyStateLock = Any()
     private val interceptedDownKeys = mutableSetOf<Int>()
     private val pressedEvdevKeys = linkedMapOf<Int, Int>()
+    private var heldPhysicalModMask: Int = 0
+    private var lastMouseButtons: Int = 0
     private var lastTouchpadAbsX: Float? = null
     private var lastTouchpadAbsY: Float? = null
 
@@ -205,6 +278,7 @@ class InputBridge private constructor(
         val keysToRelease: List<Int>
         synchronized(keyStateLock) {
             interceptedDownKeys.clear()
+            heldPhysicalModMask = 0
             if (pressedEvdevKeys.isEmpty()) return
             val nonMod = ArrayList<Int>(pressedEvdevKeys.size)
             val mods = ArrayList<Int>(4)
@@ -252,11 +326,32 @@ class InputBridge private constructor(
     }
 
     /**
+     * Handles host PointerCapture changes and guarantees held mouse buttons are released on exit.
+     */
+    fun onHostPointerCaptureChanged(hasCapture: Boolean) {
+        if (!hasCapture && lastMouseButtons != 0) {
+            lastMouseButtons = 0
+            sink.injectPointer(
+                displayId = targetDisplayId,
+                x = 0f,
+                y = 0f,
+                dx = 0f,
+                dy = 0f,
+                buttons = 0,
+                vscroll = 0f,
+                hscroll = 0f,
+                isRelative = true
+            )
+        }
+        onPointerCaptureChanged?.invoke(hasCapture)
+    }
+
+    /**
      * Call on primary pointer click on the desktop [surfaceView] to engage `PointerCapture`
      * automatically when the click originates from a hardware mouse.
      */
     fun maybeCaptureOnHardwareMouseClick(surfaceView: SurfaceView, event: MotionEvent): Boolean {
-        if (isHardwareMouseEvent(event) && !surfaceView.hasPointerCapture()) {
+        if (autoPointerCapture && isHardwareMouseEvent(event) && !surfaceView.hasPointerCapture()) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN ||
                 event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS
             ) {
@@ -268,11 +363,53 @@ class InputBridge private constructor(
     }
 
     /**
+     * Handles touch-channel events originating from a hardware mouse, stylus, or touchpad.
+     * Optionally engages `PointerCapture` and always forwards the absolute event immediately
+     * so the initial click or drag is never dropped.
+     */
+    fun handleMouseTouchEvent(view: View, event: MotionEvent): Boolean {
+        if (!isMouseOrStylusEvent(event)) return false
+        val action = event.actionMasked
+        if (autoPointerCapture &&
+            view is SurfaceView &&
+            isHardwareMouseEvent(event) &&
+            !view.hasPointerCapture() &&
+            (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS)
+        ) {
+            requestPointerCapture(view)
+        }
+        val (absX, absY) = mapViewCoordsToSurface(view, event.x, event.y)
+        val buttons = when (action) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 0
+            MotionEvent.ACTION_DOWN -> {
+                val mapped = mapButtonState(event.buttonState)
+                if (mapped != 0) mapped else BUTTON_PRIMARY
+            }
+            else -> mapButtonState(event.buttonState)
+        }
+        lastMouseButtons = buttons
+        sink.injectPointer(
+            displayId = targetDisplayId,
+            x = absX,
+            y = absY,
+            dx = 0f,
+            dy = 0f,
+            buttons = buttons,
+            vscroll = 0f,
+            hscroll = 0f,
+            isRelative = false
+        )
+        return true
+    }
+
+    /**
      * Handles `View.OnCapturedPointerListener` events (`SOURCE_MOUSE_RELATIVE` & captured touchpad).
      */
     fun handleCapturedPointerEvent(view: View, event: MotionEvent): Boolean {
         val action = event.actionMasked
         val buttons = mapButtonState(event.buttonState)
+        val speed = pointerSpeed.coerceIn(0.5f, 2.5f)
+        val vSign = if (naturalScroll) 1f else -1f
 
         var dx = 0f
         var dy = 0f
@@ -281,13 +418,21 @@ class InputBridge private constructor(
 
         when {
             event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) -> {
-                if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
-                    dx = event.x
-                    dy = event.y
-                }
                 if (action == MotionEvent.ACTION_SCROLL) {
-                    vscroll = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
-                    hscroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
+                    vscroll = vSign * event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
+                    hscroll = -vSign * event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
+                } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
+                    var sumX = 0f
+                    var sumY = 0f
+                    val hist = event.historySize
+                    for (h in 0 until hist) {
+                        sumX += event.getHistoricalX(h)
+                        sumY += event.getHistoricalY(h)
+                    }
+                    sumX += event.x
+                    sumY += event.y
+                    dx = sumX * speed
+                    dy = sumY * speed
                 }
             }
             event.isFromSource(InputDevice.SOURCE_TOUCHPAD) -> {
@@ -297,8 +442,8 @@ class InputBridge private constructor(
                 } else if (action == MotionEvent.ACTION_MOVE) {
                     val prevX = lastTouchpadAbsX ?: event.x
                     val prevY = lastTouchpadAbsY ?: event.y
-                    dx = event.x - prevX
-                    dy = event.y - prevY
+                    dx = (event.x - prevX) * speed
+                    dy = (event.y - prevY) * speed
                     lastTouchpadAbsX = event.x
                     lastTouchpadAbsY = event.y
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -306,16 +451,17 @@ class InputBridge private constructor(
                     lastTouchpadAbsY = null
                 }
                 if (action == MotionEvent.ACTION_SCROLL) {
-                    vscroll = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
-                    hscroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
+                    vscroll = vSign * event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
+                    hscroll = -vSign * event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
                 }
             }
             else -> {
-                dx = event.x
-                dy = event.y
                 if (action == MotionEvent.ACTION_SCROLL) {
-                    vscroll = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
-                    hscroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
+                    vscroll = vSign * event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
+                    hscroll = -vSign * event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
+                } else {
+                    dx = event.x * speed
+                    dy = event.y * speed
                 }
             }
         }
@@ -327,6 +473,7 @@ class InputBridge private constructor(
             action == MotionEvent.ACTION_DOWN ||
             action == MotionEvent.ACTION_UP
         ) {
+            lastMouseButtons = buttons
             sink.injectPointer(
                 displayId = targetDisplayId,
                 x = 0f,
@@ -360,16 +507,18 @@ class InputBridge private constructor(
         ) {
             val (absX, absY) = mapViewCoordsToSurface(view, event.x, event.y)
             val buttons = mapButtonState(event.buttonState)
+            val vSign = if (naturalScroll) 1f else -1f
             val vscroll = if (action == MotionEvent.ACTION_SCROLL) {
-                -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
+                vSign * event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_SCROLL_SCALE
             } else {
                 0f
             }
             val hscroll = if (action == MotionEvent.ACTION_SCROLL) {
-                event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
+                -vSign * event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_SCROLL_SCALE
             } else {
                 0f
             }
+            lastMouseButtons = buttons
             sink.injectPointer(
                 displayId = targetDisplayId,
                 x = absX,
@@ -430,13 +579,65 @@ class InputBridge private constructor(
         }
         val pressed = (action == KeyEvent.ACTION_DOWN)
         val keyCode = event.keyCode
-        val linuxCode = KeycodeMap.toLinuxKeycode(keyCode)
-        val effectiveModifiers = KeycodeMap.buildModifierMask(event) or stickyModifierMask
+
+        // Swallow mouse-synthesized BACK (e.g. right-click / side button) so Android never pops Back dialog.
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            return true
+        }
+
+        // Physical keyboard BACK key optionally maps to Esc.
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (!physicalBackAsEsc || !isPhysicalKeyboardEvent(event)) {
+                return false
+            }
+            val mods = currentEffectiveModifiers(event, KeycodeMap.KEY_ESC, pressed)
+            if (pressed) {
+                synchronized(keyStateLock) { interceptedDownKeys.add(keyCode) }
+            } else {
+                synchronized(keyStateLock) { interceptedDownKeys.remove(keyCode) }
+            }
+            injectTrackedKey(KeycodeMap.KEY_ESC, pressed, mods)
+            if (!pressed) consumeStickyIfNeeded()
+            return true
+        }
+
+        // Resolve CapsLock remap before modifier mask calculation.
+        var linuxCode = KeycodeMap.toLinuxKeycode(keyCode)
+        var remappedCaps = false
+        if (keyCode == KeyEvent.KEYCODE_CAPS_LOCK && capsLockRemap != CapsLockRemap.NONE) {
+            remappedCaps = true
+            linuxCode = when (capsLockRemap) {
+                CapsLockRemap.SUPER -> KeycodeMap.KEY_LEFTMETA
+                CapsLockRemap.CTRL -> KeycodeMap.KEY_LEFTCTRL
+                CapsLockRemap.ESC -> KeycodeMap.KEY_ESC
+                CapsLockRemap.NONE -> KeycodeMap.KEY_CAPSLOCK
+            }
+        }
+
+        // Ignore repeated ACTION_DOWN events for modifier and lock keys so holding Alt/Super/Ctrl
+        // does not spam key presses into Wayland/KDE.
+        if (pressed && event.repeatCount > 0 && (linuxModifierBit(linuxCode) != 0 || isLinuxLockKey(linuxCode))) {
+            return true
+        }
+
+        val effectiveModifiers = currentEffectiveModifiers(event, linuxCode, pressed)
+
+        // Release chord for PointerCapture: Ctrl+Alt+G
+        if (pressed &&
+            keyCode == KeyEvent.KEYCODE_G &&
+            (effectiveModifiers and (KeycodeMap.MOD_CTRL or KeycodeMap.MOD_ALT)) ==
+            (KeycodeMap.MOD_CTRL or KeycodeMap.MOD_ALT) &&
+            isPointerCapturedProvider()
+        ) {
+            releaseAllPressedKeys()
+            onReleasePointerCaptureRequested?.invoke()
+            return true
+        }
 
         if (keyRoutingMode == KeyRoutingMode.RAW_DIRECT_MODE) {
             if (linuxCode == KeycodeMap.KEY_RESERVED) return false
             injectTrackedKey(linuxCode, pressed, effectiveModifiers)
-            if (!pressed && !KeycodeMap.isModifierKey(keyCode)) {
+            if (!pressed && linuxModifierBit(linuxCode) == 0 && !isLinuxLockKey(linuxCode)) {
                 consumeStickyIfNeeded()
             }
             return true
@@ -452,10 +653,18 @@ class InputBridge private constructor(
         if (wasInterceptedDown) {
             if (linuxCode != KeycodeMap.KEY_RESERVED) {
                 injectTrackedKey(linuxCode, false, effectiveModifiers)
-                if (!KeycodeMap.isModifierKey(keyCode)) {
+                if (linuxModifierBit(linuxCode) == 0 && !isLinuxLockKey(linuxCode)) {
                     consumeStickyIfNeeded()
                 }
             }
+            return true
+        }
+
+        if (remappedCaps) {
+            if (pressed) {
+                synchronized(keyStateLock) { interceptedDownKeys.add(keyCode) }
+            }
+            injectTrackedKey(linuxCode, pressed, effectiveModifiers)
             return true
         }
 
@@ -470,7 +679,7 @@ class InputBridge private constructor(
             return hasComboMod
         }
 
-        // Always intercept Ctrl / Alt / Meta keys themselves & any combo with Ctrl / Alt / Meta.
+        // Always intercept Ctrl / Alt / Meta / Search keys themselves & any combo with Ctrl / Alt / Meta.
         val hasShortcutModifier = (effectiveModifiers and
             (KeycodeMap.MOD_CTRL or KeycodeMap.MOD_ALT or KeycodeMap.MOD_META)) != 0
         val isCtrlAltMetaKey = keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
@@ -478,7 +687,8 @@ class InputBridge private constructor(
             keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
             keyCode == KeyEvent.KEYCODE_ALT_RIGHT ||
             keyCode == KeyEvent.KEYCODE_META_LEFT ||
-            keyCode == KeyEvent.KEYCODE_META_RIGHT
+            keyCode == KeyEvent.KEYCODE_META_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_SEARCH
 
         if (hasShortcutModifier || isCtrlAltMetaKey) {
             if (linuxCode == KeycodeMap.KEY_RESERVED) return false
@@ -515,9 +725,55 @@ class InputBridge private constructor(
             return true
         }
 
+        // When the hidden IME view is not focused, handle printable physical keys directly here
+        // so pressedEvdevKeys tracks them and prevents stuck keys on focus loss.
+        if (!isImeFocusedProvider() && linuxCode != KeycodeMap.KEY_RESERVED) {
+            if (pressed) {
+                synchronized(keyStateLock) { interceptedDownKeys.add(keyCode) }
+            }
+            injectTrackedKey(linuxCode, pressed, effectiveModifiers)
+            if (!pressed && linuxModifierBit(linuxCode) == 0 && !isLinuxLockKey(linuxCode)) {
+                consumeStickyIfNeeded()
+            }
+            return true
+        }
+
         // Printable keys in IME_MODE pass through to LxImeInputView / InputConnection.
         return false
     }
+
+    private fun currentEffectiveModifiers(event: KeyEvent, linuxCode: Int, pressed: Boolean): Int {
+        val modBit = linuxModifierBit(linuxCode)
+        val trackedPhysical: Int
+        synchronized(keyStateLock) {
+            if (modBit != 0 && modBit != KeycodeMap.MOD_CAPS) {
+                if (pressed) {
+                    heldPhysicalModMask = heldPhysicalModMask or modBit
+                } else {
+                    val otherHeldSameBit = pressedEvdevKeys.keys.any { k ->
+                        k != linuxCode && linuxModifierBit(k) == modBit
+                    }
+                    if (!otherHeldSameBit) {
+                        heldPhysicalModMask = heldPhysicalModMask and modBit.inv()
+                    }
+                }
+            }
+            trackedPhysical = heldPhysicalModMask
+        }
+        val rawMeta = KeycodeMap.buildModifierMask(event)
+        val cleared = if (!pressed && modBit != 0 && modBit != KeycodeMap.MOD_CAPS) {
+            val otherHeldSameBit = synchronized(keyStateLock) {
+                pressedEvdevKeys.keys.any { k -> k != linuxCode && linuxModifierBit(k) == modBit }
+            }
+            if (!otherHeldSameBit) modBit else 0
+        } else {
+            0
+        }
+        return ((rawMeta or trackedPhysical) and cleared.inv()) or stickyModifierMask
+    }
+
+    private fun isPhysicalKeyboardEvent(event: KeyEvent): Boolean =
+        event.deviceId > 0 && event.isFromSource(InputDevice.SOURCE_KEYBOARD)
 
     private fun injectTrackedKey(linuxCode: Int, pressed: Boolean, modifiers: Int) {
         synchronized(keyStateLock) {

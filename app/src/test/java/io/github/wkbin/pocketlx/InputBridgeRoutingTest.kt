@@ -1,6 +1,12 @@
 package io.github.wkbin.pocketlx.input
 
+import android.content.Context
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import androidx.test.core.app.ApplicationProvider
+import io.github.wkbin.pocketlx.settings.CapsLockRemap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,7 +21,19 @@ class InputBridgeRoutingTest {
 
     private class RecordingSink : InputBridge.InputSink {
         data class KeyCall(val keycode: Int, val pressed: Boolean, val modifiers: Int)
+        data class PointerCall(
+            val displayId: Int,
+            val x: Float,
+            val y: Float,
+            val dx: Float,
+            val dy: Float,
+            val buttons: Int,
+            val vscroll: Float,
+            val hscroll: Float,
+            val isRelative: Boolean
+        )
         val keys = mutableListOf<KeyCall>()
+        val pointers = mutableListOf<PointerCall>()
 
         override fun injectPointer(
             displayId: Int,
@@ -27,15 +45,23 @@ class InputBridgeRoutingTest {
             vscroll: Float,
             hscroll: Float,
             isRelative: Boolean
-        ) = Unit
+        ) {
+            pointers.add(PointerCall(displayId, x, y, dx, dy, buttons, vscroll, hscroll, isRelative))
+        }
 
         override fun injectKey(linuxKeycode: Int, pressed: Boolean, modifiers: Int) {
             keys.add(KeyCall(linuxKeycode, pressed, modifiers))
         }
     }
 
-    private fun keyEvent(action: Int, keyCode: Int, metaState: Int = 0): KeyEvent {
-        return KeyEvent(0L, 0L, action, keyCode, 0, metaState)
+    private fun keyEvent(
+        action: Int,
+        keyCode: Int,
+        metaState: Int = 0,
+        deviceId: Int = 0,
+        source: Int = InputDevice.SOURCE_KEYBOARD
+    ): KeyEvent {
+        return KeyEvent(0L, 0L, action, keyCode, 0, metaState, deviceId, 0, 0, source)
     }
 
     @Test
@@ -202,5 +228,206 @@ class InputBridgeRoutingTest {
             assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, key)))
         }
         assertTrue(sink.keys.isEmpty())
+    }
+
+    @Test
+    fun swallowsMouseBackAndMapsPhysicalKeyboardBackToEsc() {
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+
+        // Mouse-synthesized BACK is swallowed silently
+        assertTrue(
+            bridge.handleKeyEvent(
+                keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, deviceId = 5, source = InputDevice.SOURCE_MOUSE)
+            )
+        )
+        assertTrue(sink.keys.isEmpty())
+
+        // Virtual BACK (deviceId <= 0) passes through
+        assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, deviceId = 0)))
+        assertTrue(sink.keys.isEmpty())
+
+        // Physical keyboard BACK maps to Esc when enabled
+        bridge.physicalBackAsEsc = true
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, deviceId = 7)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, deviceId = 7)))
+        assertEquals(
+            listOf(
+                RecordingSink.KeyCall(KeycodeMap.KEY_ESC, true, 0),
+                RecordingSink.KeyCall(KeycodeMap.KEY_ESC, false, 0)
+            ),
+            sink.keys
+        )
+
+        // Disabled -> passes through
+        sink.keys.clear()
+        bridge.physicalBackAsEsc = false
+        assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, deviceId = 7)))
+        assertTrue(sink.keys.isEmpty())
+    }
+
+    @Test
+    fun capsLockRemapAndSearchMetaAndTrackedPhysicalModWork() {
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+
+        // CapsLock -> Super + D without Android metaState
+        bridge.capsLockRemap = CapsLockRemap.SUPER
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAPS_LOCK, deviceId = 4)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_D, metaState = 0, deviceId = 4)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_D, metaState = 0, deviceId = 4)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CAPS_LOCK, deviceId = 4)))
+        assertEquals(
+            listOf(
+                RecordingSink.KeyCall(KeycodeMap.KEY_LEFTMETA, true, KeycodeMap.MOD_META),
+                RecordingSink.KeyCall(KeycodeMap.KEY_D, true, KeycodeMap.MOD_META),
+                RecordingSink.KeyCall(KeycodeMap.KEY_D, false, KeycodeMap.MOD_META),
+                RecordingSink.KeyCall(KeycodeMap.KEY_LEFTMETA, false, 0)
+            ),
+            sink.keys
+        )
+
+        // CapsLock -> CTRL & ESC
+        sink.keys.clear()
+        bridge.capsLockRemap = CapsLockRemap.CTRL
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAPS_LOCK, deviceId = 4)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CAPS_LOCK, deviceId = 4)))
+        assertEquals(KeycodeMap.KEY_LEFTCTRL, sink.keys.first().keycode)
+        assertEquals(KeycodeMap.MOD_CTRL, sink.keys.first().modifiers)
+
+        sink.keys.clear()
+        bridge.capsLockRemap = CapsLockRemap.ESC
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAPS_LOCK, deviceId = 4)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CAPS_LOCK, deviceId = 4)))
+        assertEquals(KeycodeMap.KEY_ESC, sink.keys.first().keycode)
+        assertEquals(0, sink.keys.first().modifiers)
+
+        // KEYCODE_SEARCH acts as Meta modifier
+        sink.keys.clear()
+        bridge.capsLockRemap = CapsLockRemap.NONE
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SEARCH, deviceId = 4)))
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_L, metaState = 0, deviceId = 4)))
+        assertEquals(KeycodeMap.KEY_LEFTMETA, sink.keys[0].keycode)
+        assertEquals(KeycodeMap.MOD_META, sink.keys[1].modifiers)
+        bridge.releaseAllPressedKeys()
+    }
+
+    @Test
+    fun ctrlAltGReleasesPointerCaptureOnlyWhenCaptured() {
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+        var captured = false
+        var releaseCount = 0
+        bridge.isPointerCapturedProvider = { captured }
+        bridge.onReleasePointerCaptureRequested = { releaseCount++ }
+
+        val comboMeta = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_G, comboMeta)))
+        assertEquals(0, releaseCount)
+        assertEquals(KeycodeMap.KEY_G, sink.keys.last().keycode)
+
+        sink.keys.clear()
+        captured = true
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_G, comboMeta)))
+        assertEquals(1, releaseCount)
+        assertTrue(sink.keys.none { it.pressed })
+    }
+
+    @Test
+    fun capturedMouseBatchesHistoricalDeltasAppliesSpeedNaturalScrollAndReleasesButtons() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val view = View(ctx)
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+        bridge.pointerSpeed = 1.5f
+        bridge.naturalScroll = false
+
+        val move = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_MOVE, 6f, 4f, 0)
+        move.source = InputDevice.SOURCE_MOUSE_RELATIVE
+        move.addBatch(20L, 4f, 6f, 1f, 1f, 0)
+        assertTrue(bridge.handleCapturedPointerEvent(view, move))
+        move.recycle()
+        assertEquals(1, sink.pointers.size)
+        assertEquals(15f, sink.pointers[0].dx, 0.01f)
+        assertEquals(15f, sink.pointers[0].dy, 0.01f)
+        assertTrue(sink.pointers[0].isRelative)
+
+        // ACTION_SCROLL must not leak event x/y into dx/dy
+        sink.pointers.clear()
+        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply {
+            x = 99f
+            y = 77f
+            setAxisValue(MotionEvent.AXIS_VSCROLL, 1f)
+            setAxisValue(MotionEvent.AXIS_HSCROLL, 0.5f)
+        })
+        val scroll = MotionEvent.obtain(0L, 30L, MotionEvent.ACTION_SCROLL, 1, props, coords, 0, 0, 1f, 1f, 1, 0, InputDevice.SOURCE_MOUSE_RELATIVE, 0)
+        assertTrue(bridge.handleCapturedPointerEvent(view, scroll))
+        assertEquals(0f, sink.pointers[0].dx, 0.001f)
+        assertEquals(0f, sink.pointers[0].dy, 0.001f)
+        assertEquals(-InputBridge.WHEEL_SCROLL_SCALE, sink.pointers[0].vscroll, 0.01f)
+        assertEquals(InputBridge.WHEEL_SCROLL_SCALE * 0.5f, sink.pointers[0].hscroll, 0.01f)
+
+        // Natural scroll reverses scroll signs
+        sink.pointers.clear()
+        bridge.naturalScroll = true
+        assertTrue(bridge.handleCapturedPointerEvent(view, scroll))
+        scroll.recycle()
+        assertEquals(InputBridge.WHEEL_SCROLL_SCALE, sink.pointers[0].vscroll, 0.01f)
+        assertEquals(-InputBridge.WHEEL_SCROLL_SCALE * 0.5f, sink.pointers[0].hscroll, 0.01f)
+
+        // Hold button and drop capture -> button release injected
+        sink.pointers.clear()
+        val down = MotionEvent.obtain(0L, 40L, MotionEvent.ACTION_BUTTON_PRESS, 1, props, arrayOf(MotionEvent.PointerCoords()), 0, MotionEvent.BUTTON_PRIMARY, 1f, 1f, 1, 0, InputDevice.SOURCE_MOUSE_RELATIVE, 0)
+        bridge.handleCapturedPointerEvent(view, down)
+        down.recycle()
+        sink.pointers.clear()
+        bridge.onHostPointerCaptureChanged(false)
+        assertEquals(1, sink.pointers.size)
+        assertEquals(0, sink.pointers[0].buttons)
+    }
+
+    @Test
+    fun unfocusedImeTracksPrintablePhysicalKeysAndReleasesOnFocusLoss() {
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+        bridge.isImeFocusedProvider = { false }
+
+        assertTrue(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, deviceId = 3)))
+        assertEquals(listOf(RecordingSink.KeyCall(KeycodeMap.KEY_A, true, 0)), sink.keys)
+
+        sink.keys.clear()
+        bridge.releaseAllPressedKeys()
+        assertEquals(listOf(RecordingSink.KeyCall(KeycodeMap.KEY_A, false, 0)), sink.keys)
+    }
+
+    @Test
+    fun ignoresRepeatedModifierDownAndButtonClickResidualCoords() {
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+
+        // Repeated ACTION_DOWN on Alt, Meta, and remapped CapsLock must be swallowed without re-injecting
+        assertTrue(bridge.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, 0, 0, 4, 0, 0, InputDevice.SOURCE_KEYBOARD)))
+        assertTrue(bridge.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, 1, KeyEvent.META_ALT_ON, 4, 0, 0, InputDevice.SOURCE_KEYBOARD)))
+        assertTrue(bridge.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_META_LEFT, 0, 0, 4, 0, 0, InputDevice.SOURCE_KEYBOARD)))
+        assertTrue(bridge.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_META_LEFT, 2, KeyEvent.META_META_ON, 4, 0, 0, InputDevice.SOURCE_KEYBOARD)))
+        bridge.capsLockRemap = CapsLockRemap.SUPER
+        assertTrue(bridge.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAPS_LOCK, 0, 0, 4, 0, 0, InputDevice.SOURCE_KEYBOARD)))
+        assertTrue(bridge.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAPS_LOCK, 3, 0, 4, 0, 0, InputDevice.SOURCE_KEYBOARD)))
+        assertEquals(3, sink.keys.size)
+        bridge.releaseAllPressedKeys()
+
+        // SOURCE_MOUSE_RELATIVE ACTION_BUTTON_PRESS with non-zero (x, y) must inject dx=0, dy=0
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val view = View(ctx)
+        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = 42f; y = 31f })
+        val press = MotionEvent.obtain(0L, 50L, MotionEvent.ACTION_BUTTON_PRESS, 1, props, coords, 0, MotionEvent.BUTTON_PRIMARY, 1f, 1f, 1, 0, InputDevice.SOURCE_MOUSE_RELATIVE, 0)
+        assertTrue(bridge.handleCapturedPointerEvent(view, press))
+        press.recycle()
+        assertEquals(1, sink.pointers.size)
+        assertEquals(0f, sink.pointers[0].dx, 0.001f)
+        assertEquals(0f, sink.pointers[0].dy, 0.001f)
+        assertEquals(InputBridge.BUTTON_PRIMARY, sink.pointers[0].buttons)
     }
 }

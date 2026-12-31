@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayMode
 
 enum class AppLanguage(
     val id: String,
@@ -191,6 +192,27 @@ enum class ContainerEngine(
     }
 }
 
+enum class CapsLockRemap(
+    val id: String,
+    val titleZh: String,
+    val titleEn: String
+) {
+    NONE("none", "保持 CapsLock", "Keep CapsLock"),
+    SUPER("super", "映射为 Super (Win/Meta)", "Map to Super (Meta)"),
+    CTRL("ctrl", "映射为 Ctrl", "Map to Ctrl"),
+    ESC("esc", "映射为 Esc", "Map to Esc");
+
+    fun localizedTitle(context: Context): String =
+        if (PocketLxSettings.isChineseLocale(context)) titleZh else titleEn
+
+    companion object {
+        fun fromId(id: String?): CapsLockRemap {
+            val norm = id?.trim()?.lowercase()
+            return entries.firstOrNull { it.id == norm } ?: NONE
+        }
+    }
+}
+
 object PocketLxSettings {
     const val PREFS_NAME = "pocketlx_settings_prefs"
     private const val KEY_GPU_MODE = "gpu_render_mode"
@@ -203,6 +225,12 @@ object PocketLxSettings {
     private const val KEY_APP_LANGUAGE = "app_language"
     private const val KEY_ROOT_ACCESS_GRANTED = "root_access_granted"
     private const val KEY_DEFAULT_CONTAINER_ENGINE = "default_container_engine"
+    private const val KEY_EXTERNAL_DISPLAY_MODE = "external_display_mode"
+    private const val KEY_AUTO_POINTER_CAPTURE = "auto_pointer_capture"
+    private const val KEY_MOUSE_POINTER_SPEED = "mouse_pointer_speed"
+    private const val KEY_NATURAL_SCROLL = "natural_scroll"
+    private const val KEY_PHYSICAL_BACK_AS_ESC = "physical_back_as_esc"
+    private const val KEY_CAPSLOCK_REMAP = "capslock_remap"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -282,6 +310,55 @@ object PocketLxSettings {
 
     fun setDefaultContainerEngine(context: Context, engine: ContainerEngine) {
         prefs(context).edit().putString(KEY_DEFAULT_CONTAINER_ENGINE, engine.id).apply()
+    }
+
+    fun getExternalDisplayMode(context: Context): ExternalDisplayMode {
+        val raw = prefs(context).getString(KEY_EXTERNAL_DISPLAY_MODE, null)?.trim()?.lowercase()
+        return if (raw == "mirror") {
+            ExternalDisplayMode.MIRROR_OR_INDEPENDENT
+        } else {
+            ExternalDisplayMode.TOUCHPAD_CONTROLLER
+        }
+    }
+
+    fun setExternalDisplayMode(context: Context, mode: ExternalDisplayMode) {
+        val id = if (mode == ExternalDisplayMode.MIRROR_OR_INDEPENDENT) "mirror" else "touchpad"
+        prefs(context).edit().putString(KEY_EXTERNAL_DISPLAY_MODE, id).apply()
+    }
+
+    fun isAutoPointerCaptureEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_POINTER_CAPTURE, true)
+
+    fun setAutoPointerCaptureEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_POINTER_CAPTURE, enabled).apply()
+    }
+
+    fun getMousePointerSpeed(context: Context): Float =
+        prefs(context).getFloat(KEY_MOUSE_POINTER_SPEED, 1.0f).coerceIn(0.5f, 2.5f)
+
+    fun setMousePointerSpeed(context: Context, speed: Float) {
+        prefs(context).edit().putFloat(KEY_MOUSE_POINTER_SPEED, speed.coerceIn(0.5f, 2.5f)).apply()
+    }
+
+    fun isNaturalScrollEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_NATURAL_SCROLL, false)
+
+    fun setNaturalScrollEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NATURAL_SCROLL, enabled).apply()
+    }
+
+    fun isPhysicalBackAsEscEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PHYSICAL_BACK_AS_ESC, true)
+
+    fun setPhysicalBackAsEscEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PHYSICAL_BACK_AS_ESC, enabled).apply()
+    }
+
+    fun getCapsLockRemap(context: Context): CapsLockRemap =
+        CapsLockRemap.fromId(prefs(context).getString(KEY_CAPSLOCK_REMAP, null))
+
+    fun setCapsLockRemap(context: Context, remap: CapsLockRemap) {
+        prefs(context).edit().putString(KEY_CAPSLOCK_REMAP, remap.id).apply()
     }
 
     fun applyAppLanguage(context: Context) {

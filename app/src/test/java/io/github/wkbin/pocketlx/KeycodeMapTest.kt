@@ -37,6 +37,7 @@ class KeycodeMapTest {
         assertEquals(105, KeycodeMap.toLinuxKeycode(KeyEvent.KEYCODE_DPAD_LEFT))
         assertEquals(106, KeycodeMap.toLinuxKeycode(KeyEvent.KEYCODE_DPAD_RIGHT))
 
+        assertEquals(KeycodeMap.KEY_LEFTMETA, KeycodeMap.toLinuxKeycode(KeyEvent.KEYCODE_SEARCH))
         assertEquals(KeycodeMap.KEY_RESERVED, KeycodeMap.toLinuxKeycode(KeyEvent.KEYCODE_UNKNOWN))
     }
 
@@ -66,6 +67,7 @@ class KeycodeMapTest {
         assertEquals(4, KeycodeMap.buildModifierMask(KeyEvent.META_CTRL_ON))
         assertEquals(8, KeycodeMap.buildModifierMask(KeyEvent.META_ALT_ON))
         assertEquals(64, KeycodeMap.buildModifierMask(KeyEvent.META_META_ON))
+        assertEquals(16, KeycodeMap.buildModifierMask(KeyEvent.META_NUM_LOCK_ON))
 
         val combined = KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_ALT_LEFT_ON or KeyEvent.META_SHIFT_RIGHT_ON
         assertEquals(1 or 4 or 8, KeycodeMap.buildModifierMask(combined))

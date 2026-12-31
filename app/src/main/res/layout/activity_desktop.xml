@@ -19,6 +19,12 @@
         android:layout_height="1dp"
         android:layout_gravity="top|start" />
 
+    <io.github.wkbin.pocketlx.extdisplay.ExternalTouchpadDeckView
+        android:id="@+id/externalTouchpadDeck"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <io.github.wkbin.pocketlx.input.VirtualTrackpadOverlay
         android:id="@+id/trackpadOverlay"
         android:layout_width="match_parent"

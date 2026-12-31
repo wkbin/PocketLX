@@ -69,9 +69,15 @@ xkb_keycodes "evdev+aliases(qwerty)" {
     <LALT> = 64; <SPCE> = 65; <CAPS> = 66;
     <FK01> = 67; <FK02> = 68; <FK03> = 69; <FK04> = 70; <FK05> = 71; <FK06> = 72;
     <FK07> = 73; <FK08> = 74; <FK09> = 75; <FK10> = 76; <FK11> = 95; <FK12> = 96;
-    <RCTL> = 105; <RALT> = 108; <HOME> = 110; <UP> = 111; <PGUP> = 112;
+    <KPMU> = 63; <NMLK> = 77; <SCLK> = 78;
+    <KP7> = 79; <KP8> = 80; <KP9> = 81; <KPSU> = 82;
+    <KP4> = 83; <KP5> = 84; <KP6> = 85; <KPAD> = 86;
+    <KP1> = 87; <KP2> = 88; <KP3> = 89; <KP0> = 90; <KPDL> = 91;
+    <KPEN> = 104; <RCTL> = 105; <KPDV> = 106; <PRSC> = 107; <RALT> = 108;
+    <HOME> = 110; <UP> = 111; <PGUP> = 112;
     <LEFT> = 113; <RGHT> = 114; <END> = 115; <DOWN> = 116; <PGDN> = 117;
-    <INS> = 118; <DELE> = 119; <LWIN> = 133; <RWIN> = 134;
+    <INS> = 118; <DELE> = 119; <KPEQ> = 125; <PAUS> = 127; <KPCO> = 129;
+    <LWIN> = 133; <RWIN> = 134; <COMP> = 135;
     indicator 1 = "Caps Lock";
     indicator 2 = "Num Lock";
     indicator 3 = "Scroll Lock";
@@ -81,6 +87,7 @@ xkb_types "complete" {
     type "ONE_LEVEL" { modifiers=none; level_name[Level1]="Any"; };
     type "TWO_LEVEL" { modifiers=Shift; map[Shift]=Level2; level_name[Level1]="Base"; level_name[Level2]="Shift"; };
     type "ALPHABETIC" { modifiers=Shift+Lock; map[Shift]=Level2; map[Lock]=Level2; level_name[Level1]="Base"; level_name[Level2]="Caps"; };
+    type "KEYPAD" { modifiers=Shift+Mod2; map[None]=Level1; map[Shift]=Level2; map[Mod2]=Level2; map[Shift+Mod2]=Level1; level_name[Level1]="Base"; level_name[Level2]="Number"; };
 };
 xkb_compatibility "complete" {
     virtual_modifiers NumLock;
@@ -94,6 +101,7 @@ xkb_compatibility "complete" {
     interpret Super_L+AnyOf(all) { action=SetMods(modifiers=Mod4); };
     interpret Super_R+AnyOf(all) { action=SetMods(modifiers=Mod4); };
     interpret Caps_Lock+AnyOf(all) { action=LockMods(modifiers=Lock); };
+    interpret Num_Lock+AnyOf(all) { virtualModifier=NumLock; action=LockMods(modifiers=Mod2); };
     indicator "Caps Lock" {
         !allowExplicit;
         whichModState= Locked;
@@ -102,7 +110,7 @@ xkb_compatibility "complete" {
     indicator "Num Lock" {
         !allowExplicit;
         whichModState= Locked;
-        modifiers= NumLock;
+        modifiers= Mod2;
     };
     indicator "Scroll Lock" {
         whichModState= Effective;
@@ -137,11 +145,28 @@ xkb_symbols "pc+us" {
     key <HOME> { [ Home ] }; key <UP> { [ Up ] }; key <PGUP> { [ Prior ] };
     key <LEFT> { [ Left ] }; key <RGHT> { [ Right ] }; key <END> { [ End ] };
     key <DOWN> { [ Down ] }; key <PGDN> { [ Next ] }; key <INS> { [ Insert ] }; key <DELE> { [ Delete ] };
+    key <NMLK> { [ Num_Lock ] }; key <SCLK> { [ Scroll_Lock ] };
+    key <PRSC> { [ Print ] }; key <PAUS> { [ Pause ] }; key <COMP> { [ Menu ] };
+    key <KPMU> { [ KP_Multiply ] }; key <KPDV> { [ KP_Divide ] };
+    key <KPSU> { [ KP_Subtract ] }; key <KPAD> { [ KP_Add ] };
+    key <KPEN> { [ KP_Enter ] }; key <KPEQ> { [ KP_Equal ] }; key <KPCO> { [ KP_Separator ] };
+    key <KP0> { type[Group1]="KEYPAD", [ KP_Insert, KP_0 ] };
+    key <KP1> { type[Group1]="KEYPAD", [ KP_End, KP_1 ] };
+    key <KP2> { type[Group1]="KEYPAD", [ KP_Down, KP_2 ] };
+    key <KP3> { type[Group1]="KEYPAD", [ KP_Next, KP_3 ] };
+    key <KP4> { type[Group1]="KEYPAD", [ KP_Left, KP_4 ] };
+    key <KP5> { type[Group1]="KEYPAD", [ KP_Begin, KP_5 ] };
+    key <KP6> { type[Group1]="KEYPAD", [ KP_Right, KP_6 ] };
+    key <KP7> { type[Group1]="KEYPAD", [ KP_Home, KP_7 ] };
+    key <KP8> { type[Group1]="KEYPAD", [ KP_Up, KP_8 ] };
+    key <KP9> { type[Group1]="KEYPAD", [ KP_Prior, KP_9 ] };
+    key <KPDL> { type[Group1]="KEYPAD", [ KP_Delete, KP_Decimal ] };
     key <LWIN> { [ Super_L ] }; key <RWIN> { [ Super_R ] };
     modifier_map Shift { <LFSH>, <RTSH> };
     modifier_map Lock { <CAPS> };
     modifier_map Control { <LCTL>, <RCTL> };
     modifier_map Mod1 { <LALT>, <RALT> };
+    modifier_map Mod2 { <NMLK> };
     modifier_map Mod4 { <LWIN>, <RWIN> };
 };
 };
@@ -1684,9 +1709,22 @@ void WaylandCompositor::onDisplayDetached(int displayId) {
         if (impl_->displays.empty()) {
             impl_->seatBridge.resetModifiers();
             impl_->seatBridge.resetScrollAccumulators();
-        } else if (impl_->displays.find(0) != impl_->displays.end()) {
-            impl_->primaryCompositeDisplayId = 0;
-            auto [aw, ah, adpi, ahz] = impl_->displays[0];
+        } else if (displayId == impl_->primaryCompositeDisplayId) {
+            int chosen = -1;
+            for (const auto& [id, _] : impl_->displays) {
+                if (id > 0) {
+                    chosen = id;
+                    break;
+                }
+            }
+            if (chosen < 0 && impl_->displays.find(0) != impl_->displays.end()) {
+                chosen = 0;
+            }
+            if (chosen < 0) {
+                chosen = impl_->displays.begin()->first;
+            }
+            impl_->primaryCompositeDisplayId = chosen;
+            auto [aw, ah, adpi, ahz] = impl_->displays[chosen];
             impl_->activeWidth = aw;
             impl_->activeHeight = ah;
             impl_->activeDpi = adpi;

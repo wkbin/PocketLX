@@ -3,8 +3,10 @@ package io.github.wkbin.pocketlx
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
+import io.github.wkbin.pocketlx.extdisplay.ExternalDisplayMode
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.settings.AppLanguage
+import io.github.wkbin.pocketlx.settings.CapsLockRemap
 import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
@@ -79,6 +81,31 @@ class PocketLxSettingsTest {
         assertEquals(AppLanguage.ZH, PocketLxSettings.getAppLanguage(context))
         PocketLxSettings.setAppLanguage(context, AppLanguage.SYSTEM)
         assertEquals(AppLanguage.SYSTEM, PocketLxSettings.getAppLanguage(context))
+
+        // External display & peripheral preferences
+        assertEquals(ExternalDisplayMode.TOUCHPAD_CONTROLLER, PocketLxSettings.getExternalDisplayMode(context))
+        assertTrue(PocketLxSettings.isAutoPointerCaptureEnabled(context))
+        assertEquals(1.0f, PocketLxSettings.getMousePointerSpeed(context), 0.001f)
+        assertFalse(PocketLxSettings.isNaturalScrollEnabled(context))
+        assertTrue(PocketLxSettings.isPhysicalBackAsEscEnabled(context))
+        assertEquals(CapsLockRemap.NONE, PocketLxSettings.getCapsLockRemap(context))
+
+        PocketLxSettings.setExternalDisplayMode(context, ExternalDisplayMode.MIRROR_OR_INDEPENDENT)
+        PocketLxSettings.setAutoPointerCaptureEnabled(context, false)
+        PocketLxSettings.setMousePointerSpeed(context, 9.0f) // clamped to 2.5f
+        PocketLxSettings.setNaturalScrollEnabled(context, true)
+        PocketLxSettings.setPhysicalBackAsEscEnabled(context, false)
+        PocketLxSettings.setCapsLockRemap(context, CapsLockRemap.SUPER)
+
+        assertEquals(ExternalDisplayMode.MIRROR_OR_INDEPENDENT, PocketLxSettings.getExternalDisplayMode(context))
+        assertFalse(PocketLxSettings.isAutoPointerCaptureEnabled(context))
+        assertEquals(2.5f, PocketLxSettings.getMousePointerSpeed(context), 0.001f)
+        assertTrue(PocketLxSettings.isNaturalScrollEnabled(context))
+        assertFalse(PocketLxSettings.isPhysicalBackAsEscEnabled(context))
+        assertEquals(CapsLockRemap.SUPER, PocketLxSettings.getCapsLockRemap(context))
+
+        PocketLxSettings.setMousePointerSpeed(context, 0.1f) // clamped to 0.5f
+        assertEquals(0.5f, PocketLxSettings.getMousePointerSpeed(context), 0.001f)
     }
 
     @Test

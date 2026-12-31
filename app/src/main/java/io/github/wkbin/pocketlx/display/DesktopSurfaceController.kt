@@ -39,6 +39,7 @@ class DesktopSurfaceController(
 
     private val boundSurfaces = mutableMapOf<Int, BoundSurface>()
     private val attachedDisplays = mutableSetOf<Int>()
+    private val pausedDisplays = mutableSetOf<Int>()
     private val logicalSizes = mutableMapOf<Int, Pair<Int, Int>>()
     private val scaledResolutions = mutableMapOf<Int, ScaledResolution>()
     private var clipboardListener: PocketLxDisplayNative.ClipboardListener? = null
@@ -180,12 +181,49 @@ class DesktopSurfaceController(
     }
 
     private fun unbindSurfaceViewLocked(displayId: Int) {
+        pausedDisplays.remove(displayId)
         val existing = boundSurfaces.remove(displayId)
         if (existing != null) {
             existing.surfaceView.holder.removeCallback(existing.callback)
         }
         detachSurfaceLocked(displayId)
     }
+
+    fun pauseSurfaceOutput(displayId: Int) {
+        synchronized(lock) {
+            pausedDisplays.add(displayId)
+            detachSurfaceLocked(displayId)
+        }
+    }
+
+    fun resumeSurfaceOutput(displayId: Int) {
+        val target: BoundSurface? = synchronized(lock) {
+            pausedDisplays.remove(displayId)
+            boundSurfaces[displayId]
+        }
+        if (target != null) {
+            val sv = target.surfaceView
+            val holder = sv.holder
+            val surface = holder.surface
+            val frame = holder.surfaceFrame
+            val w = if (frame != null && frame.width() > 0) frame.width() else sv.width
+            val h = if (frame != null && frame.height() > 0) frame.height() else sv.height
+            if (surface != null && surface.isValid && w > 0 && h > 0) {
+                attachOrResizeSurface(
+                    displayId = displayId,
+                    surface = surface,
+                    surfaceView = sv,
+                    width = w,
+                    height = h,
+                    dpiOverride = null,
+                    refreshHzOverride = null
+                )
+            }
+        }
+    }
+
+    fun isSurfacePaused(displayId: Int): Boolean =
+        synchronized(lock) { pausedDisplays.contains(displayId) }
 
     private fun attachOrResizeSurface(
         displayId: Int,
@@ -196,6 +234,9 @@ class DesktopSurfaceController(
         dpiOverride: Int?,
         refreshHzOverride: Float?
     ) {
+        if (synchronized(lock) { pausedDisplays.contains(displayId) }) {
+            return
+        }
         val dpi = dpiOverride ?: resolveDisplayDpi(surfaceView)
         val refreshHz = refreshHzOverride ?: resolveRefreshRate(surfaceView)
         val scaled = DesktopResolutionScaler.compute(
@@ -550,6 +591,7 @@ class DesktopSurfaceController(
 
     fun destroy() {
         synchronized(lock) {
+            pausedDisplays.clear()
             val ids = boundSurfaces.keys.toList()
             for (id in ids) {
                 unbindSurfaceViewLocked(id)
