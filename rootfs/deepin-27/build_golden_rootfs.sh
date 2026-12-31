@@ -194,7 +194,6 @@ chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -euo pipefail 
     )
     DDE_PKGS=(
         dde-session
-        startdde
         dde-shell
         dde-desktop
         dde-launchpad
