@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Common -->
+    <string name="action_back">返回</string>
+    <string name="action_close">关闭</string>
+    <string name="action_more">更多选项</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_ok">确定</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">删除</string>
+    <string name="action_share">分享</string>
+    <string name="action_copy">复制</string>
+
+    <!-- Hub -->
+    <string name="hub_tab_containers">容器</string>
+    <string name="hub_tab_settings">设置</string>
+    <string name="hub_title_containers">容器</string>
+    <string name="hub_title_settings">设置</string>
+    <string name="hub_fab_create">创建</string>
+    <string name="hub_empty_title">还没有 Linux 容器</string>
+    <string name="hub_empty_subtitle">创建独立的 Ubuntu、Debian、Deepin 或 Alpine 环境，彼此互不污染</string>
+    <string name="hub_empty_cta">创建第一个容器</string>
+    <string name="hub_action_start">启动</string>
+    <string name="hub_action_enter">进入桌面</string>
+    <string name="hub_action_shell">打开终端</string>
+    <string name="hub_status_stopped">已停止</string>
+    <string name="hub_status_running">运行中</string>
+    <string name="hub_count_empty">共 0 个，点击右下角创建</string>
+    <string name="hub_count_all_stopped">共 %1$d 个，均已停止</string>
+    <string name="hub_count_running">共 %1$d 个，%2$d 个运行中</string>
+    <string name="hub_brand_version">版本 %1$s · %2$s</string>
+
+    <!-- Settings Tab -->
+    <string name="settings_section_update">PocketLX 更新</string>
+    <string name="settings_check_update_title">检查更新</string>
+    <string name="settings_check_update_idle">点击检查最新版本</string>
+    <string name="settings_check_update_checking">正在检查更新…</string>
+    <string name="settings_check_update_latest">已是最新版本（v%1$s）</string>
+    <string name="settings_check_update_latest_toast">当前已是最新版本 v%1$s</string>
+    <string name="settings_check_update_found">发现新版本 v%1$s</string>
+    <string name="settings_check_update_failed">检查失败：%1$s</string>
+    <string name="settings_auto_check_update_title">启动应用时检查</string>
+    <string name="settings_update_dialog_title">发现新版本 %1$s</string>
+    <string name="settings_update_dialog_now">立即更新</string>
+    <string name="settings_update_dialog_page">查看发布页</string>
+    <string name="settings_update_dialog_later">稍后</string>
+    <string name="settings_update_downloading">正在下载 PocketLX %1$s</string>
+    <string name="settings_update_connecting">正在连接镜像源…</string>
+    <string name="settings_update_install_perm_title">允许安装更新</string>
+    <string name="settings_update_install_perm_msg">安装包已下载完成。请先开启“允许安装未知应用”权限，返回后将自动继续安装。</string>
+    <string name="settings_update_install_perm_go">去授权</string>
+
+    <string name="settings_section_startup">启动</string>
+    <string name="settings_auto_start_title">打开应用时启动上次的容器</string>
+    <string name="settings_section_menu">Linux 桌面画面中的菜单</string>
+    <string name="settings_menu_trigger_title">打开方式</string>
+    <string name="settings_trigger_three_finger">三指</string>
+    <string name="settings_trigger_button">按钮</string>
+    <string name="settings_trigger_both">两者</string>
+    <string name="settings_trigger_three_finger_toast">已切换为三指轻触屏幕呼出桌面菜单（按返回键也可呼出）</string>
+
+    <string name="settings_section_global">全局默认与诊断</string>
+    <string name="settings_language_title">语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_language_zh">简体中文</string>
+    <string name="settings_language_en">English</string>
+    <string name="settings_default_mirror">默认下载镜像源</string>
+    <string name="settings_diagnostics_entry">诊断与崩溃日志</string>
+    <string name="settings_diag_view_copy">查看与复制日志</string>
+    <string name="settings_diag_share">分享诊断文件</string>
+    <string name="settings_diag_clear">清理旧日志</string>
+    <string name="settings_diag_issue">前往 GitHub 反馈</string>
+    <string name="settings_diag_preview_title">诊断日志预览</string>
+    <string name="settings_diag_copied">已复制诊断日志</string>
+    <string name="settings_diag_cleared">已清理 %1$d 项旧日志</string>
+    <string name="settings_diag_clear_empty">暂无可清理的旧日志</string>
+
+    <string name="settings_section_community">交流与社区</string>
+    <string name="settings_qq_group_title">QQ 交流群</string>
+    <string name="settings_qq_group_sub">群号 338110558 · 点击一键加群</string>
+    <string name="settings_qq_not_found">未检测到 QQ，已复制群号 %1$s</string>
+
+    <!-- Container Detail -->
+    <string name="detail_isolated_hint">使用独立的系统文件</string>
+    <string name="detail_calculating">计算中…</string>
+    <string name="detail_btn_repair">修复配置</string>
+    <string name="detail_btn_stop">停止容器</string>
+    <string name="detail_row_gpu">图形与渲染</string>
+    <string name="detail_row_display">显示与缩放</string>
+    <string name="detail_row_network">软件源与网络</string>
+    <string name="detail_network_shared">与 Android 共享网络</string>
+    <string name="detail_network_ubuntu">%1$s · 共享 Android 网络</string>
+    <string name="detail_row_logs">日志与诊断</string>
+    <string name="detail_row_logs_sub">session · gpu · logcat · crash</string>
+    <string name="detail_row_logs_sub_cli">shell · logcat · crash</string>
+    <string name="detail_row_shell">root Shell</string>
+    <string name="detail_row_shell_sub">用命令行直接操作此容器</string>
+    <string name="detail_row_storage">存储与隔离路径</string>
+    <string name="detail_menu_rename">重命名</string>
+    <string name="detail_menu_clone">克隆容器</string>
+    <string name="detail_menu_delete">删除容器</string>
+    <string name="detail_rename_title">重命名容器</string>
+    <string name="detail_delete_title">删除容器「%1$s」？</string>
+    <string name="detail_delete_msg">这将永久删除该容器的独立文件系统与配置，且不影响其他容器。此操作不可撤销。</string>
+    <string name="detail_repair_done">容器配置已修复，下次启动生效</string>
+    <string name="detail_restart_hint">已保存，重启该容器桌面后生效</string>
+    <string name="detail_stopping">正在停止容器…</string>
+    <string name="detail_storage_msg">独立目录：\n%1$s\n\n当前占用：%2$s\n\n每个容器拥有独立的 /root、/etc、/tmp 与通信 Socket，不会与其他容器相互污染。</string>
+    <string name="detail_clean_tmp_log">清理临时日志</string>
+    <string name="detail_clean_tmp_done">已清理容器临时日志</string>
+
+    <!-- Create Container Wizard -->
+    <string name="wizard_step1_title">选择系统来源</string>
+    <string name="wizard_step1_subtitle">每个容器都是独立的 Linux 环境，文件系统互不污染。</string>
+    <string name="wizard_src_download">在线下载发行版</string>
+    <string name="wizard_src_download_sub">直接从镜像源获取 Ubuntu / Alpine</string>
+    <string name="wizard_src_local">导入本地镜像包</string>
+    <string name="wizard_src_local_sub">选择 .tar.zst / .tar.gz（Debian、Deepin 等）</string>
+    <string name="wizard_src_clone">克隆已有容器</string>
+    <string name="wizard_src_clone_sub">完整复制已有容器到新的独立区域</string>
+    <string name="wizard_src_clone_empty">需至少先创建一个容器后可用</string>
+    <string name="wizard_step2_dl_title">选择发行版与桌面</string>
+    <string name="wizard_step2_dl_sub">官方镜像源校验 SHA-256 后安装到独立目录。</string>
+    <string name="wizard_step2_local_title">导入本地镜像包</string>
+    <string name="wizard_step2_local_sub">支持 Debian、Deepin、Ubuntu、Alpine 等 rootfs 归档。</string>
+    <string name="wizard_step2_clone_title">选择克隆源容器</string>
+    <string name="wizard_step2_clone_sub">完整复制文件系统，生成全新的隔离 ID 与配置。</string>
+    <string name="wizard_preset_kde_sub">现代类 Windows 桌面体验 · 需约 6.2 GB 空间</string>
+    <string name="wizard_preset_xfce_sub">轻量流畅经典桌面 · 需约 4.1 GB 空间</string>
+    <string name="wizard_preset_alpine_sub">极速轻量终端容器 · 仅需约 3 MB 下载</string>
+    <string name="wizard_mirror_label">下载镜像源</string>
+    <string name="wizard_pick_file_title">点击选择本地镜像包</string>
+    <string name="wizard_pick_file_sub">支持 .tar.zst / .tar.gz / .tar rootfs 归档</string>
+    <string name="wizard_pick_file_repick">点击可重新选择文件</string>
+    <string name="wizard_distro_tag">发行版标签</string>
+    <string name="wizard_distro_custom">自定义</string>
+    <string name="wizard_env_type">环境类型</string>
+    <string name="wizard_env_auto">自动检测</string>
+    <string name="wizard_env_cli">仅终端</string>
+    <string name="wizard_step3_title">命名与独立配置</string>
+    <string name="wizard_step3_sub">为这个容器设置名称与默认图形参数。</string>
+    <string name="wizard_name_hint">容器名称</string>
+    <string name="wizard_gpu_label">图形渲染模式</string>
+    <string name="wizard_gpu_zink">硬件 Vulkan</string>
+    <string name="wizard_gpu_safe">同步兼容</string>
+    <string name="wizard_gpu_sw">软件应急</string>
+    <string name="wizard_scale_label">显示缩放</string>
+    <string name="wizard_scale_auto">自动适配</string>
+    <string name="wizard_scale_15x">1.5x 均衡</string>
+    <string name="wizard_scale_2x">2x 高清</string>
+    <string name="wizard_isolation_title">隔离路径与可用空间</string>
+    <string name="wizard_step4_creating">正在创建独立容器…</string>
+    <string name="wizard_step4_preparing">正在准备文件系统目录</string>
+    <string name="wizard_step4_done">容器已就绪</string>
+    <string name="wizard_step4_cancelled">已取消</string>
+    <string name="wizard_step4_failed">创建失败</string>
+    <string name="wizard_next">下一步</string>
+    <string name="wizard_start_create">开始创建</string>
+    <string name="wizard_launch_now">立即启动</string>
+    <string name="wizard_back_hub">返回容器列表</string>
+    <string name="wizard_cancel">取消</string>
+
+    <!-- Desktop & Shell -->
+    <string name="desktop_back_return">返回容器列表（后台运行）</string>
+    <string name="desktop_back_menu">打开控制菜单</string>
+    <string name="desktop_back_stop">停止容器并返回</string>
+    <string name="desktop_back_continue">继续使用</string>
+    <string name="desktop_no_container">未找到可启动的桌面容器</string>
+    <string name="desktop_splash_starting">正在启动 %1$s…</string>
+    <string name="desktop_splash_wayland">正在启动 Wayland / GPU…</string>
+    <string name="desktop_splash_loading">正在加载 Linux 桌面…</string>
+    <string name="desktop_splash_kde">正在进入 KDE 桌面…</string>
+    <string name="desktop_splash_xfce">正在进入 XFCE 桌面…</string>
+    <string name="desktop_exited">%1$s 桌面已退出 (%2$d)</string>
+    <string name="desktop_start_failed">启动 %1$s 失败</string>
+    <string name="desktop_dp_hint">连接 USB-C / DP 外接显示器后可自动扩展桌面</string>
+    <string name="shell_no_container">未找到可用容器，请先创建</string>
+    <string name="shell_isolation_sub">隔离路径：containers/%1$s/rootfs</string>
+</resources>

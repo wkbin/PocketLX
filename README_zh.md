@@ -5,8 +5,8 @@
 <h1 align="center">PocketLX</h1>
 
 <p align="center">
-  <strong>免 Root、无虚拟机的 Android 多容器 Linux 掌上工作站</strong><br/>
-  基于进程内 <code>seccomp-bpf</code> 系统调用重写、自定义 <code>-nostdlib</code> ELF 加载器与原生 Vulkan / Mesa Zink 硬件加速，在 Android 上直接运行完整的 KDE Plasma / XFCE4 桌面与独立隔离的 Linux 发行版——无 VNC、无 PRoot、无 VM。
+  <strong>免 Root、无虚拟机在 Android 上运行 Linux 桌面与发行版：原生 ARM64 / x86_64 + 硬件 Vulkan/Zink 渲染，一个用户态 Linux 内核。</strong><br/>
+  支持多容器完全隔离（Ubuntu KDE/XFCE、Alpine、Debian/Deepin 本地导入），基于进程内 <code>seccomp-bpf</code> 系统调用重写与自定义 <code>-nostdlib</code> ELF 加载器——无 VNC、无 PRoot、无 VM。
 </p>
 
 <p align="center">

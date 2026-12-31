@@ -7,8 +7,12 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
+import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -16,8 +20,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -29,6 +35,7 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import io.github.wkbin.pocketlx.container.ContainerAdapter
 import io.github.wkbin.pocketlx.container.ContainerDetailActivity
 import io.github.wkbin.pocketlx.container.ContainerRuntimeManager
@@ -38,13 +45,21 @@ import io.github.wkbin.pocketlx.container.LinuxContainer
 import io.github.wkbin.pocketlx.desktop.DesktopActivity
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
+import io.github.wkbin.pocketlx.onboarding.ReadinessChecker
 import io.github.wkbin.pocketlx.rootfs.GuestArch
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
+import io.github.wkbin.pocketlx.settings.AppLanguage
 import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.shell.ContainerShellActivity
+import io.github.wkbin.pocketlx.update.AppUpdateChecker
+import io.github.wkbin.pocketlx.update.AppUpdater
+import io.github.wkbin.pocketlx.update.ReleaseInfo
+import io.github.wkbin.pocketlx.update.UpdateCheckResult
 import java.io.File
+import java.io.InterruptedIOException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -54,9 +69,13 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val TAB_CONTAINERS = "containers"
         const val TAB_SETTINGS = "settings"
+        const val QQ_GROUP_NUMBER = "338110558"
 
         @Volatile
         private var hasAutoStartedInProcess = false
+
+        @Volatile
+        private var hasCheckedUpdateInProcess = false
     }
 
     private lateinit var containerStore: ContainerStore
@@ -74,19 +93,28 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tabSettings: LinearLayout
     private lateinit var tvHubBrandVersion: TextView
+    private lateinit var rowCheckUpdate: LinearLayout
+    private lateinit var tvUpdateStatus: TextView
+    private lateinit var switchAutoCheckUpdate: MaterialSwitch
     private lateinit var switchAutoStartLast: MaterialSwitch
     private lateinit var toggleMenuTrigger: MaterialButtonToggleGroup
     private lateinit var btnTriggerThreeFinger: MaterialButton
     private lateinit var btnTriggerButton: MaterialButton
     private lateinit var btnTriggerBoth: MaterialButton
+    private lateinit var rowAppLanguage: LinearLayout
+    private lateinit var tvAppLanguageValue: TextView
     private lateinit var rowDefaultMirror: LinearLayout
     private lateinit var tvDefaultMirrorValue: TextView
     private lateinit var switchGlobalVerboseLog: MaterialSwitch
     private lateinit var rowGlobalDiagnostics: LinearLayout
     private lateinit var tvGlobalCrashSummary: TextView
+    private lateinit var rowQqGroup: LinearLayout
     private lateinit var bottomNavHub: BottomNavigationView
 
     private var suppressSettingsListeners = false
+    private var checkingUpdate = false
+    private var pendingInstallApkFile: File? = null
+    private var activeDownloadDialog: AlertDialog? = null
 
     private val runtimeListener: () -> Unit = {
         runOnUiThread {
@@ -101,6 +129,18 @@ class MainActivity : AppCompatActivity() {
         val launchId = result.data?.getStringExtra(CreateContainerActivity.EXTRA_LAUNCH_CONTAINER_ID)
         if (!launchId.isNullOrBlank()) {
             containerStore.getContainer(launchId)?.let { launchContainer(it) }
+        }
+    }
+
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val pending = pendingInstallApkFile ?: return@registerForActivityResult
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = null
+            launchApkInstaller(pending)
+        } else {
+            Toast.makeText(this, "未授予“安装未知应用”权限，请授权后重试", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -136,6 +176,15 @@ class MainActivity : AppCompatActivity() {
         ContainerRuntimeManager.addListener(runtimeListener)
         refreshContainers()
         refreshGlobalSettingsUi()
+
+        // Silent one-shot GitHub Release update check on cold launch
+        if (savedInstanceState == null &&
+            !hasCheckedUpdateInProcess &&
+            PocketLxSettings.isAutoCheckUpdatesEnabled(this)
+        ) {
+            hasCheckedUpdateInProcess = true
+            checkUpdates(manual = false)
+        }
 
         // Optional auto-start of last container: keep MainActivity in back stack so pressing Back
         // ALWAYS returns to the Container Hub where auto-start can be turned off.
@@ -194,16 +243,22 @@ class MainActivity : AppCompatActivity() {
 
         tabSettings = findViewById(R.id.tabSettings)
         tvHubBrandVersion = findViewById(R.id.tvHubBrandVersion)
+        rowCheckUpdate = findViewById(R.id.rowCheckUpdate)
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
+        switchAutoCheckUpdate = findViewById(R.id.switchAutoCheckUpdate)
         switchAutoStartLast = findViewById(R.id.switchAutoStartLast)
         toggleMenuTrigger = findViewById(R.id.toggleMenuTrigger)
         btnTriggerThreeFinger = findViewById(R.id.btnTriggerThreeFinger)
         btnTriggerButton = findViewById(R.id.btnTriggerButton)
         btnTriggerBoth = findViewById(R.id.btnTriggerBoth)
+        rowAppLanguage = findViewById(R.id.rowAppLanguage)
+        tvAppLanguageValue = findViewById(R.id.tvAppLanguageValue)
         rowDefaultMirror = findViewById(R.id.rowDefaultMirror)
         tvDefaultMirrorValue = findViewById(R.id.tvDefaultMirrorValue)
         switchGlobalVerboseLog = findViewById(R.id.switchGlobalVerboseLog)
         rowGlobalDiagnostics = findViewById(R.id.rowGlobalDiagnostics)
         tvGlobalCrashSummary = findViewById(R.id.tvGlobalCrashSummary)
+        rowQqGroup = findViewById(R.id.rowQqGroup)
         bottomNavHub = findViewById(R.id.bottomNavHub)
     }
 
@@ -261,7 +316,14 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "0.1.0"
-        tvHubBrandVersion.text = "版本 $versionName · ${GuestArch.host().debianArch}"
+        tvHubBrandVersion.text = getString(R.string.hub_brand_version, versionName, GuestArch.host().debianArch)
+
+        rowCheckUpdate.setOnClickListener { checkUpdates(manual = true) }
+
+        switchAutoCheckUpdate.setOnCheckedChangeListener { _, checked ->
+            if (suppressSettingsListeners) return@setOnCheckedChangeListener
+            PocketLxSettings.setAutoCheckUpdatesEnabled(this, checked)
+        }
 
         switchAutoStartLast.setOnCheckedChangeListener { _, checked ->
             if (suppressSettingsListeners) return@setOnCheckedChangeListener
@@ -280,12 +342,13 @@ class MainActivity : AppCompatActivity() {
             if (trigger == DesktopMenuTrigger.THREE_FINGER) {
                 Toast.makeText(
                     this,
-                    "已切换为三指轻触屏幕呼出桌面菜单（按返回键也可呼出）",
+                    getString(R.string.settings_trigger_three_finger_toast),
                     Toast.LENGTH_SHORT
                 ).show()
             }
         }
 
+        rowAppLanguage.setOnClickListener { showLanguagePickerDialog() }
         rowDefaultMirror.setOnClickListener { showMirrorPickerDialog() }
 
         switchGlobalVerboseLog.setOnCheckedChangeListener { _, checked ->
@@ -294,6 +357,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         rowGlobalDiagnostics.setOnClickListener { showGlobalDiagnosticsDialog() }
+        rowQqGroup.setOnClickListener { openQqGroup() }
     }
 
     private fun styleMenuTriggerButtons(active: DesktopMenuTrigger) {
@@ -335,9 +399,9 @@ class MainActivity : AppCompatActivity() {
 
         val runningCount = ContainerRuntimeManager.countRunning(list.map { it.id })
         tvContainersSubtitle.text = when {
-            list.isEmpty() -> "共 0 个，点击右下角创建"
-            runningCount == 0 -> "共 ${list.size} 个，均已停止"
-            else -> "共 ${list.size} 个，$runningCount 个运行中"
+            list.isEmpty() -> getString(R.string.hub_count_empty)
+            runningCount == 0 -> getString(R.string.hub_count_all_stopped, list.size)
+            else -> getString(R.string.hub_count_running, list.size, runningCount)
         }
 
         val isEmpty = list.isEmpty()
@@ -347,6 +411,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshGlobalSettingsUi() {
         suppressSettingsListeners = true
+        switchAutoCheckUpdate.isChecked = PocketLxSettings.isAutoCheckUpdatesEnabled(this)
         switchAutoStartLast.isChecked = PocketLxSettings.isAutoStartLastContainerEnabled(this)
         val trigger = PocketLxSettings.getDesktopMenuTrigger(this)
         when (trigger) {
@@ -361,25 +426,53 @@ class MainActivity : AppCompatActivity() {
         val mirrorId = OnboardingPrefs.getSelectedImageMirrorId(this)
         val preset = MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS.firstOrNull { it.id == mirrorId }
             ?: MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS.first()
-        tvDefaultMirrorValue.text = preset.displayNameZh
+        tvDefaultMirrorValue.text = preset.localizedName(this)
+
+        tvAppLanguageValue.text = when (PocketLxSettings.getAppLanguage(this)) {
+            AppLanguage.SYSTEM -> getString(R.string.settings_language_system)
+            AppLanguage.ZH -> getString(R.string.settings_language_zh)
+            AppLanguage.EN -> getString(R.string.settings_language_en)
+        }
 
         val exitSummary = DiagnosticsExporter.getRecentExitSummary(this)
-        tvGlobalCrashSummary.text = exitSummary.badgeText
+        tvGlobalCrashSummary.text = if (PocketLxSettings.isChineseLocale(this)) {
+            exitSummary.badgeText
+        } else {
+            if (exitSummary.hasCrash) "Recent abnormal exit detected" else "Healthy · no recent crashes"
+        }
+    }
+
+    private fun showLanguagePickerDialog() {
+        val langs = AppLanguage.entries
+        val labels = arrayOf(
+            getString(R.string.settings_language_system),
+            getString(R.string.settings_language_zh),
+            getString(R.string.settings_language_en)
+        )
+        val currentIdx = langs.indexOf(PocketLxSettings.getAppLanguage(this)).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_language_title)
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                PocketLxSettings.setAppLanguage(this, langs[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
     }
 
     private fun showMirrorPickerDialog() {
         val mirrors = MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS
-        val labels = mirrors.map { it.displayNameZh }.toTypedArray()
+        val labels = mirrors.map { it.localizedName(this) }.toTypedArray()
         val currentId = OnboardingPrefs.getSelectedImageMirrorId(this)
         val currentIdx = mirrors.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)
-            .setTitle("默认下载镜像源")
+            .setTitle(R.string.settings_default_mirror)
             .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
                 OnboardingPrefs.setSelectedImageMirrorId(this, mirrors[which].id)
                 refreshGlobalSettingsUi()
                 dialog.dismiss()
             }
-            .setNegativeButton("取消", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
@@ -391,15 +484,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showGlobalDiagnosticsDialog() {
-        val summary = DiagnosticsExporter.getRecentExitSummary(this)
         val actions = arrayOf(
-            "查看与复制日志",
-            "分享诊断文件",
-            "清理旧日志",
-            "前往 GitHub 反馈"
+            getString(R.string.settings_diag_view_copy),
+            getString(R.string.settings_diag_share),
+            getString(R.string.settings_diag_clear),
+            getString(R.string.settings_diag_issue)
         )
         MaterialAlertDialogBuilder(this)
-            .setTitle("诊断与崩溃日志")
+            .setTitle(R.string.settings_diagnostics_entry)
             .setItems(actions) { _, which ->
                 when (which) {
                     0 -> exportAndHandleDiagnostics(preview = true)
@@ -408,8 +500,7 @@ class MainActivity : AppCompatActivity() {
                     3 -> DiagnosticsExporter.openGitHubIssue(this)
                 }
             }
-            .setNeutralButton(summary.badgeText.take(18), null)
-            .setNegativeButton("关闭", null)
+            .setNegativeButton(R.string.action_close, null)
             .show()
     }
 
@@ -440,15 +531,15 @@ class MainActivity : AppCompatActivity() {
                         setPadding(dp16, dp16, dp16, dp16)
                     }
                     MaterialAlertDialogBuilder(this)
-                        .setTitle("诊断日志预览")
+                        .setTitle(R.string.settings_diag_preview_title)
                         .setView(ScrollView(this).apply { addView(tv) })
-                        .setPositiveButton("分享文件") { _, _ -> DiagnosticsExporter.shareBundle(this, file) }
-                        .setNeutralButton("复制全部") { _, _ ->
+                        .setPositiveButton(R.string.action_share) { _, _ -> DiagnosticsExporter.shareBundle(this, file) }
+                        .setNeutralButton(R.string.action_copy) { _, _ ->
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             cm?.setPrimaryClip(ClipData.newPlainText("PocketLX Diagnostics", text))
-                            Toast.makeText(this, "已复制诊断日志", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, R.string.settings_diag_copied, Toast.LENGTH_SHORT).show()
                         }
-                        .setNegativeButton("关闭", null)
+                        .setNegativeButton(R.string.action_close, null)
                         .show()
                 }.onFailure { err ->
                     Toast.makeText(this, "生成诊断日志失败：${err.message}", Toast.LENGTH_LONG).show()
@@ -465,7 +556,7 @@ class MainActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 Toast.makeText(
                     this,
-                    if (cleared > 0) "已清理 $cleared 项旧日志" else "暂无可清理的旧日志",
+                    if (cleared > 0) getString(R.string.settings_diag_cleared, cleared) else getString(R.string.settings_diag_clear_empty),
                     Toast.LENGTH_SHORT
                 ).show()
                 refreshGlobalSettingsUi()
@@ -494,7 +585,196 @@ class MainActivity : AppCompatActivity() {
         refreshGlobalSettingsUi()
     }
 
+    private fun openQqGroup() {
+        val qqUri =
+            "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=$QQ_GROUP_NUMBER&card_type=group&source=qrcode".toUri()
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, qqUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("PocketLX QQ Group", QQ_GROUP_NUMBER))
+            Toast.makeText(this, getString(R.string.settings_qq_not_found, QQ_GROUP_NUMBER), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun currentAppVersionName(): String {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.1.0-m1"
+    }
+
+    private fun checkUpdates(manual: Boolean) {
+        if (checkingUpdate) {
+            if (manual) Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        checkingUpdate = true
+        val currentVersion = currentAppVersionName()
+        if (manual) {
+            tvUpdateStatus.text = getString(R.string.settings_check_update_checking)
+        }
+        executor.execute {
+            val result = AppUpdateChecker.checkForUpdate(currentVersion)
+            runOnUiThread {
+                checkingUpdate = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        tvUpdateStatus.text = getString(R.string.settings_check_update_found, result.release.versionName)
+                        showUpdateAvailableDialog(result.release, currentVersion)
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        tvUpdateStatus.text = getString(R.string.settings_check_update_latest, currentVersion)
+                        if (manual) {
+                            Toast.makeText(this, getString(R.string.settings_check_update_latest_toast, currentVersion), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        tvUpdateStatus.text = getString(R.string.settings_check_update_failed, result.message)
+                        if (manual) {
+                            Toast.makeText(this, getString(R.string.settings_check_update_failed, result.message), Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(release: ReleaseInfo, currentVersion: String) {
+        val sizeText = if (release.apkSizeBytes > 0L) {
+            ReadinessChecker.formatBytes(release.apkSizeBytes)
+        } else "—"
+        val notes = release.changelog.ifBlank { "" }.take(800)
+        val msg = "v$currentVersion → ${release.tagName} ($sizeText)\n\n$notes".trim()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.settings_update_dialog_title, release.tagName))
+            .setMessage(msg)
+            .setPositiveButton(R.string.settings_update_dialog_now) { _, _ -> startInAppUpdateDownload(release) }
+            .setNeutralButton(R.string.settings_update_dialog_page) { _, _ ->
+                if (release.htmlUrl.isNotBlank()) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, release.htmlUrl.toUri())) }
+                }
+            }
+            .setNegativeButton(R.string.settings_update_dialog_later, null)
+            .show()
+    }
+
+    private fun startInAppUpdateDownload(release: ReleaseInfo) {
+        val cancelFlag = AtomicBoolean(false)
+        val d = resources.displayMetrics.density
+        val padH = (22f * d).toInt()
+        val padV = (14f * d).toInt()
+
+        val progressBar = LinearProgressIndicator(this).apply {
+            max = 100
+            progress = 0
+            trackCornerRadius = (4f * d).toInt()
+            trackThickness = (6f * d).toInt()
+            setIndicatorColor(ContextCompat.getColor(this@MainActivity, R.color.m3_primary_pill))
+            trackColor = ContextCompat.getColor(this@MainActivity, R.color.progress_track)
+        }
+        val tvStats = TextView(this).apply {
+            text = getString(R.string.settings_update_connecting)
+            textSize = 13f
+            gravity = Gravity.START
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+            setPadding(0, (12f * d).toInt(), 0, 0)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, padV)
+            addView(progressBar)
+            addView(tvStats)
+        }
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.settings_update_downloading, release.tagName))
+            .setView(container)
+            .setCancelable(false)
+            .setNegativeButton(R.string.action_cancel) { dlg, _ ->
+                cancelFlag.set(true)
+                dlg.dismiss()
+            }
+            .create()
+        activeDownloadDialog?.dismiss()
+        activeDownloadDialog = dialog
+        dialog.show()
+
+        val preferredMirror = OnboardingPrefs.getSelectedImageMirrorId(this)
+        executor.execute {
+            val result = runCatching {
+                AppUpdater.downloadReleaseApk(
+                    context = applicationContext,
+                    release = release,
+                    preferredMirrorId = preferredMirror,
+                    isCancelled = { cancelFlag.get() },
+                    onProgress = { downloaded, total, bps ->
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                            if (total > 0L) {
+                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                progressBar.isIndeterminate = false
+                                progressBar.progress = pct
+                                val speed = if (bps > 0L) " · ${ReadinessChecker.formatBytes(bps)}/s" else ""
+                                tvStats.text = "${ReadinessChecker.formatBytes(downloaded)} / ${ReadinessChecker.formatBytes(total)} ($pct%)$speed"
+                            } else {
+                                progressBar.isIndeterminate = true
+                                tvStats.text = "已下载 ${ReadinessChecker.formatBytes(downloaded)}"
+                            }
+                        }
+                    }
+                )
+            }
+            runOnUiThread {
+                if (activeDownloadDialog === dialog) activeDownloadDialog = null
+                if (dialog.isShowing) dialog.dismiss()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { apkFile ->
+                    requestInstallOrLaunch(apkFile)
+                }.onFailure { err ->
+                    if (err !is InterruptedIOException) {
+                        Toast.makeText(this, err.message ?: "下载更新失败", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requestInstallOrLaunch(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = apkFile
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.settings_update_install_perm_title)
+                .setMessage(R.string.settings_update_install_perm_msg)
+                .setPositiveButton(R.string.settings_update_install_perm_go) { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        "package:$packageName".toUri()
+                    )
+                    unknownSourcesLauncher.launch(intent)
+                }
+                .setNegativeButton(R.string.action_cancel, null)
+                .show()
+            return
+        }
+        launchApkInstaller(apkFile)
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        runCatching {
+            startActivity(AppUpdater.createInstallIntent(this, apkFile))
+        }.onFailure { err ->
+            Toast.makeText(this, "无法调起安装器：${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onDestroy() {
+        activeDownloadDialog?.dismiss()
+        activeDownloadDialog = null
         ContainerRuntimeManager.removeListener(runtimeListener)
         executor.shutdownNow()
         super.onDestroy()

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_title">PocketLX</string>
+    <string name="onboarding_step_default">第 1 / 3 步</string>
+    <string name="onboarding_step_format">第 %1$d / %2$d 步 · %3$s</string>
+    <string name="onboarding_diagnostics_btn">诊断</string>
+
+    <string name="step1_name">欢迎使用</string>
+    <string name="step2_name">安装系统</string>
+    <string name="step3_name">准备完成</string>
+
+    <string name="step1_hero_title">PocketLX</string>
+    <string name="step1_hero_subtitle">手机上的原生 Linux 桌面</string>
+    <string name="step1_card_title">环境检查</string>
+    <string name="step1_checking">正在检测设备与 GPU…</string>
+    <string name="step1_recheck">重试</string>
+    <string name="step1_details_show">详情 ▾</string>
+    <string name="step1_details_hide">收起 ▴</string>
+    <string name="step1_continue">开始安装</string>
+    <string name="step1_continue_installed">进入桌面</string>
+
+    <string name="step2_desktop_xfce_title">XFCE</string>
+    <string name="step2_desktop_xfce_badge">推荐</string>
+    <string name="step2_desktop_xfce_desc">轻量流畅 · ~530 MB</string>
+    <string name="step2_desktop_kde_title">KDE Plasma</string>
+    <string name="step2_desktop_kde_badge">现代</string>
+    <string name="step2_desktop_kde_desc">类 Windows · ~1.0 GB</string>
+    <string name="step3_card_title">选择并安装桌面</string>
+    <string name="step3_source_placeholder">正在优选下载源…</string>
+    <string name="step3_stage_idle">点击下方按钮开始安装</string>
+    <string name="step3_percent_default">0%</string>
+    <string name="step3_speed_default">0.0 MB/s</string>
+    <string name="step3_eta_default">预计 --</string>
+    <string name="step3_bytes_default">0 MB / --</string>
+    <string name="step3_start_install">开始安装</string>
+    <string name="step3_reinstall">重新安装</string>
+    <string name="step3_cancel">暂停</string>
+    <string name="step3_error_title">安装中断</string>
+    <string name="step3_retry">重试下载</string>
+    <string name="step3_switch_mirror">切换下载源</string>
+    <string name="step3_import_local">导入本地镜像</string>
+    <string name="step3_export_diag">导出诊断</string>
+    <string name="step3_use_alpine">改用命令行模式</string>
+    <string name="step3_continue">下一步</string>
+
+    <string name="step2_toggle_show">下载源与本地导入 ▾</string>
+    <string name="step2_toggle_hide">下载源与本地导入 ▴</string>
+    <string name="step2_image_title">系统镜像下载源</string>
+    <string name="step2_image_subtitle">将自动测速并优选最快镜像。</string>
+    <string name="step2_probe_btn">重新测速</string>
+    <string name="step2_probing">正在测速优选镜像…</string>
+    <string name="step2_mirror_gh_proxy">国内加速 (gh-proxy.com)</string>
+    <string name="step2_mirror_ghfast">国内加速 (ghfast.top)</string>
+    <string name="step2_mirror_github">全球直连 (GitHub)</string>
+    <string name="step2_mirror_custom">自定义镜像链接</string>
+    <string name="step2_custom_url_hint">https://example.com/ubuntu-24.04-xfce-arm64.tar.zst</string>
+    <string name="step2_apt_title">Ubuntu 软件源 (APT)</string>
+    <string name="step2_apt_subtitle">安装桌面软件时的下载加速源。</string>
+    <string name="step2_apt_tuna">清华 TUNA（国内推荐）</string>
+    <string name="step2_apt_ustc">中科大 USTC</string>
+    <string name="step2_apt_aliyun">阿里云镜像</string>
+    <string name="step2_apt_official">Ubuntu 官方源（海外）</string>
+    <string name="step2_offline_title">离线安装 / 电脑传输</string>
+    <string name="step2_copy_link">复制下载链接</string>
+    <string name="step2_import_local">导入本地 .tar.zst</string>
+    <string name="step2_back">上一步</string>
+
+    <string name="step5_ready_title">准备就绪</string>
+    <string name="step5_ready_subtitle">点击下方进入全屏 Linux 桌面</string>
+    <string name="step5_launch_ubuntu">进入桌面</string>
+    <string name="step5_launch_alpine">命令行模式</string>
+    <string name="step5_ubuntu_missing_hint">尚未安装桌面，可返回安装或进入命令行。</string>
+</resources>

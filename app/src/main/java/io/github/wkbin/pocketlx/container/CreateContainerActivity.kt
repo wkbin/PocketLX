@@ -138,9 +138,9 @@ class CreateContainerActivity : AppCompatActivity() {
     ) { uri ->
         if (uri != null) {
             pickedArchiveUri = uri
-            pickedArchiveLabel = queryDisplayName(uri) ?: "已选择本地镜像包"
+            pickedArchiveLabel = queryDisplayName(uri) ?: getString(R.string.wizard_pick_file_title)
             tvPickedFileTitle.text = pickedArchiveLabel
-            tvPickedFileSub.text = "点击可重新选择文件"
+            tvPickedFileSub.text = getString(R.string.wizard_pick_file_repick)
         }
     }
 
@@ -335,7 +335,7 @@ class CreateContainerActivity : AppCompatActivity() {
 
         if (existingContainers.isEmpty()) {
             cardSrcClone.alpha = 0.5f
-            tvSrcCloneSub.text = "需至少先创建一个容器后可用"
+            tvSrcCloneSub.text = getString(R.string.wizard_src_clone_empty)
         }
         updateMirrorLabel()
     }
@@ -414,17 +414,17 @@ class CreateContainerActivity : AppCompatActivity() {
         groupStep2Clone.visibility = if (sourceType == SourceType.CLONE) View.VISIBLE else View.GONE
         when (sourceType) {
             SourceType.DOWNLOAD -> {
-                tvStep2Title.text = "选择发行版与桌面"
-                tvStep2Subtitle.text = "官方镜像源校验 SHA-256 后安装到独立目录。"
+                tvStep2Title.text = getString(R.string.wizard_step2_dl_title)
+                tvStep2Subtitle.text = getString(R.string.wizard_step2_dl_sub)
                 renderOnlinePresets()
             }
             SourceType.LOCAL_ARCHIVE -> {
-                tvStep2Title.text = "导入本地镜像包"
-                tvStep2Subtitle.text = "支持 Debian、Deepin、Ubuntu、Alpine 等 rootfs 归档。"
+                tvStep2Title.text = getString(R.string.wizard_step2_local_title)
+                tvStep2Subtitle.text = getString(R.string.wizard_step2_local_sub)
             }
             SourceType.CLONE -> {
-                tvStep2Title.text = "选择克隆源容器"
-                tvStep2Subtitle.text = "完整复制文件系统，生成全新的隔离 ID 与配置。"
+                tvStep2Title.text = getString(R.string.wizard_step2_clone_title)
+                tvStep2Subtitle.text = getString(R.string.wizard_step2_clone_sub)
                 renderCloneList()
             }
         }
@@ -448,7 +448,7 @@ class CreateContainerActivity : AppCompatActivity() {
             val badge = row.findViewById<TextView>(R.id.tvPreviewBadge)
             val dock = row.findViewById<View>(R.id.viewPreviewDock)
             row.findViewById<TextView>(R.id.tvContainerName).text = c.name
-            row.findViewById<TextView>(R.id.tvContainerMeta).text = c.subtitleText()
+            row.findViewById<TextView>(R.id.tvContainerMeta).text = c.localizedSubtitle(this)
             row.findViewById<MaterialButton>(R.id.btnContainerAction).visibility = View.GONE
             ContainerPreviewHelper.bindPreview(this, c, iv, badge, dock)
             highlightCard(card, cloneSourceId == c.id)
@@ -482,8 +482,7 @@ class CreateContainerActivity : AppCompatActivity() {
         etContainerName.setText(defaultName)
         groupStep3Graphics.visibility = if (hasDesktop) View.VISIBLE else View.GONE
         val avail = ReadinessChecker.formatBytes(rootfsManager.getAvailableStorageBytes())
-        tvWizardIsolationSummary.text =
-            "目录：files/containers/$pendingNewId/rootfs\n可用空间：$avail"
+        tvWizardIsolationSummary.text = "files/containers/$pendingNewId/rootfs\n$avail"
     }
 
     private fun selectedGpuMode(): GpuRenderMode = when (chipGroupWizardGpu.checkedChipId) {
@@ -506,8 +505,8 @@ class CreateContainerActivity : AppCompatActivity() {
         layoutWizardDoneActions.visibility = View.GONE
         progressWizardCircular.isIndeterminate = true
         progressWizardInstall.progress = 0
-        tvStep4Title.text = "正在创建独立容器…"
-        tvStep4Stage.text = "正在初始化隔离目录…"
+        tvStep4Title.text = getString(R.string.wizard_step4_creating)
+        tvStep4Stage.text = getString(R.string.wizard_step4_preparing)
         tvStep4Stats.text = ""
 
         val containerId = pendingNewId.ifBlank { ContainerStore.generateContainerId(ContainerDistro.CUSTOM) }
@@ -637,14 +636,22 @@ class CreateContainerActivity : AppCompatActivity() {
                     progressWizardCircular.isIndeterminate = false
                     progressWizardCircular.progress = 100
                     progressWizardInstall.progress = 100
-                    tvStep4Title.text = "容器已就绪"
-                    tvStep4Stage.text = "${created.name} · ${created.subtitleText()}\n已隔离于 containers/${created.id}/rootfs"
+                    tvStep4Title.text = getString(R.string.wizard_step4_done)
+                    tvStep4Stage.text = "${created.name} · ${created.localizedSubtitle(this)}\ncontainers/${created.id}/rootfs"
                     layoutWizardDoneActions.visibility = View.VISIBLE
                 }.onFailure { err ->
                     runCatching { containerStore.deleteContainer(containerId) }
-                    val msg = if (err is InterruptedIOException) "已取消创建" else "创建失败：${err.message}"
+                    val msg = if (err is InterruptedIOException) {
+                        getString(R.string.wizard_step4_cancelled)
+                    } else {
+                        "${getString(R.string.wizard_step4_failed)}: ${err.message}"
+                    }
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    tvStep4Title.text = if (err is InterruptedIOException) "已取消" else "创建失败"
+                    tvStep4Title.text = if (err is InterruptedIOException) {
+                        getString(R.string.wizard_step4_cancelled)
+                    } else {
+                        getString(R.string.wizard_step4_failed)
+                    }
                     tvStep4Stage.text = err.message ?: ""
                     progressWizardCircular.isIndeterminate = false
                     progressWizardCircular.progress = 0
@@ -657,24 +664,24 @@ class CreateContainerActivity : AppCompatActivity() {
 
     private fun showMirrorDialog() {
         val mirrors = MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS
-        val labels = mirrors.map { it.displayNameZh }.toTypedArray()
+        val labels = mirrors.map { it.localizedName(this) }.toTypedArray()
         val idx = mirrors.indexOfFirst { it.id == selectedMirrorId }.coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)
-            .setTitle("选择下载镜像源")
+            .setTitle(R.string.wizard_mirror_label)
             .setSingleChoiceItems(labels, idx) { dialog, which ->
                 selectedMirrorId = mirrors[which].id
                 OnboardingPrefs.setSelectedImageMirrorId(this, selectedMirrorId)
                 updateMirrorLabel()
                 dialog.dismiss()
             }
-            .setNegativeButton("取消", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
     private fun updateMirrorLabel() {
         val preset = MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS.firstOrNull { it.id == selectedMirrorId }
             ?: MirrorConfig.DEFAULT_DOWNLOAD_MIRRORS.first()
-        tvWizardMirrorValue.text = preset.displayNameZh
+        tvWizardMirrorValue.text = preset.localizedName(this)
     }
 
     private fun highlightCard(card: MaterialCardView, selected: Boolean) {

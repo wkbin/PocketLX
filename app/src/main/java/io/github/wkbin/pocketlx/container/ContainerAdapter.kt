@@ -58,7 +58,7 @@ class ContainerAdapter(
             } else {
                 ctx.getString(R.string.hub_status_stopped)
             }
-            tvMeta.text = "$statusWord · ${item.subtitleText()}"
+            tvMeta.text = "$statusWord · ${item.localizedSubtitle(ctx)}"
 
             if (running) {
                 viewDot.visibility = View.VISIBLE

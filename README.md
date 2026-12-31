@@ -5,8 +5,8 @@
 <h1 align="center">PocketLX</h1>
 
 <p align="center">
-  <strong>Rootless, zero-VM multi-container Linux workstation for Android.</strong><br/>
-  Run full KDE Plasma / XFCE4 desktops and isolated Linux distributions directly on Android via an in-process <code>seccomp-bpf</code> kernel layer, custom <code>-nostdlib</code> ELF loader, and hardware Vulkan / Mesa Zink rendering — no root, no VNC, no virtual machine.
+  <strong>Run Linux desktops &amp; distributions on Android without root or a virtual machine: ARM64 &amp; x86_64 natively with hardware Vulkan/Zink. A user-mode Linux kernel.</strong><br/>
+  Multi-container isolation (Ubuntu KDE/XFCE, Alpine, Debian/Deepin import) via an in-process <code>seccomp-bpf</code> syscall layer and custom <code>-nostdlib</code> ELF loader — no root, no VNC, no VM.
 </p>
 
 <p align="center">

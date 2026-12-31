@@ -864,9 +864,16 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         }
     }
 
+    private val isZh: Boolean
+        get() = io.github.wkbin.pocketlx.settings.PocketLxSettings.isChineseLocale(context)
+
     fun updateHudKeyMode(raw: Boolean) {
         if (!::keyModeBtn.isInitialized) return
-        keyModeBtn.text = if (raw) "按键:直通" else "按键:输入法"
+        keyModeBtn.text = if (isZh) {
+            if (raw) "按键:直通" else "按键:输入法"
+        } else {
+            if (raw) "Keys: Raw" else "Keys: IME"
+        }
         styleChip(keyModeBtn, raw)
     }
 
@@ -913,7 +920,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
         // Unobtrusive top-right floating pill handle (never blocks bottom XFCE panel)
         toggleDockBtn = TextView(context).apply {
-            text = "● 控制"
+            text = if (isZh) "● 控制" else "● Menu"
             setTextColor(0xFFFFFFFF.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             gravity = Gravity.CENTER
@@ -939,11 +946,11 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         }
         modeToggleBtn = createChipButton("") { toggleTouchMode() }
         updateModeToggleUi()
-        keyModeBtn = createChipButton("按键:输入法") { onKeyModeToggleRequested?.invoke() }
-        extDisplayBtn = createChipButton("外接屏") { onExternalDisplayClickRequested?.invoke() }
+        keyModeBtn = createChipButton(if (isZh) "按键:输入法" else "Keys: IME") { onKeyModeToggleRequested?.invoke() }
+        extDisplayBtn = createChipButton(if (isZh) "外接屏" else "Ext Display") { onExternalDisplayClickRequested?.invoke() }
 
         row1.addView(modeToggleBtn, marginEndLp(dp(6)))
-        row1.addView(createChipButton("输入法") {
+        row1.addView(createChipButton(if (isZh) "输入法" else "IME") {
             setDockExpanded(false)
             onImeToggleRequested?.invoke()
         }, marginEndLp(dp(6)))
@@ -961,9 +968,9 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row2.addView(createChipButton("左键") { sendMouseClick(InputBridge.BUTTON_PRIMARY) }, marginEndLp(dp(5)))
-        row2.addView(createChipButton("右键") { sendMouseClick(InputBridge.BUTTON_SECONDARY) }, marginEndLp(dp(5)))
-        row2.addView(createChipButton("中键") { sendMouseClick(InputBridge.BUTTON_TERTIARY) }, marginEndLp(dp(5)))
+        row2.addView(createChipButton(if (isZh) "左键" else "LMB") { sendMouseClick(InputBridge.BUTTON_PRIMARY) }, marginEndLp(dp(5)))
+        row2.addView(createChipButton(if (isZh) "右键" else "RMB") { sendMouseClick(InputBridge.BUTTON_SECONDARY) }, marginEndLp(dp(5)))
+        row2.addView(createChipButton(if (isZh) "中键" else "MMB") { sendMouseClick(InputBridge.BUTTON_TERTIARY) }, marginEndLp(dp(5)))
         row2.addView(createChipButton("Esc") { sendTapKey(KeycodeMap.KEY_ESC) }, marginEndLp(dp(5)))
         row2.addView(createChipButton("Tab") { sendTapKey(KeycodeMap.KEY_TAB) }, marginEndLp(dp(5)))
         btnCtrl = createChipButton("Ctrl") { toggleStickyCtrl() }
@@ -983,11 +990,11 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        row3.addView(createChipButton("终端") {
+        row3.addView(createChipButton(if (isZh) "终端" else "Shell") {
             setDockExpanded(false)
             onSwitchToTerminalRequested?.invoke()
         }, marginEndLp(dp(6)))
-        row3.addView(createChipButton("容器") {
+        row3.addView(createChipButton(if (isZh) "容器" else "Hub") {
             setDockExpanded(false)
             val hubCb = onReturnToHubRequested
             if (hubCb != null) {
@@ -996,15 +1003,15 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
                 onOpenSetupRequested?.invoke()
             }
         }, marginEndLp(dp(6)))
-        row3.addView(createChipButton("停止") {
+        row3.addView(createChipButton(if (isZh) "停止" else "Stop") {
             setDockExpanded(false)
             onStopContainerRequested?.invoke()
         }, marginEndLp(dp(6)))
-        row3.addView(createChipButton("诊断") {
+        row3.addView(createChipButton(if (isZh) "诊断" else "Logs") {
             setDockExpanded(false)
             onExportDiagnosticsRequested?.invoke()
         }, marginEndLp(dp(6)))
-        val btnCollapse = createChipButton("收起") { setDockExpanded(false) }
+        val btnCollapse = createChipButton(if (isZh) "收起" else "Hide") { setDockExpanded(false) }
         row3.addView(btnCollapse)
 
         val rowLp = LinearLayout.LayoutParams(
@@ -1100,7 +1107,11 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
     private fun updateModeToggleUi() {
         val isTrackpad = gestureProcessor.touchMode == InputTouchMode.TRACKPAD
-        modeToggleBtn.text = if (isTrackpad) "触控板" else "直触"
+        modeToggleBtn.text = if (isZh) {
+            if (isTrackpad) "触控板" else "直触"
+        } else {
+            if (isTrackpad) "Trackpad" else "Touch"
+        }
         styleChip(modeToggleBtn, isTrackpad)
     }
 

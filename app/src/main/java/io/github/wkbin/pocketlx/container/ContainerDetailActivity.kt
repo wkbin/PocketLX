@@ -169,7 +169,7 @@ class ContainerDetailActivity : AppCompatActivity() {
             val c = container ?: return@setOnClickListener
             if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
                 ContainerRuntimeManager.requestStopDesktop()
-                Toast.makeText(this, "正在停止容器…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.detail_stopping, Toast.LENGTH_SHORT).show()
             } else {
                 repairContainerConfig()
             }
@@ -193,7 +193,7 @@ class ContainerDetailActivity : AppCompatActivity() {
         val desktopRunning = ContainerRuntimeManager.isDesktopRunning(c.id)
 
         tvDetailTitle.text = c.name
-        tvDetailSubtitle.text = c.subtitleText()
+        tvDetailSubtitle.text = c.localizedSubtitle(this)
         ContainerPreviewHelper.bindPreview(this, c, ivDetailThumb, tvDetailPreviewBadge)
 
         tvDetailStatus.text = if (running) {
@@ -234,22 +234,20 @@ class ContainerDetailActivity : AppCompatActivity() {
             rowDetailNetwork.layoutParams = lp
         }
 
-        tvDetailLogsSub.text = if (hasDesktop) {
-            "session · gpu · logcat · crash"
-        } else {
-            "shell · logcat · crash"
-        }
+        tvDetailLogsSub.text = getString(
+            if (hasDesktop) R.string.detail_row_logs_sub else R.string.detail_row_logs_sub_cli
+        )
 
-        tvDetailGpuValue.text = c.gpuMode.titleZh
-        tvDetailScaleValue.text = c.uiScaleMode.titleZh
+        tvDetailGpuValue.text = c.gpuMode.localizedTitle(this)
+        tvDetailScaleValue.text = c.uiScaleMode.localizedTitle(this)
         val aptPreset = MirrorConfig.DEFAULT_APT_MIRRORS.firstOrNull { it.id == c.aptMirrorId }
             ?: MirrorConfig.DEFAULT_APT_MIRROR
         tvDetailNetworkValue.text = if (c.distro == ContainerDistro.UBUNTU) {
-            "${aptPreset.displayNameZh} · 共享 Android 网络"
+            getString(R.string.detail_network_ubuntu, aptPreset.localizedName(this))
         } else {
-            "与 Android 共享网络"
+            getString(R.string.detail_network_shared)
         }
-        val sizeText = if (cachedSizeBytes >= 0L) ReadinessChecker.formatBytes(cachedSizeBytes) else "计算中…"
+        val sizeText = if (cachedSizeBytes >= 0L) ReadinessChecker.formatBytes(cachedSizeBytes) else getString(R.string.detail_calculating)
         tvDetailSize.text = sizeText
         tvDetailStorageValue.text = "containers/${c.id}/rootfs · $sizeText"
     }
@@ -314,7 +312,7 @@ class ContainerDetailActivity : AppCompatActivity() {
                 btnDetailSecondary.isEnabled = true
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 res.onSuccess {
-                    Toast.makeText(this, "容器配置已修复，下次启动生效", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, R.string.detail_repair_done, Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->
                     Toast.makeText(this, "修复失败：${err.message}", Toast.LENGTH_LONG).show()
                 }
@@ -325,40 +323,40 @@ class ContainerDetailActivity : AppCompatActivity() {
     private fun showGpuModeDialog() {
         val c = container ?: return
         val modes = GpuRenderMode.entries
-        val labels = modes.map { "${it.titleZh}\n${it.subtitleZh}" }.toTypedArray()
+        val labels = modes.map { "${it.localizedTitle(this)}\n${it.localizedSubtitle(this)}" }.toTypedArray()
         val idx = modes.indexOf(c.gpuMode).coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)
-            .setTitle("图形与渲染（仅作用于此容器）")
+            .setTitle(R.string.detail_row_gpu)
             .setSingleChoiceItems(labels, idx) { dialog, which ->
                 val chosen = modes[which]
                 containerStore.updateContainer(c.id) { it.copy(gpuMode = chosen) }
                 bindContainer()
                 dialog.dismiss()
                 if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
-                    Toast.makeText(this, "已保存，重启该容器桌面后生效", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("取消", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
     private fun showUiScaleDialog() {
         val c = container ?: return
         val modes = UiScaleMode.entries
-        val labels = modes.map { it.titleZh }.toTypedArray()
+        val labels = modes.map { it.localizedTitle(this) }.toTypedArray()
         val idx = modes.indexOf(c.uiScaleMode).coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)
-            .setTitle("显示与缩放（仅作用于此容器）")
+            .setTitle(R.string.detail_row_display)
             .setSingleChoiceItems(labels, idx) { dialog, which ->
                 val chosen = modes[which]
                 containerStore.updateContainer(c.id) { it.copy(uiScaleMode = chosen) }
                 bindContainer()
                 dialog.dismiss()
                 if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
-                    Toast.makeText(this, "已保存，重启该容器桌面后生效", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("取消", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
@@ -366,17 +364,17 @@ class ContainerDetailActivity : AppCompatActivity() {
         val c = container ?: return
         if (c.distro != ContainerDistro.UBUNTU) {
             MaterialAlertDialogBuilder(this)
-                .setTitle("软件源与网络")
-                .setMessage("该容器与 Android 共享网络连接（DNS: 223.5.5.5 / 8.8.8.8）。\n\n非 Ubuntu 发行版的软件包源可在容器终端中按发行版规范配置。")
-                .setPositiveButton("确定", null)
+                .setTitle(R.string.detail_row_network)
+                .setMessage(R.string.detail_network_shared)
+                .setPositiveButton(R.string.action_ok, null)
                 .show()
             return
         }
         val mirrors = MirrorConfig.DEFAULT_APT_MIRRORS
-        val labels = mirrors.map { it.displayNameZh }.toTypedArray()
+        val labels = mirrors.map { it.localizedName(this) }.toTypedArray()
         val idx = mirrors.indexOfFirst { it.id == c.aptMirrorId }.coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)
-            .setTitle("Ubuntu APT 软件源")
+            .setTitle(R.string.detail_row_network)
             .setSingleChoiceItems(labels, idx) { dialog, which ->
                 val chosen = mirrors[which]
                 containerStore.updateContainer(c.id) { it.copy(aptMirrorId = chosen.id) }
@@ -384,7 +382,7 @@ class ContainerDetailActivity : AppCompatActivity() {
                 dialog.dismiss()
                 repairContainerConfig()
             }
-            .setNegativeButton("取消", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
@@ -430,30 +428,30 @@ class ContainerDetailActivity : AppCompatActivity() {
     private fun showStorageDialog() {
         val c = container ?: return
         val rootfs = containerStore.rootfsDir(c.id)
-        val sizeStr = if (cachedSizeBytes >= 0L) ReadinessChecker.formatBytes(cachedSizeBytes) else "计算中…"
+        val sizeStr = if (cachedSizeBytes >= 0L) ReadinessChecker.formatBytes(cachedSizeBytes) else getString(R.string.detail_calculating)
         MaterialAlertDialogBuilder(this)
-            .setTitle("存储与隔离路径")
-            .setMessage("独立目录：\n${rootfs.absolutePath}\n\n当前占用：$sizeStr\n\n每个容器拥有独立的 /root、/etc、/tmp 与通信 Socket，不会与其他容器相互污染。")
-            .setPositiveButton("关闭", null)
-            .setNeutralButton("清理临时日志") { _, _ ->
+            .setTitle(R.string.detail_row_storage)
+            .setMessage(getString(R.string.detail_storage_msg, rootfs.absolutePath, sizeStr))
+            .setPositiveButton(R.string.action_close, null)
+            .setNeutralButton(R.string.detail_clean_tmp_log) { _, _ ->
                 executor.execute {
                     val tmpLog = File(rootfs, "tmp/pocketlx_session.log")
                     if (tmpLog.exists()) runCatching { tmpLog.writeText("", Charsets.UTF_8) }
                     runOnUiThread {
-                        Toast.makeText(this, "已清理容器临时日志", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, R.string.detail_clean_tmp_done, Toast.LENGTH_SHORT).show()
                         loadStorageSizeAsync()
                     }
                 }
             }
-            .setNegativeButton("删除容器") { _, _ -> confirmDeleteContainer() }
+            .setNegativeButton(R.string.detail_menu_delete) { _, _ -> confirmDeleteContainer() }
             .show()
     }
 
     private fun showMoreMenu() {
         val popup = PopupMenu(this, btnDetailMore)
-        popup.menu.add(0, 1, 0, "重命名")
-        popup.menu.add(0, 2, 1, "克隆容器")
-        popup.menu.add(0, 3, 2, "删除容器")
+        popup.menu.add(0, 1, 0, getString(R.string.detail_menu_rename))
+        popup.menu.add(0, 2, 1, getString(R.string.detail_menu_clone))
+        popup.menu.add(0, 3, 2, getString(R.string.detail_menu_delete))
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> showRenameDialog()
@@ -480,25 +478,25 @@ class ContainerDetailActivity : AppCompatActivity() {
             setPadding(dp16, dp16, dp16, dp16)
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("重命名容器")
+            .setTitle(R.string.detail_rename_title)
             .setView(input)
-            .setPositiveButton("保存") { _, _ ->
+            .setPositiveButton(R.string.action_save) { _, _ ->
                 val newName = input.text.toString().trim()
                 if (newName.isNotEmpty()) {
                     containerStore.updateContainer(c.id) { it.copy(name = newName) }
                     bindContainer()
                 }
             }
-            .setNegativeButton("取消", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
     private fun confirmDeleteContainer() {
         val c = container ?: return
         MaterialAlertDialogBuilder(this)
-            .setTitle("删除容器「${c.name}」？")
-            .setMessage("这将永久删除该容器的独立文件系统与配置，且不影响其他容器。此操作不可撤销。")
-            .setPositiveButton("删除") { _, _ ->
+            .setTitle(getString(R.string.detail_delete_title, c.name))
+            .setMessage(R.string.detail_delete_msg)
+            .setPositiveButton(R.string.action_delete) { _, _ ->
                 if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
                     ContainerRuntimeManager.requestStopDesktop()
                 }

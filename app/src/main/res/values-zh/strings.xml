@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketLX</string>
+    <string name="ws_checking_status">正在检查运行环境…</string>
+    <string name="ws_tab_desktop">桌面</string>
+    <string name="ws_tab_terminal">终端</string>
+    <string name="ws_btn_setup">设置</string>
+    <string name="ws_btn_selftest">自检</string>
+    <string name="ws_btn_diagnostics">诊断</string>
+    <string name="ws_gpu_alpine">Alpine</string>
+    <string name="ws_ext_display_off">外接屏</string>
+    <string name="ws_ctrl_trackpad">触控板</string>
+    <string name="ws_ctrl_touch">直触</string>
+    <string name="ws_ctrl_ime">输入法</string>
+    <string name="ws_ctrl_key_ime">按键:输入法</string>
+    <string name="ws_ctrl_key_raw">按键:直通</string>
+    <string name="ws_ctrl_reset_zoom">1:1</string>
+    <string name="ws_cmd_hint">输入 Linux 命令…</string>
+    <string name="ws_cmd_run">运行</string>
+    <string name="ws_banner_ubuntu_missing_title">尚未安装 Ubuntu 桌面</string>
+    <string name="ws_banner_ubuntu_missing_action">打开安装向导</string>
+    <string name="ws_banner_gpu_error_title">硬件图形加速初始化失败</string>
+    <string name="ws_banner_export_diagnostics">导出诊断</string>
+    <string name="ws_banner_retry">重试</string>
+    <string name="ws_banner_dismiss">隐藏</string>
+</resources>

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
+import io.github.wkbin.pocketlx.settings.AppLanguage
 import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
@@ -66,6 +67,18 @@ class PocketLxSettingsTest {
         assertEquals(DesktopMenuTrigger.BOTH, PocketLxSettings.getDesktopMenuTrigger(context))
         PocketLxSettings.setLastContainerId(context, null)
         assertEquals(null, PocketLxSettings.getLastContainerId(context))
+
+        assertTrue(PocketLxSettings.isAutoCheckUpdatesEnabled(context))
+        PocketLxSettings.setAutoCheckUpdatesEnabled(context, false)
+        assertFalse(PocketLxSettings.isAutoCheckUpdatesEnabled(context))
+
+        assertEquals(AppLanguage.SYSTEM, PocketLxSettings.getAppLanguage(context))
+        PocketLxSettings.setAppLanguage(context, AppLanguage.EN)
+        assertEquals(AppLanguage.EN, PocketLxSettings.getAppLanguage(context))
+        PocketLxSettings.setAppLanguage(context, AppLanguage.ZH)
+        assertEquals(AppLanguage.ZH, PocketLxSettings.getAppLanguage(context))
+        PocketLxSettings.setAppLanguage(context, AppLanguage.SYSTEM)
+        assertEquals(AppLanguage.SYSTEM, PocketLxSettings.getAppLanguage(context))
     }
 
     @Test

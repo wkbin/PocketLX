@@ -23,7 +23,7 @@
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:background="@drawable/bg_circle_btn"
-            android:contentDescription="关闭"
+            android:contentDescription="@string/action_close"
             android:padding="11dp"
             android:src="@drawable/ic_close"
             app:tint="@color/text_primary" />
@@ -337,7 +337,7 @@
                     android:id="@+id/tvStep2Title"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="选择发行版与桌面"
+                    android:text="@string/wizard_step2_dl_title"
                     android:textColor="@color/text_primary"
                     android:textSize="24sp"
                     android:textStyle="bold" />
@@ -347,7 +347,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="新容器将拥有完全独立的系统目录与配置。"
+                    android:text="@string/wizard_step2_dl_sub"
                     android:textColor="@color/text_secondary"
                     android:textSize="13sp" />
 
@@ -389,7 +389,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
-                                android:text="现代类 Windows 桌面体验 · 需约 6.2 GB 空间"
+                                android:text="@string/wizard_preset_kde_sub"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
@@ -426,7 +426,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
-                                android:text="轻量流畅经典桌面 · 需约 4.1 GB 空间"
+                                android:text="@string/wizard_preset_xfce_sub"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
@@ -463,7 +463,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
-                                android:text="极速轻量终端容器 · 仅需约 3 MB 下载"
+                                android:text="@string/wizard_preset_alpine_sub"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
@@ -486,7 +486,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="下载镜像源"
+                            android:text="@string/wizard_mirror_label"
                             android:textColor="@color/text_secondary"
                             android:textSize="13sp" />
 
@@ -547,7 +547,7 @@
                                     android:id="@+id/tvPickedFileTitle"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="点击选择本地镜像包"
+                                    android:text="@string/wizard_pick_file_title"
                                     android:textColor="@color/text_primary"
                                     android:textSize="15sp"
                                     android:textStyle="bold" />
@@ -557,7 +557,7 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
-                                    android:text="支持 .tar.zst / .tar.gz / .tar rootfs 归档"
+                                    android:text="@string/wizard_pick_file_sub"
                                     android:textColor="@color/text_secondary"
                                     android:textSize="12sp" />
                             </LinearLayout>
@@ -569,7 +569,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="18dp"
                         android:layout_marginBottom="8dp"
-                        android:text="发行版标签"
+                        android:text="@string/wizard_distro_tag"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp" />
 
@@ -614,7 +614,7 @@
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="自定义" />
+                            android:text="@string/wizard_distro_custom" />
                     </com.google.android.material.chip.ChipGroup>
 
                     <TextView
@@ -622,7 +622,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
                         android:layout_marginBottom="8dp"
-                        android:text="环境类型"
+                        android:text="@string/wizard_env_type"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp" />
 
@@ -639,7 +639,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
-                            android:text="自动检测" />
+                            android:text="@string/wizard_env_auto" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipDesktopKde"
@@ -660,7 +660,7 @@
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="仅终端" />
+                            android:text="@string/wizard_env_cli" />
                     </com.google.android.material.chip.ChipGroup>
                 </LinearLayout>
 
@@ -685,7 +685,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="命名与独立配置"
+                    android:text="@string/wizard_step3_title"
                     android:textColor="@color/text_primary"
                     android:textSize="24sp"
                     android:textStyle="bold" />
@@ -694,7 +694,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="为这个容器设置名称与默认图形参数。"
+                    android:text="@string/wizard_step3_sub"
                     android:textColor="@color/text_secondary"
                     android:textSize="13sp" />
 
@@ -703,7 +703,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="22dp"
-                    android:hint="容器名称"
+                    android:hint="@string/wizard_name_hint"
                     app:boxCornerRadiusBottomEnd="16dp"
                     app:boxCornerRadiusBottomStart="16dp"
                     app:boxCornerRadiusTopEnd="16dp"
@@ -729,7 +729,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginBottom="8dp"
-                        android:text="图形渲染模式"
+                        android:text="@string/wizard_gpu_label"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp" />
 
@@ -746,21 +746,21 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
-                            android:text="硬件 Vulkan" />
+                            android:text="@string/wizard_gpu_zink" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipWizardGpuSafe"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="同步兼容" />
+                            android:text="@string/wizard_gpu_safe" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipWizardGpuSw"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="软件应急" />
+                            android:text="@string/wizard_gpu_sw" />
                     </com.google.android.material.chip.ChipGroup>
 
                     <TextView
@@ -768,7 +768,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
                         android:layout_marginBottom="8dp"
-                        android:text="显示缩放"
+                        android:text="@string/wizard_scale_label"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp" />
 
@@ -785,21 +785,21 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
-                            android:text="自动适配" />
+                            android:text="@string/wizard_scale_auto" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipWizardScale15x"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="1.5x 均衡" />
+                            android:text="@string/wizard_scale_15x" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipWizardScale2x"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="2x 高清" />
+                            android:text="@string/wizard_scale_2x" />
                     </com.google.android.material.chip.ChipGroup>
                 </LinearLayout>
 
@@ -814,7 +814,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="隔离路径与可用空间"
+                        android:text="@string/wizard_isolation_title"
                         android:textColor="@color/m3_primary_pill"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -856,7 +856,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="24dp"
-                    android:text="正在创建独立容器…"
+                    android:text="@string/wizard_step4_creating"
                     android:textColor="@color/text_primary"
                     android:textSize="22sp"
                     android:textStyle="bold" />
@@ -867,7 +867,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:gravity="center"
-                    android:text="正在准备文件系统目录"
+                    android:text="@string/wizard_step4_preparing"
                     android:textColor="@color/text_secondary"
                     android:textSize="14sp" />
 

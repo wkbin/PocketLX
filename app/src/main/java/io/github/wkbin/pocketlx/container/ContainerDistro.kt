@@ -1,6 +1,8 @@
 package io.github.wkbin.pocketlx.container
 
+import android.content.Context
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
+import io.github.wkbin.pocketlx.settings.PocketLxSettings
 
 enum class ContainerDistro(
     val id: String,
@@ -50,6 +52,11 @@ enum class ContainerDistro(
         supportsOnlineDownload = false,
         defaultDesktop = DesktopEnvironment.NONE
     );
+
+    fun localizedDisplayName(context: Context): String = when (this) {
+        CUSTOM -> if (PocketLxSettings.isChineseLocale(context)) "自定义 Linux" else "Custom Linux"
+        else -> displayName
+    }
 
     companion object {
         fun fromId(id: String?): ContainerDistro {

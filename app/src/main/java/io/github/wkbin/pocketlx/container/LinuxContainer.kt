@@ -1,5 +1,6 @@
 package io.github.wkbin.pocketlx.container
 
+import android.content.Context
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
@@ -28,6 +29,17 @@ data class LinuxContainer(
             }
         }
         return "$osLabel · ${desktop.shortName}"
+    }
+
+    fun localizedSubtitle(context: Context): String {
+        val dName = distro.localizedDisplayName(context)
+        val osLabel = buildString {
+            append(dName)
+            if (osVersion.isNotBlank() && !dName.contains(osVersion, ignoreCase = true)) {
+                append(" ").append(osVersion)
+            }
+        }
+        return "$osLabel · ${desktop.localizedShortName(context)}"
     }
 
     fun desktopBadgeText(): String = when (desktop) {

@@ -1,6 +1,8 @@
 package io.github.wkbin.pocketlx.rootfs
 
+import android.content.Context
 import android.os.Build
+import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Callable
@@ -89,6 +91,12 @@ enum class DesktopEnvironment(
         downloadMinFreeBytes = 160_000_000L
     );
 
+    fun localizedShortName(context: Context): String = when (this) {
+        NONE -> if (PocketLxSettings.isChineseLocale(context)) "仅终端" else "CLI Only"
+        KDE -> shortName
+        XFCE -> shortName
+    }
+
     companion object {
         fun fromId(id: String?): DesktopEnvironment {
             return when (id?.trim()?.lowercase()) {
@@ -113,7 +121,10 @@ data class MirrorPreset(
     val region: MirrorRegion,
     val baseUrl: String,
     val displayNameZh: String = name
-)
+) {
+    fun localizedName(context: Context): String =
+        if (PocketLxSettings.isChineseLocale(context)) displayNameZh else name
+}
 
 data class AptMirrorPreset(
     val id: String,
@@ -123,6 +134,9 @@ data class AptMirrorPreset(
     val amd64Uri: String = deriveAmd64Uri(uri),
     val displayNameZh: String = name
 ) {
+    fun localizedName(context: Context): String =
+        if (PocketLxSettings.isChineseLocale(context)) displayNameZh else name
+
     fun uriFor(arch: GuestArch = GuestArch.host()): String = when (arch) {
         GuestArch.ARM64 -> uri
         GuestArch.AMD64 -> amd64Uri

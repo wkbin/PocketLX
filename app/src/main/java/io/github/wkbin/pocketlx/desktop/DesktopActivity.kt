@@ -114,7 +114,7 @@ class DesktopActivity : AppCompatActivity() {
 
         val resolved = resolveTargetContainer(intent)
         if (resolved == null) {
-            Toast.makeText(this, "未找到可启动的桌面容器", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.desktop_no_container, Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -318,7 +318,7 @@ class DesktopActivity : AppCompatActivity() {
             if (externalDisplayManager.hasExternalDisplay()) {
                 externalDisplayManager.toggleExternalDisplayMode()
             } else {
-                Toast.makeText(this, "连接 USB-C / DP 外接显示器后可自动扩展桌面", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.desktop_dp_hint, Toast.LENGTH_SHORT).show()
             }
         }
         trackpadOverlay.onSwitchToTerminalRequested = {
@@ -401,9 +401,9 @@ class DesktopActivity : AppCompatActivity() {
 
     private fun showDesktopBackDialog() {
         val actions = arrayOf(
-            "返回容器列表（后台运行）",
-            "打开控制菜单",
-            "停止容器并返回"
+            getString(R.string.desktop_back_return),
+            getString(R.string.desktop_back_menu),
+            getString(R.string.desktop_back_stop)
         )
         MaterialAlertDialogBuilder(this)
             .setTitle(container.name)
@@ -428,7 +428,7 @@ class DesktopActivity : AppCompatActivity() {
                     }
                 }
             }
-            .setNegativeButton("继续使用", null)
+            .setNegativeButton(R.string.desktop_back_continue, null)
             .show()
     }
 
@@ -449,7 +449,7 @@ class DesktopActivity : AppCompatActivity() {
 
     private fun ensureDesktopSessionStarted() {
         if (!guestSession.isRunning() && !sessionStarting) {
-            showBootSplash("正在启动 ${container.name}…")
+            showBootSplash(getString(R.string.desktop_splash_starting, container.name))
         }
         if (desktopController.isSessionActive()) {
             val waylandOk = File(containerRootfsDir, DesktopSurfaceController.DEFAULT_WAYLAND_SOCKET_REL).exists()
@@ -487,7 +487,7 @@ class DesktopActivity : AppCompatActivity() {
         }
         updateDesktopBanner()
         if (splashOverlay.visibility == View.VISIBLE) {
-            splashOverlay.updateStatus("正在启动 Wayland / GPU…")
+            splashOverlay.updateStatus(getString(R.string.desktop_splash_wayland))
         }
         if (!guestSession.isRunning() && !sessionStarting) {
             startGuestDesktop()
@@ -558,20 +558,20 @@ class DesktopActivity : AppCompatActivity() {
                             if (trimmed.contains("Xwayland ready")) {
                                 runOnUiThread {
                                     if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
-                                        splashOverlay.updateStatus("正在加载 Linux 桌面…")
+                                        splashOverlay.updateStatus(getString(R.string.desktop_splash_loading))
                                     }
                                 }
                             } else if (trimmed.contains("Launching startplasma-x11")) {
                                 runOnUiThread {
                                     if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
-                                        splashOverlay.updateStatus("正在进入 KDE 桌面…")
+                                        splashOverlay.updateStatus(getString(R.string.desktop_splash_kde))
                                         scheduleSplashDismiss(2_400L)
                                     }
                                 }
                             } else if (trimmed.contains("Launching startxfce4")) {
                                 runOnUiThread {
                                     if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
-                                        splashOverlay.updateStatus("正在进入 XFCE 桌面…")
+                                        splashOverlay.updateStatus(getString(R.string.desktop_splash_xfce))
                                         scheduleSplashDismiss(1_500L)
                                     }
                                 }
@@ -583,14 +583,14 @@ class DesktopActivity : AppCompatActivity() {
                             if (gen != sessionGeneration) return@runOnUiThread
                             sessionStarting = false
                             cancelSplashAndHide()
-                            Toast.makeText(this, "${container.name} 桌面已退出 ($code)", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, getString(R.string.desktop_exited, container.name, code), Toast.LENGTH_SHORT).show()
                         }
                     },
                     debugLog = verboseLog
                 )
                 sessionStarting = false
                 if (!ok) {
-                    Toast.makeText(this, "启动 ${container.name} 失败", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.desktop_start_failed, container.name), Toast.LENGTH_LONG).show()
                 }
             }
         }

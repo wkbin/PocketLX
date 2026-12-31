@@ -71,7 +71,7 @@ class ContainerShellActivity : AppCompatActivity() {
             containerId = container.id
             rootfsDir = containerStore.rootfsDir(container.id)
         } else {
-            Toast.makeText(this, "未找到可用容器，请先创建", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.shell_no_container, Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -85,7 +85,7 @@ class ContainerShellActivity : AppCompatActivity() {
         applyEdgeToEdgeInsets()
 
         tvShellTitle.text = "${container.name} · root Shell"
-        tvShellSubtitle.text = "隔离路径：containers/${container.id}/rootfs"
+        tvShellSubtitle.text = getString(R.string.shell_isolation_sub, container.id)
 
         btnShellBack.setOnClickListener { navigateBackToHub() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -109,10 +109,11 @@ class ContainerShellActivity : AppCompatActivity() {
             tvShellOutput.text = ""
         }
 
-        val bannerText = if (container.subtitleText().startsWith(container.name, ignoreCase = true)) {
-            container.subtitleText()
+        val sub = container.localizedSubtitle(this)
+        val bannerText = if (sub.startsWith(container.name, ignoreCase = true)) {
+            sub
         } else {
-            "${container.name} · ${container.subtitleText()}"
+            "${container.name} · $sub"
         }
         appendLine("=== $bannerText ===")
         appendLine("Rootfs: ${rootfsDir.absolutePath}")
