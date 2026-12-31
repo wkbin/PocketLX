@@ -421,6 +421,9 @@ class InputBridge private constructor(
      * it to Android IME (`super.dispatchKeyEvent`).
      */
     fun handleKeyEvent(event: KeyEvent): Boolean {
+        if (KeycodeMap.isAndroidSystemKey(event.keyCode)) {
+            return false
+        }
         val action = event.action
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
             return false

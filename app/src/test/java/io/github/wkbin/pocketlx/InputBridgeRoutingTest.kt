@@ -170,4 +170,37 @@ class InputBridgeRoutingTest {
         bridge.releaseAllPressedKeys()
         assertTrue(sink.keys.isEmpty())
     }
+
+    @Test
+    fun neverInterceptsAndroidVolumeOrSystemKeysInAnyMode() {
+        val sink = RecordingSink()
+        val bridge = InputBridge.withSink(sink)
+        val systemKeys = listOf(
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_POWER
+        )
+
+        // IME_MODE
+        bridge.keyRoutingMode = KeyRoutingMode.IME_MODE
+        for (key in systemKeys) {
+            assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, key)))
+            assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, key)))
+        }
+        // IME_MODE with Ctrl meta and sticky Ctrl
+        bridge.stickyModifierMask = KeycodeMap.MOD_CTRL
+        for (key in systemKeys) {
+            assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, key, KeyEvent.META_CTRL_ON)))
+            assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, key, KeyEvent.META_CTRL_ON)))
+        }
+        // RAW_DIRECT_MODE
+        bridge.stickyModifierMask = 0
+        bridge.keyRoutingMode = KeyRoutingMode.RAW_DIRECT_MODE
+        for (key in systemKeys) {
+            assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_DOWN, key)))
+            assertFalse(bridge.handleKeyEvent(keyEvent(KeyEvent.ACTION_UP, key)))
+        }
+        assertTrue(sink.keys.isEmpty())
+    }
 }

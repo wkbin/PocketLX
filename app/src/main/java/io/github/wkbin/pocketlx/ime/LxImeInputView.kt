@@ -9,6 +9,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
+import io.github.wkbin.pocketlx.input.KeycodeMap
 
 /**
  * Focusable text-editor bridge View enabling full Android IME composition
@@ -75,6 +76,9 @@ class LxImeInputView @JvmOverloads constructor(
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (KeycodeMap.isAndroidSystemKey(keyCode)) {
+            return super.onKeyDown(keyCode, event)
+        }
         val conn = activeInputConnection
         if (conn != null && conn.sendKeyEvent(event)) {
             return true
@@ -83,6 +87,9 @@ class LxImeInputView @JvmOverloads constructor(
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (KeycodeMap.isAndroidSystemKey(keyCode)) {
+            return super.onKeyUp(keyCode, event)
+        }
         val conn = activeInputConnection
         if (conn != null && conn.sendKeyEvent(event)) {
             return true

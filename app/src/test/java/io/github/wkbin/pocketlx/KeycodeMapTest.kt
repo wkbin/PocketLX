@@ -71,4 +71,23 @@ class KeycodeMapTest {
         assertEquals(1 or 4 or 8, KeycodeMap.buildModifierMask(combined))
         assertEquals(0, KeycodeMap.buildModifierMask(0))
     }
+
+    @Test
+    fun excludesAndroidVolumeAndSystemKeysFromLinuxMapping() {
+        val systemKeys = listOf(
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_POWER,
+            KeyEvent.KEYCODE_HOME,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        )
+        for (key in systemKeys) {
+            assertTrue("expected system key $key", KeycodeMap.isAndroidSystemKey(key))
+            assertEquals("expected KEY_RESERVED for $key", KeycodeMap.KEY_RESERVED, KeycodeMap.toLinuxKeycode(key))
+        }
+        assertFalse(KeycodeMap.isAndroidSystemKey(KeyEvent.KEYCODE_A))
+        assertFalse(KeycodeMap.isAndroidSystemKey(KeyEvent.KEYCODE_ESCAPE))
+        assertFalse(KeycodeMap.isAndroidSystemKey(KeyEvent.KEYCODE_F1))
+    }
 }

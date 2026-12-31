@@ -253,16 +253,30 @@ object KeycodeMap {
         KeyEvent.KEYCODE_NUMPAD_DOT to KEY_KPDOT,
         KeyEvent.KEYCODE_NUMPAD_COMMA to KEY_KPCOMMA,
         KeyEvent.KEYCODE_NUMPAD_ENTER to KEY_KPENTER,
-        KeyEvent.KEYCODE_NUMPAD_EQUALS to KEY_KPEQUAL,
+        KeyEvent.KEYCODE_NUMPAD_EQUALS to KEY_KPEQUAL
+    )
 
-        // Media keys
-        KeyEvent.KEYCODE_VOLUME_MUTE to KEY_MUTE,
-        KeyEvent.KEYCODE_VOLUME_DOWN to KEY_VOLUMEDOWN,
-        KeyEvent.KEYCODE_VOLUME_UP to KEY_VOLUMEUP,
-        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to KEY_PLAYPAUSE,
-        KeyEvent.KEYCODE_MEDIA_NEXT to KEY_NEXTSONG,
-        KeyEvent.KEYCODE_MEDIA_PREVIOUS to KEY_PREVIOUSSONG,
-        KeyEvent.KEYCODE_MEDIA_STOP to KEY_STOPCD
+    private val ANDROID_SYSTEM_KEYS = setOf(
+        KeyEvent.KEYCODE_VOLUME_UP,
+        KeyEvent.KEYCODE_VOLUME_DOWN,
+        KeyEvent.KEYCODE_VOLUME_MUTE,
+        KeyEvent.KEYCODE_POWER,
+        KeyEvent.KEYCODE_HOME,
+        KeyEvent.KEYCODE_APP_SWITCH,
+        KeyEvent.KEYCODE_BRIGHTNESS_DOWN,
+        KeyEvent.KEYCODE_BRIGHTNESS_UP,
+        KeyEvent.KEYCODE_CAMERA,
+        KeyEvent.KEYCODE_CALL,
+        KeyEvent.KEYCODE_ENDCALL,
+        KeyEvent.KEYCODE_HEADSETHOOK,
+        KeyEvent.KEYCODE_ASSIST,
+        KeyEvent.KEYCODE_VOICE_ASSIST,
+        KeyEvent.KEYCODE_SLEEP,
+        KeyEvent.KEYCODE_WAKEUP,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        KeyEvent.KEYCODE_MEDIA_STOP
     )
 
     private val MODIFIER_KEYS = setOf(
@@ -314,6 +328,13 @@ object KeycodeMap {
      * Returns [KEY_RESERVED] (`0`) if unmapped.
      */
     fun toLinuxKeycode(androidKeyCode: Int): Int = KEY_MAP[androidKeyCode] ?: KEY_RESERVED
+
+    /**
+     * Returns true if [keyCode] is an Android hardware/system/media key that must always be
+     * handled by the Android OS (e.g. volume, power, home, media controls) and never swallowed
+     * by the Linux desktop input pipeline.
+     */
+    fun isAndroidSystemKey(keyCode: Int): Boolean = keyCode in ANDROID_SYSTEM_KEYS
 
     /**
      * Returns true if [keyCode] is a modifier key (Shift/Ctrl/Alt/Meta/Locks).
