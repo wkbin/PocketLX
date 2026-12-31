@@ -350,6 +350,11 @@ class DesktopActivity : AppCompatActivity() {
             inputBridge.releasePointerCapture(surfaceDesktop)
             lxImeView.showIme()
         }
+        trackpadOverlay.onBeforePasteRequested = {
+            if (::clipboardSyncManager.isInitialized) {
+                clipboardSyncManager.syncHostClipboardToGuest()
+            }
+        }
         trackpadOverlay.onKeyModeToggleRequested = {
             inputBridge.keyRoutingMode = if (inputBridge.keyRoutingMode == KeyRoutingMode.IME_MODE) {
                 KeyRoutingMode.RAW_DIRECT_MODE
