@@ -24,6 +24,7 @@ import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -39,6 +40,7 @@ import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.apps.AppCenterActivity
 import io.github.wkbin.pocketlx.desktop.DesktopActivity
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
+import io.github.wkbin.pocketlx.display.GpuDiagnostics
 import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.ReadinessChecker
@@ -65,6 +67,15 @@ class ContainerDetailActivity : AppCompatActivity() {
         const val EXTRA_CONTAINER_ID = "extra_container_id"
     }
 
+    private enum class DetailSection {
+        OVERVIEW,
+        DISPLAY,
+        SYSTEM,
+        STORAGE
+    }
+
+    private var activeSection: DetailSection = DetailSection.OVERVIEW
+
     private lateinit var containerStore: ContainerStore
     private lateinit var rootfsManager: RootfsManager
     private val executor = Executors.newSingleThreadExecutor()
@@ -75,7 +86,15 @@ class ContainerDetailActivity : AppCompatActivity() {
 
     private lateinit var detailRoot: LinearLayout
     private lateinit var detailTopBar: LinearLayout
+    private lateinit var scrollViewDetail: ScrollView
     private lateinit var detailContent: LinearLayout
+    private lateinit var detailOverviewContainer: LinearLayout
+    private lateinit var detailSubpageContainer: LinearLayout
+    private lateinit var tvSubpageTitle: TextView
+    private lateinit var tvSubpageSubtitle: TextView
+    private lateinit var subGroupDisplay: LinearLayout
+    private lateinit var subGroupSystem: LinearLayout
+    private lateinit var subGroupStorage: LinearLayout
     private lateinit var btnDetailBack: ImageButton
     private lateinit var btnDetailMore: ImageButton
     private lateinit var tvDetailTitle: TextView
@@ -86,6 +105,12 @@ class ContainerDetailActivity : AppCompatActivity() {
     private lateinit var tvDetailSize: TextView
     private lateinit var btnDetailStart: MaterialButton
     private lateinit var btnDetailSecondary: MaterialButton
+    private lateinit var rowDetailGroupDisplay: LinearLayout
+    private lateinit var tvDetailGroupDisplaySummary: TextView
+    private lateinit var rowDetailGroupSystem: LinearLayout
+    private lateinit var tvDetailGroupSystemSummary: TextView
+    private lateinit var rowDetailGroupStorage: LinearLayout
+    private lateinit var tvDetailGroupStorageSummary: TextView
     private lateinit var rowDetailEngine: LinearLayout
     private lateinit var tvDetailEngineValue: TextView
     private lateinit var rowDetailGpu: LinearLayout
@@ -122,17 +147,30 @@ class ContainerDetailActivity : AppCompatActivity() {
         }
     }
 
-    private val micPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
+    private val mediaPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micResult = results[Manifest.permission.RECORD_AUDIO]
+        val camResult = results[Manifest.permission.CAMERA]
+        if (micResult == true || camResult == true) {
             containerStore.updateContainer(containerId) {
-                it.copy(microphoneEnabled = true, audioEnabled = true)
+                it.copy(
+                    microphoneEnabled = if (micResult == true) true else it.microphoneEnabled,
+                    audioEnabled = if (micResult == true) true else it.audioEnabled,
+                    cameraEnabled = if (camResult == true) true else it.cameraEnabled
+                )
             }
-            bindContainer()
-        } else {
+            if (ContainerRuntimeManager.isDesktopRunning(containerId)) {
+                Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
+            }
+        }
+        if (micResult == false) {
             Toast.makeText(this, R.string.detail_audio_mic_denied, Toast.LENGTH_LONG).show()
         }
+        if (camResult == false) {
+            Toast.makeText(this, R.string.detail_audio_camera_denied, Toast.LENGTH_LONG).show()
+        }
+        bindContainer()
     }
 
     private val exportDocumentLauncher = registerForActivityResult(
@@ -173,7 +211,15 @@ class ContainerDetailActivity : AppCompatActivity() {
     private fun bindViews() {
         detailRoot = findViewById(R.id.detailRoot)
         detailTopBar = findViewById(R.id.detailTopBar)
+        scrollViewDetail = findViewById(R.id.scrollViewDetail)
         detailContent = findViewById(R.id.detailContent)
+        detailOverviewContainer = findViewById(R.id.detailOverviewContainer)
+        detailSubpageContainer = findViewById(R.id.detailSubpageContainer)
+        tvSubpageTitle = findViewById(R.id.tvSubpageTitle)
+        tvSubpageSubtitle = findViewById(R.id.tvSubpageSubtitle)
+        subGroupDisplay = findViewById(R.id.subGroupDisplay)
+        subGroupSystem = findViewById(R.id.subGroupSystem)
+        subGroupStorage = findViewById(R.id.subGroupStorage)
         btnDetailBack = findViewById(R.id.btnDetailBack)
         btnDetailMore = findViewById(R.id.btnDetailMore)
         tvDetailTitle = findViewById(R.id.tvDetailTitle)
@@ -184,6 +230,12 @@ class ContainerDetailActivity : AppCompatActivity() {
         tvDetailSize = findViewById(R.id.tvDetailSize)
         btnDetailStart = findViewById(R.id.btnDetailStart)
         btnDetailSecondary = findViewById(R.id.btnDetailSecondary)
+        rowDetailGroupDisplay = findViewById(R.id.rowDetailGroupDisplay)
+        tvDetailGroupDisplaySummary = findViewById(R.id.tvDetailGroupDisplaySummary)
+        rowDetailGroupSystem = findViewById(R.id.rowDetailGroupSystem)
+        tvDetailGroupSystemSummary = findViewById(R.id.tvDetailGroupSystemSummary)
+        rowDetailGroupStorage = findViewById(R.id.rowDetailGroupStorage)
+        tvDetailGroupStorageSummary = findViewById(R.id.tvDetailGroupStorageSummary)
         rowDetailEngine = findViewById(R.id.rowDetailEngine)
         tvDetailEngineValue = findViewById(R.id.tvDetailEngineValue)
         rowDetailGpu = findViewById(R.id.rowDetailGpu)
@@ -240,7 +292,12 @@ class ContainerDetailActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        btnDetailBack.setOnClickListener { finish() }
+        btnDetailBack.setOnClickListener { handleDetailBack() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleDetailBack()
+            }
+        })
         btnDetailMore.setOnClickListener { showMoreMenu() }
         btnDetailStart.setOnClickListener { startOrEnterContainer() }
         btnDetailSecondary.setOnClickListener {
@@ -258,6 +315,9 @@ class ContainerDetailActivity : AppCompatActivity() {
                 else -> repairContainerConfig()
             }
         }
+        rowDetailGroupDisplay.setOnClickListener { showSection(DetailSection.DISPLAY) }
+        rowDetailGroupSystem.setOnClickListener { showSection(DetailSection.SYSTEM) }
+        rowDetailGroupStorage.setOnClickListener { showSection(DetailSection.STORAGE) }
         rowDetailEngine.setOnClickListener { showEngineModeDialog() }
         rowDetailGpu.setOnClickListener { showGpuModeDialog() }
         rowDetailDisplay.setOnClickListener { showDisplayDialog() }
@@ -353,13 +413,18 @@ class ContainerDetailActivity : AppCompatActivity() {
             engineLabel
         }
 
-        tvDetailAudioValue.text = getString(
+        val audioBase = getString(
             when {
                 c.audioEnabled && c.microphoneEnabled -> R.string.detail_audio_status_mic
                 c.audioEnabled -> R.string.detail_audio_status_on
                 else -> R.string.detail_audio_status_off
             }
         )
+        tvDetailAudioValue.text = if (c.cameraEnabled) {
+            audioBase + getString(R.string.detail_audio_status_camera_suffix)
+        } else {
+            audioBase
+        }
 
         tvDetailLogsSub.text = getString(
             if (hasDesktop) R.string.detail_row_logs_sub else R.string.detail_row_logs_sub_cli
@@ -407,6 +472,94 @@ class ContainerDetailActivity : AppCompatActivity() {
             ""
         }
         tvDetailStorageValue.text = "$mountDesc$extraMountsSuffix · $sizeText"
+
+        tvDetailGroupDisplaySummary.text = if (hasDesktop) {
+            "${c.gpuMode.localizedTitle(this)} · ${c.uiScaleMode.localizedTitle(this)} · ${tvDetailAudioValue.text}"
+        } else {
+            "${c.orientationMode.localizedTitle(this)} · ${getString(R.string.detail_row_shortcuts)}"
+        }
+        tvDetailGroupSystemSummary.text = listOf(
+            engineLabel,
+            netPrefix,
+            hostLabel,
+            tvDetailServicesValue.text.toString()
+        ).joinToString(" · ")
+        tvDetailGroupStorageSummary.text = getString(R.string.detail_group_storage_sub_fmt, sizeText)
+
+        if (activeSection != DetailSection.OVERVIEW) {
+            tvSubpageSubtitle.text = "${c.name} · ${c.localizedSubtitle(this)}"
+        }
+
+        applyGroupRowBackgrounds(listOf(rowDetailGpu, rowDetailDisplay, rowDetailAudio, rowDetailShortcuts))
+        applyGroupRowBackgrounds(listOf(rowDetailEngine, rowDetailNetwork, rowDetailEnv, rowDetailServices))
+        applyGroupRowBackgrounds(listOf(rowDetailStorage, rowDetailMonitor, rowDetailLogs))
+    }
+
+    private fun handleDetailBack() {
+        if (activeSection != DetailSection.OVERVIEW) {
+            showSection(DetailSection.OVERVIEW)
+        } else {
+            finish()
+        }
+    }
+
+    private fun showSection(section: DetailSection, animate: Boolean = true) {
+        activeSection = section
+        val c = container
+        val targetView: View
+        if (section == DetailSection.OVERVIEW) {
+            detailOverviewContainer.visibility = View.VISIBLE
+            detailSubpageContainer.visibility = View.GONE
+            btnDetailMore.visibility = View.VISIBLE
+            targetView = detailOverviewContainer
+        } else {
+            detailOverviewContainer.visibility = View.GONE
+            detailSubpageContainer.visibility = View.VISIBLE
+            btnDetailMore.visibility = View.GONE
+            subGroupDisplay.visibility = if (section == DetailSection.DISPLAY) View.VISIBLE else View.GONE
+            subGroupSystem.visibility = if (section == DetailSection.SYSTEM) View.VISIBLE else View.GONE
+            subGroupStorage.visibility = if (section == DetailSection.STORAGE) View.VISIBLE else View.GONE
+            tvSubpageTitle.setText(
+                when (section) {
+                    DetailSection.DISPLAY -> R.string.detail_group_display
+                    DetailSection.SYSTEM -> R.string.detail_group_system
+                    DetailSection.STORAGE -> R.string.detail_group_storage
+                    DetailSection.OVERVIEW -> R.string.detail_group_display
+                }
+            )
+            tvSubpageSubtitle.text = if (c != null) "${c.name} · ${c.localizedSubtitle(this)}" else ""
+            targetView = detailSubpageContainer
+        }
+        scrollViewDetail.scrollTo(0, 0)
+        if (animate) {
+            targetView.animate().cancel()
+            targetView.alpha = 0f
+            targetView.animate().alpha(1f).setDuration(140L).start()
+        } else {
+            targetView.alpha = 1f
+        }
+    }
+
+    private fun applyGroupRowBackgrounds(rows: List<View>) {
+        val visible = rows.filter { it.visibility == View.VISIBLE }
+        if (visible.isEmpty()) return
+        val density = resources.displayMetrics.density
+        val firstMargin = (16f * density).toInt()
+        val midMargin = (3f * density).toInt()
+        visible.forEachIndexed { index, view ->
+            val bgRes = when {
+                visible.size == 1 -> R.drawable.bg_m3_group_single
+                index == 0 -> R.drawable.bg_m3_group_top
+                index == visible.lastIndex -> R.drawable.bg_m3_group_bottom
+                else -> R.drawable.bg_m3_group_mid
+            }
+            view.setBackgroundResource(bgRes)
+            val lp = view.layoutParams as? LinearLayout.LayoutParams
+            if (lp != null) {
+                lp.topMargin = if (index == 0) firstMargin else midMargin
+                view.layoutParams = lp
+            }
+        }
     }
 
     private fun loadStorageSizeAsync() {
@@ -697,11 +850,23 @@ class ContainerDetailActivity : AppCompatActivity() {
             row.findViewById<TextView>(R.id.tvOptionSubtitle).text = mode.localizedSubtitle(this)
             row.findViewById<RadioButton>(R.id.rbOptionSelected).isChecked = mode == c.gpuMode
             row.setOnClickListener {
-                containerStore.updateContainer(c.id) { it.copy(gpuMode = mode) }
-                bindContainer()
                 dialog.dismiss()
-                if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
-                    Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
+                val applyGpu = {
+                    containerStore.updateContainer(c.id) { it.copy(gpuMode = mode) }
+                    bindContainer()
+                    if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
+                        Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                if (mode == GpuRenderMode.TURNIP_ADRENO && !GpuDiagnostics.hasKgslDevice()) {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.detail_gpu_turnip_warn_title)
+                        .setMessage(R.string.detail_gpu_turnip_warn_msg)
+                        .setPositiveButton(R.string.action_save) { _, _ -> applyGpu() }
+                        .setNegativeButton(R.string.action_cancel, null)
+                        .show()
+                } else {
+                    applyGpu()
                 }
             }
             list.addView(row)
@@ -1508,9 +1673,10 @@ class ContainerDetailActivity : AppCompatActivity() {
         val c = container ?: return
         val items = arrayOf(
             getString(R.string.detail_audio_toggle_playback),
-            getString(R.string.detail_audio_toggle_mic)
+            getString(R.string.detail_audio_toggle_mic),
+            getString(R.string.detail_audio_toggle_camera)
         )
-        val checked = booleanArrayOf(c.audioEnabled, c.microphoneEnabled)
+        val checked = booleanArrayOf(c.audioEnabled, c.microphoneEnabled, c.cameraEnabled)
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.detail_row_audio)
             .setMultiChoiceItems(items, checked) { _, which, isChecked ->
@@ -1519,23 +1685,29 @@ class ContainerDetailActivity : AppCompatActivity() {
             .setPositiveButton(R.string.action_save) { _, _ ->
                 val wantPlayback = checked[0]
                 val wantMic = checked[1]
-                if (wantMic && ContextCompat.checkSelfPermission(
-                        this, Manifest.permission.RECORD_AUDIO
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    containerStore.updateContainer(c.id) {
-                        it.copy(audioEnabled = wantPlayback, microphoneEnabled = false)
-                    }
-                    bindContainer()
-                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                } else {
-                    containerStore.updateContainer(c.id) {
-                        it.copy(audioEnabled = wantPlayback, microphoneEnabled = wantMic)
-                    }
-                    bindContainer()
-                    if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
-                        Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
-                    }
+                val wantCam = checked[2]
+                val needMicPerm = wantMic && ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.RECORD_AUDIO
+                ) != PackageManager.PERMISSION_GRANTED
+                val needCamPerm = wantCam && ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.CAMERA
+                ) != PackageManager.PERMISSION_GRANTED
+
+                containerStore.updateContainer(c.id) {
+                    it.copy(
+                        audioEnabled = wantPlayback,
+                        microphoneEnabled = wantMic && !needMicPerm,
+                        cameraEnabled = wantCam && !needCamPerm
+                    )
+                }
+                bindContainer()
+                val permsToRequest = ArrayList<String>(2)
+                if (needMicPerm) permsToRequest.add(Manifest.permission.RECORD_AUDIO)
+                if (needCamPerm) permsToRequest.add(Manifest.permission.CAMERA)
+                if (permsToRequest.isNotEmpty()) {
+                    mediaPermissionsLauncher.launch(permsToRequest.toTypedArray())
+                } else if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
+                    Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton(R.string.action_cancel, null)

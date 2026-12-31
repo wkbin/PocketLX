@@ -211,6 +211,16 @@ class CreateContainerActivity : AppCompatActivity() {
         renderPermissionItems()
     }
 
+    private val cameraPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val elapsed = SystemClock.elapsedRealtime() - lastPermPromptMs
+        if (!granted && elapsed < 250L) {
+            openAppDetailsSettings()
+        }
+        renderPermissionItems()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_create_container)
@@ -764,6 +774,8 @@ class CreateContainerActivity : AppCompatActivity() {
         val storageGranted = SharedStorageHelper.hasAllFilesAccess(this)
         val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+        val cameraGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
 
         val items = listOf(
             PermissionRowItem(
@@ -793,6 +805,13 @@ class CreateContainerActivity : AppCompatActivity() {
                 granted = micGranted,
                 optional = true,
                 onRequest = { requestMicPermission() }
+            ),
+            PermissionRowItem(
+                titleRes = R.string.wizard_perm_camera_title,
+                detailRes = R.string.wizard_perm_camera_detail,
+                granted = cameraGranted,
+                optional = true,
+                onRequest = { requestCameraPermission() }
             ),
             PermissionRowItem(
                 titleRes = R.string.wizard_perm_root_title,
@@ -911,6 +930,11 @@ class CreateContainerActivity : AppCompatActivity() {
     private fun requestMicPermission() {
         lastPermPromptMs = SystemClock.elapsedRealtime()
         micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    private fun requestCameraPermission() {
+        lastPermPromptMs = SystemClock.elapsedRealtime()
+        cameraPermLauncher.launch(Manifest.permission.CAMERA)
     }
 
     private fun requestRootPermission() {
