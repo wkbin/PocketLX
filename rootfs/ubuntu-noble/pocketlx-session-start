@@ -524,6 +524,22 @@ elif [ "$SESSION_DESKTOP" = "dde" ]; then
         "$DDE_SHELL" -p org.deepin.ds.desktop >>"$LOG_FILE" 2>&1 &
         DDE_DESKTOP_PID=$!
         CHILD_PIDS+=("$DDE_DESKTOP_PID")
+        # --- Tray plugins (system indicators: network, volume, power, clock...) ---
+        # dde-tray-loader switches to the dock's internal "dockplugin" Wayland
+        # socket itself, so launch the groups directly instead of via systemd.
+        if [ -x /usr/libexec/trayplugin-loader ]; then
+            sleep 0.5
+            for dde_tray_group in \
+                selfMaintenanceTrayPlugins subprojectTrayPlugins \
+                crashProneTrayPlugins otherTrayPlugins; do
+                if /usr/libexec/trayplugin-loader --check-group "$dde_tray_group" >/dev/null 2>&1; then
+                    /usr/libexec/trayplugin-loader --group "$dde_tray_group" -platform wayland \
+                        >>"$LOG_FILE" 2>&1 &
+                    CHILD_PIDS+=("$!")
+                    log_msg "Started tray plugin group $dde_tray_group (pid=$!)"
+                fi
+            done
+        fi
         # --- Post-dock helpers normally pulled in by dde-session-initialized ---
         if [ -x /usr/lib/polkit-1-dde/dde-polkit-agent ]; then
             /usr/lib/polkit-1-dde/dde-polkit-agent >>"$LOG_FILE" 2>&1 &
