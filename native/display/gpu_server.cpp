@@ -111,6 +111,13 @@ private:
     size_t pos_ = 0;
 };
 
+struct GpuDirtyRange {
+    uint64_t start = 0;
+    uint64_t end = 0;
+    uint64_t submitSeq = 0;
+    bool exactBufferWrite = true;
+};
+
 struct HostMemAlloc {
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
@@ -120,7 +127,7 @@ struct HostMemAlloc {
     void* hostMapped = nullptr;
     bool hostCoherent = false;
     std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> optimalImageBindings;
-    std::vector<std::pair<uint64_t, uint64_t>> gpuDirtyRanges;
+    std::vector<GpuDirtyRange> gpuDirtyRanges;
     std::vector<uint8_t> lastFlushed;
 };
 
@@ -181,8 +188,13 @@ struct ClientSession {
     std::unordered_map<uint64_t, VkCommandPool> commandPools;
     std::unordered_map<uint64_t, std::pair<VkCommandPool, VkCommandBuffer>> commandBuffers;
     std::unordered_map<uint64_t, VkFence> fences;
+    std::unordered_map<uint64_t, uint64_t> fenceSubmitSeq;
     std::unordered_map<uint64_t, VkSemaphore> semaphores;
     std::unordered_map<uint64_t, uint64_t> timelineMaxSubmitted;
+    std::unordered_map<uint64_t, std::vector<std::pair<uint64_t, uint64_t>>> timelineSubmitSeq;
+    uint64_t submitSeqCounter = 0;
+    uint64_t activeSubmitSeq = 0;
+    uint64_t maxCompletedSubmitSeq = 0;
     std::unordered_map<uint64_t, VkEvent> events;
     std::unordered_map<uint64_t, VkQueryPool> queryPools;
     std::unordered_map<uint64_t, HostSwapchain> swapchains;
@@ -757,7 +769,8 @@ struct PocketLxGpuServer::Impl {
         return true;
     }
 
-    void markMemRangeGpuDirty(ClientSession& s, uint64_t memH, uint64_t start, uint64_t end) {
+    void markMemRangeGpuDirty(ClientSession& s, uint64_t memH, uint64_t start, uint64_t end,
+                              bool exactBufferWrite = true) {
         auto it = s.memories.find(memH);
         if (it == s.memories.end()) return;
         auto& mem = it->second;
@@ -766,16 +779,24 @@ struct PocketLxGpuServer::Impl {
         if (start >= maxBytes) return;
         if (end > maxBytes) end = maxBytes;
         if (start >= end) return;
-        mem.gpuDirtyRanges.emplace_back(start, end);
-        if (mem.gpuDirtyRanges.size() > 64) {
-            uint64_t minStart = mem.gpuDirtyRanges[0].first;
-            uint64_t maxEnd = mem.gpuDirtyRanges[0].second;
+        const uint64_t seq = s.activeSubmitSeq;
+        mem.gpuDirtyRanges.push_back(GpuDirtyRange{start, end, seq, exactBufferWrite});
+        if (mem.gpuDirtyRanges.size() > 128) {
+            std::vector<GpuDirtyRange> merged;
+            merged.reserve(mem.gpuDirtyRanges.size());
             for (const auto& r : mem.gpuDirtyRanges) {
-                minStart = std::min(minStart, r.first);
-                maxEnd = std::max(maxEnd, r.second);
+                bool found = false;
+                for (auto& m : merged) {
+                    if (m.submitSeq == r.submitSeq && m.exactBufferWrite == r.exactBufferWrite) {
+                        m.start = std::min(m.start, r.start);
+                        m.end = std::max(m.end, r.end);
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) merged.push_back(r);
             }
-            mem.gpuDirtyRanges.clear();
-            mem.gpuDirtyRanges.emplace_back(minStart, maxEnd);
+            mem.gpuDirtyRanges.swap(merged);
         }
     }
 
@@ -788,17 +809,18 @@ struct PocketLxGpuServer::Impl {
         uint64_t end = (relSize == VK_WHOLE_SIZE || relSize > b.size - relOffset)
                            ? (b.offset + b.size)
                            : (start + relSize);
-        markMemRangeGpuDirty(s, b.memHandle, start, end);
+        markMemRangeGpuDirty(s, b.memHandle, start, end, true);
     }
 
     void markLinearImageGpuDirty(ClientSession& s, uint64_t imgH) {
         if (s.optimalImages.find(imgH) != s.optimalImages.end()) return;
         auto it = s.imageMemBindings.find(imgH);
         if (it == s.imageMemBindings.end()) return;
-        markMemRangeGpuDirty(s, it->second, 0, UINT64_MAX);
+        markMemRangeGpuDirty(s, it->second, 0, UINT64_MAX, false);
     }
 
-    void syncMemoryRangeHostToShadow(HostMemAlloc& m, uint64_t ds, uint64_t de) {
+    void syncMemoryRangeHostToShadow(HostMemAlloc& m, uint64_t ds, uint64_t de,
+                                     bool exactBufferWrite) {
         if (!m.shadowPtr || !m.hostMapped) return;
         uint64_t maxBytes = std::min<uint64_t>(m.shadowSize, m.size);
         if (ds >= maxBytes) return;
@@ -809,7 +831,12 @@ struct PocketLxGpuServer::Impl {
             if (s1 <= s0) return;
             uint8_t* shadowBase = static_cast<uint8_t*>(m.shadowPtr);
             const uint8_t* hostBase = static_cast<const uint8_t*>(m.hostMapped);
-            if (m.lastFlushed.size() >= s1) {
+            if (exactBufferWrite) {
+                std::memcpy(shadowBase + s0, hostBase + s0, static_cast<size_t>(s1 - s0));
+                if (m.lastFlushed.size() >= s1) {
+                    std::memcpy(m.lastFlushed.data() + s0, hostBase + s0, static_cast<size_t>(s1 - s0));
+                }
+            } else if (m.lastFlushed.size() >= s1) {
                 constexpr size_t kPageSize = 4096;
                 uint64_t off = s0;
                 while (off < s1) {
@@ -849,7 +876,37 @@ struct PocketLxGpuServer::Impl {
         if (cur < segEnd) copySlice(cur, segEnd);
     }
 
-    void syncHostToShadow(ClientSession& s) {
+    uint64_t resolveCompletedSeqForTimeline(ClientSession& s, uint64_t semH, uint64_t completedVal) {
+        auto it = s.timelineSubmitSeq.find(semH);
+        if (it != s.timelineSubmitSeq.end()) {
+            auto& vec = it->second;
+            size_t writeIdx = 0;
+            for (size_t i = 0; i < vec.size(); ++i) {
+                if (vec[i].first <= completedVal) {
+                    if (vec[i].second > s.maxCompletedSubmitSeq) {
+                        s.maxCompletedSubmitSeq = vec[i].second;
+                    }
+                } else {
+                    vec[writeIdx++] = vec[i];
+                }
+            }
+            vec.resize(writeIdx);
+        }
+        return s.maxCompletedSubmitSeq;
+    }
+
+    uint64_t resolveCompletedSeqForFence(ClientSession& s, uint64_t fenceH) {
+        auto it = s.fenceSubmitSeq.find(fenceH);
+        if (it != s.fenceSubmitSeq.end()) {
+            if (it->second > s.maxCompletedSubmitSeq) {
+                s.maxCompletedSubmitSeq = it->second;
+            }
+            s.fenceSubmitSeq.erase(it);
+        }
+        return s.maxCompletedSubmitSeq;
+    }
+
+    void syncHostToShadow(ClientSession& s, uint64_t completedSeq = UINT64_MAX) {
         VkDevice dev = presenter.vkDevice();
         if (dev == VK_NULL_HANDLE) return;
         for (auto& [_, mem] : s.memories) {
@@ -858,14 +915,28 @@ struct PocketLxGpuServer::Impl {
                 mem.gpuDirtyRanges.clear();
                 continue;
             }
+            bool anyReady = false;
+            for (const auto& r : mem.gpuDirtyRanges) {
+                if (r.submitSeq <= completedSeq) {
+                    anyReady = true;
+                    break;
+                }
+            }
+            if (!anyReady) continue;
             if (!mem.hostCoherent) {
                 VkMappedMemoryRange rng{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem.mem, 0, VK_WHOLE_SIZE};
                 vkInvalidateMappedMemoryRanges(dev, 1, &rng);
             }
-            for (const auto& [ds, de] : mem.gpuDirtyRanges) {
-                syncMemoryRangeHostToShadow(mem, ds, de);
+            size_t keepIdx = 0;
+            for (size_t i = 0; i < mem.gpuDirtyRanges.size(); ++i) {
+                const auto& r = mem.gpuDirtyRanges[i];
+                if (r.submitSeq <= completedSeq) {
+                    syncMemoryRangeHostToShadow(mem, r.start, r.end, r.exactBufferWrite);
+                } else {
+                    mem.gpuDirtyRanges[keepIdx++] = r;
+                }
             }
-            mem.gpuDirtyRanges.clear();
+            mem.gpuDirtyRanges.resize(keepIdx);
         }
     }
 
@@ -942,7 +1013,12 @@ struct PocketLxGpuServer::Impl {
         s.events.clear();
         s.semaphores.clear();
         s.timelineMaxSubmitted.clear();
+        s.timelineSubmitSeq.clear();
         s.fences.clear();
+        s.fenceSubmitSeq.clear();
+        s.submitSeqCounter = 0;
+        s.activeSubmitSeq = 0;
+        s.maxCompletedSubmitSeq = 0;
         s.commandBuffers.clear();
         s.commandPools.clear();
         s.memories.clear();
@@ -2031,7 +2107,8 @@ struct PocketLxGpuServer::Impl {
                     std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
                     res = vkDeviceWaitIdle(dev);
                 }
-                syncHostToShadow(s);
+                s.maxCompletedSubmitSeq = s.submitSeqCounter;
+                syncHostToShadow(s, UINT64_MAX);
                 return res;
             }
             case OP_QUEUE_WAIT_IDLE: {
@@ -2040,7 +2117,8 @@ struct PocketLxGpuServer::Impl {
                     std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
                     res = vkQueueWaitIdle(presenter.vkGraphicsQueue());
                 }
-                syncHostToShadow(s);
+                s.maxCompletedSubmitSeq = s.submitSeqCounter;
+                syncHostToShadow(s, UINT64_MAX);
                 return res;
             }
             case OP_ALLOC_MEMORY: {
@@ -2233,11 +2311,12 @@ struct PocketLxGpuServer::Impl {
                         uint64_t rngEnd = (rng.size == VK_WHOLE_SIZE || rng.size > maxBytes - rng.offset)
                                               ? maxBytes
                                               : (rng.offset + rng.size);
-                        for (const auto& [ds, de] : m.gpuDirtyRanges) {
-                            uint64_t cs = std::max<uint64_t>(rng.offset, ds);
-                            uint64_t ce = std::min<uint64_t>(rngEnd, std::min<uint64_t>(de, maxBytes));
+                        for (const auto& dr : m.gpuDirtyRanges) {
+                            if (dr.submitSeq > s.maxCompletedSubmitSeq) continue;
+                            uint64_t cs = std::max<uint64_t>(rng.offset, dr.start);
+                            uint64_t ce = std::min<uint64_t>(rngEnd, std::min<uint64_t>(dr.end, maxBytes));
                             if (ce > cs) {
-                                syncMemoryRangeHostToShadow(m, cs, ce);
+                                syncMemoryRangeHostToShadow(m, cs, ce, dr.exactBufferWrite);
                             }
                         }
                     }
@@ -3278,6 +3357,8 @@ struct PocketLxGpuServer::Impl {
                 std::vector<std::vector<uint64_t>> waitVals(submitCount), sigVals(submitCount);
                 std::vector<std::vector<VkCommandBuffer>> cmdBufLists(submitCount);
                 std::vector<VkCommandBuffer> transientCmds;
+                const uint64_t batchSeq = ++s.submitSeqCounter;
+                s.activeSubmitSeq = batchSeq;
 
                 for (uint32_t i = 0; i < submitCount; ++i) {
                     uint32_t wCnt = 0, cCnt = 0, sCnt = 0;
@@ -3340,6 +3421,7 @@ struct PocketLxGpuServer::Impl {
                             if (sh != 0) {
                                 uint64_t& cur = s.timelineMaxSubmitted[sh];
                                 if (sigVals[i][j] > cur) cur = sigVals[i][j];
+                                s.timelineSubmitSeq[sh].emplace_back(sigVals[i][j], batchSeq);
                             }
                         }
                     }
@@ -3360,10 +3442,14 @@ struct PocketLxGpuServer::Impl {
                                   sCnt, sigSems[i].data()};
                 }
 
+                s.activeSubmitSeq = 0;
                 VkResult res;
                 {
                     std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
                     res = vkQueueSubmit(presenter.vkGraphicsQueue(), submitCount, submits.data(), fence);
+                    if (res == VK_SUCCESS && fenceH != 0) {
+                        s.fenceSubmitSeq[fenceH] = batchSeq;
+                    }
                     if (!transientCmds.empty()) {
                         vkQueueWaitIdle(presenter.vkGraphicsQueue());
                         vkFreeCommandBuffers(dev, s.internalCmdPool, static_cast<uint32_t>(transientCmds.size()), transientCmds.data());
@@ -3392,6 +3478,7 @@ struct PocketLxGpuServer::Impl {
                         vkDestroyFence(dev, it->second, nullptr);
                         s.fences.erase(it);
                     }
+                    s.fenceSubmitSeq.erase(h);
                 }
                 return VK_SUCCESS;
             }
@@ -3415,7 +3502,9 @@ struct PocketLxGpuServer::Impl {
                 auto it = s.fences.find(fh);
                 if (it == s.fences.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                 VkResult res = vkGetFenceStatus(dev, it->second);
-                if (res == VK_SUCCESS) syncHostToShadow(s);
+                if (res == VK_SUCCESS) {
+                    syncHostToShadow(s, resolveCompletedSeqForFence(s, fh));
+                }
                 return res;
             }
             case OP_WAIT_FOR_FENCES: {
@@ -3425,16 +3514,27 @@ struct PocketLxGpuServer::Impl {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
                 std::vector<VkFence> fs;
+                std::vector<uint64_t> fHandles;
                 for (uint32_t i = 0; i < cnt; ++i) {
                     uint64_t fh = 0;
                     if (r.readPod(fh)) {
                         auto it = s.fences.find(fh);
-                        if (it != s.fences.end()) fs.push_back(it->second);
+                        if (it != s.fences.end()) {
+                            fs.push_back(it->second);
+                            fHandles.push_back(fh);
+                        }
                     }
                 }
                 if (fs.empty()) return VK_SUCCESS;
                 VkResult res = vkWaitForFences(dev, static_cast<uint32_t>(fs.size()), fs.data(), waitAll, timeout);
-                if (res == VK_SUCCESS) syncHostToShadow(s);
+                if (res == VK_SUCCESS) {
+                    for (size_t i = 0; i < fs.size(); ++i) {
+                        if (waitAll || vkGetFenceStatus(dev, fs[i]) == VK_SUCCESS) {
+                            resolveCompletedSeqForFence(s, fHandles[i]);
+                        }
+                    }
+                    syncHostToShadow(s, s.maxCompletedSubmitSeq);
+                }
                 return res;
             }
             case OP_CREATE_SEMAPHORE: {
@@ -3477,6 +3577,7 @@ struct PocketLxGpuServer::Impl {
                         s.semaphores.erase(it);
                     }
                     s.timelineMaxSubmitted.erase(h);
+                    s.timelineSubmitSeq.erase(h);
                 }
                 return VK_SUCCESS;
             }
@@ -3490,9 +3591,9 @@ struct PocketLxGpuServer::Impl {
                 uint64_t val = 0;
                 VkResult res = procs.getSemaphoreCounterValue(dev, it->second, &val);
                 if (res == VK_SUCCESS) {
-                    auto tit = s.timelineMaxSubmitted.find(sh);
-                    if (tit != s.timelineMaxSubmitted.end() && val >= tit->second) {
-                        syncHostToShadow(s);
+                    uint64_t doneSeq = resolveCompletedSeqForTimeline(s, sh, val);
+                    if (doneSeq > 0) {
+                        syncHostToShadow(s, doneSeq);
                     }
                     w.writePod(val);
                     outRespBytes = w.bytesWritten();
@@ -3506,6 +3607,7 @@ struct PocketLxGpuServer::Impl {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
                 std::vector<VkSemaphore> sems(cnt);
+                std::vector<uint64_t> semHandles(cnt);
                 std::vector<uint64_t> vals(cnt);
                 for (uint32_t i = 0; i < cnt; ++i) {
                     uint64_t sh = 0;
@@ -3513,6 +3615,7 @@ struct PocketLxGpuServer::Impl {
                     auto it = s.semaphores.find(sh);
                     if (it == s.semaphores.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                     sems[i] = it->second;
+                    semHandles[i] = sh;
                 }
                 if (cnt > 0 && !r.readBytes(vals.data(), cnt * sizeof(uint64_t))) {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
@@ -3522,7 +3625,19 @@ struct PocketLxGpuServer::Impl {
                 if (!procs.waitSemaphores) return VK_ERROR_EXTENSION_NOT_PRESENT;
                 VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, flags, cnt, sems.data(), vals.data()};
                 VkResult res = procs.waitSemaphores(dev, &wi, timeout);
-                if (res == VK_SUCCESS) syncHostToShadow(s);
+                if (res == VK_SUCCESS) {
+                    const bool waitAny = (flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
+                    for (uint32_t i = 0; i < cnt; ++i) {
+                        uint64_t curVal = vals[i];
+                        if (waitAny && procs.getSemaphoreCounterValue) {
+                            if (procs.getSemaphoreCounterValue(dev, sems[i], &curVal) != VK_SUCCESS) {
+                                continue;
+                            }
+                        }
+                        resolveCompletedSeqForTimeline(s, semHandles[i], curVal);
+                    }
+                    syncHostToShadow(s, s.maxCompletedSubmitSeq);
+                }
                 return res;
             }
             case OP_SIGNAL_SEMAPHORE: {
@@ -3959,7 +4074,8 @@ struct PocketLxGpuServer::Impl {
                     vkQueueSubmit(presenter.vkGraphicsQueue(), 1, &si, sc.presentFence);
                     vkWaitForFences(dev, 1, &sc.presentFence, VK_TRUE, UINT64_MAX);
                 }
-                syncHostToShadow(s);
+                s.maxCompletedSubmitSeq = s.submitSeqCounter;
+                syncHostToShadow(s, UINT64_MAX);
 
                 compositor.notifySurfaceFramePresented(sc.surfaceToken, img.bufferToken);
                 GpuQueuePresentResp resp{img.bufferToken, sc.width, sc.height};

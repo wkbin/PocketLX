@@ -35,7 +35,7 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.progressindicator.LinearProgressIndicator
+import io.github.wkbin.pocketlx.ui.WavyLinearProgressView
 import io.github.wkbin.pocketlx.container.ContainerAdapter
 import io.github.wkbin.pocketlx.container.ContainerDetailActivity
 import io.github.wkbin.pocketlx.container.ContainerRuntimeManager
@@ -70,6 +70,11 @@ class MainActivity : AppCompatActivity() {
         const val TAB_CONTAINERS = "containers"
         const val TAB_SETTINGS = "settings"
         const val QQ_GROUP_NUMBER = "338110558"
+        const val ACTION_LAUNCH_SHORTCUT = "io.github.wkbin.pocketlx.ACTION_LAUNCH_SHORTCUT"
+        const val EXTRA_CONTAINER_ID = "extra_container_id"
+        const val EXTRA_AUTO_LAUNCH_EXEC = "extra_auto_launch_exec"
+        const val EXTRA_AUTO_LAUNCH_LABEL = "extra_auto_launch_label"
+        const val EXTRA_TERMINAL_APP = "extra_terminal_app"
 
         @Volatile
         private var hasAutoStartedInProcess = false
@@ -106,6 +111,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rowDefaultMirror: LinearLayout
     private lateinit var tvDefaultMirrorValue: TextView
     private lateinit var rowEnvCheck: LinearLayout
+    private lateinit var rowPermissions: LinearLayout
     private lateinit var switchGlobalVerboseLog: MaterialSwitch
     private lateinit var rowGlobalDiagnostics: LinearLayout
     private lateinit var tvGlobalCrashSummary: TextView
@@ -205,6 +211,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleAutomationIntents(): Boolean {
+        if (intent.action == ACTION_LAUNCH_SHORTCUT) {
+            val cid = intent.getStringExtra(EXTRA_CONTAINER_ID).orEmpty()
+            val execCmd = intent.getStringExtra(EXTRA_AUTO_LAUNCH_EXEC).orEmpty()
+            val label = intent.getStringExtra(EXTRA_AUTO_LAUNCH_LABEL).orEmpty()
+            val termApp = intent.getBooleanExtra(EXTRA_TERMINAL_APP, false)
+            val target = containerStore.getContainer(cid)
+            if (target != null) {
+                containerStore.markLaunched(target.id)
+                if (target.hasDesktop() && !termApp) {
+                    startActivity(
+                        Intent(this, DesktopActivity::class.java).apply {
+                            putExtra(DesktopActivity.EXTRA_CONTAINER_ID, target.id)
+                            putExtra(EXTRA_AUTO_LAUNCH_EXEC, execCmd)
+                            putExtra(EXTRA_AUTO_LAUNCH_LABEL, label)
+                        }
+                    )
+                } else {
+                    startActivity(
+                        Intent(this, ContainerShellActivity::class.java).apply {
+                            putExtra(ContainerShellActivity.EXTRA_CONTAINER_ID, target.id)
+                            putExtra(EXTRA_AUTO_LAUNCH_EXEC, execCmd)
+                        }
+                    )
+                }
+                return true
+            }
+        }
         val autoSmoke = intent.getBooleanExtra("auto_desktop_smoke", false)
         val autoBootstrap = intent.getBooleanExtra("auto_bootstrap", false)
         val runSelfTest = intent.getBooleanExtra("run_selftest", false)
@@ -257,6 +290,7 @@ class MainActivity : AppCompatActivity() {
         rowDefaultMirror = findViewById(R.id.rowDefaultMirror)
         tvDefaultMirrorValue = findViewById(R.id.tvDefaultMirrorValue)
         rowEnvCheck = findViewById(R.id.rowEnvCheck)
+        rowPermissions = findViewById(R.id.rowPermissions)
         switchGlobalVerboseLog = findViewById(R.id.switchGlobalVerboseLog)
         rowGlobalDiagnostics = findViewById(R.id.rowGlobalDiagnostics)
         tvGlobalCrashSummary = findViewById(R.id.tvGlobalCrashSummary)
@@ -356,6 +390,13 @@ class MainActivity : AppCompatActivity() {
             startActivity(
                 Intent(this, CreateContainerActivity::class.java).apply {
                     putExtra(CreateContainerActivity.EXTRA_CHECK_ONLY, true)
+                }
+            )
+        }
+        rowPermissions.setOnClickListener {
+            startActivity(
+                Intent(this, CreateContainerActivity::class.java).apply {
+                    putExtra(CreateContainerActivity.EXTRA_PERMISSIONS_ONLY, true)
                 }
             )
         }
@@ -678,13 +719,15 @@ class MainActivity : AppCompatActivity() {
         val padH = (22f * d).toInt()
         val padV = (14f * d).toInt()
 
-        val progressBar = LinearProgressIndicator(this).apply {
+        val progressBar = WavyLinearProgressView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (24f * d).toInt()
+            )
             max = 100
-            progress = 0
-            trackCornerRadius = (4f * d).toInt()
-            trackThickness = (6f * d).toInt()
-            setIndicatorColor(ContextCompat.getColor(this@MainActivity, R.color.m3_primary_pill))
-            trackColor = ContextCompat.getColor(this@MainActivity, R.color.progress_track)
+            strokeWidthPx = 5.5f * d
+            amplitudePx = 3.5f * d
+            isIndeterminate = true
         }
         val tvStats = TextView(this).apply {
             text = getString(R.string.settings_update_connecting)

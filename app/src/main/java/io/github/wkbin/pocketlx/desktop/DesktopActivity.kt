@@ -1,7 +1,9 @@
 package io.github.wkbin.pocketlx.desktop
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
@@ -34,6 +36,7 @@ import io.github.wkbin.pocketlx.PocketLxSession
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.clipboard.ClipboardSyncManager
+import io.github.wkbin.pocketlx.container.ContainerKeepAliveService
 import io.github.wkbin.pocketlx.container.ContainerRuntimeManager
 import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.container.LinuxContainer
@@ -55,6 +58,7 @@ import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.shell.ContainerShellActivity
+import io.github.wkbin.pocketlx.storage.SharedStorageHelper
 import io.github.wkbin.pocketlx.ui.PocketLxSplashView
 import java.io.File
 import java.util.concurrent.Executors
@@ -100,6 +104,8 @@ class DesktopActivity : AppCompatActivity() {
     private var autoDesktopSmoke = false
     private var smokeLogged = false
     private var sessionGeneration = 0
+    private var pendingAutoLaunchExec: String? = null
+    private var desktopShellStarted = false
 
     private val splashHandler = Handler(Looper.getMainLooper())
     private var splashDismissRunnable: Runnable? = null
@@ -125,6 +131,8 @@ class DesktopActivity : AppCompatActivity() {
             rootfsPath = containerRootfsDir.absolutePath
         )
         autoDesktopSmoke = intent.getBooleanExtra("auto_desktop_smoke", false)
+        pendingAutoLaunchExec = intent.getStringExtra(MainActivity.EXTRA_AUTO_LAUNCH_EXEC)
+            ?.takeIf { it.isNotBlank() }
 
         setContentView(R.layout.activity_desktop)
         bindViews()
@@ -150,6 +158,8 @@ class DesktopActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val autoExec = intent.getStringExtra(MainActivity.EXTRA_AUTO_LAUNCH_EXEC)
+            ?.takeIf { it.isNotBlank() }
         val nextId = intent.getStringExtra(EXTRA_CONTAINER_ID)
         if (!nextId.isNullOrBlank() && nextId != container.id) {
             val next = containerStore.getContainer(nextId) ?: return
@@ -160,6 +170,7 @@ class DesktopActivity : AppCompatActivity() {
                 loaderPath = rootfsManager.loaderFile.absolutePath,
                 rootfsPath = containerRootfsDir.absolutePath
             )
+            pendingAutoLaunchExec = autoExec
             ContainerRuntimeManager.setActiveDesktop(container.id) {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
@@ -169,6 +180,12 @@ class DesktopActivity : AppCompatActivity() {
                 }
             }
             ensureDesktopSessionStarted()
+        } else if (autoExec != null) {
+            if (desktopShellStarted && guestSession.isRunning()) {
+                launchShortcutCommand(autoExec)
+            } else {
+                pendingAutoLaunchExec = autoExec
+            }
         }
     }
 
@@ -460,6 +477,17 @@ class DesktopActivity : AppCompatActivity() {
         }
         val sessionReady = desktopController.startSessionForRootfs(containerRootfsDir)
         if (!sessionReady) return
+        ContainerKeepAliveService.start(this, container.id, container.name)
+        if (container.audioEnabled || container.microphoneEnabled) {
+            val micGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            desktopController.startAudioForRootfs(
+                rootfsDir = containerRootfsDir,
+                playbackEnabled = container.audioEnabled,
+                micEnabled = container.microphoneEnabled && micGranted
+            )
+        }
         clipboardSyncManager.start()
         externalDisplayManager.start()
         if (!desktopSurfaceBound) {
@@ -544,12 +572,18 @@ class DesktopActivity : AppCompatActivity() {
             runOnUiThread {
                 if (gen != sessionGeneration) return@runOnUiThread
                 val desktop = rootfsManager.detectDesktopInDir(containerRootfsDir, container.desktop)
+                val effectiveDesktop = if (desktop == DesktopEnvironment.NONE) DesktopEnvironment.XFCE else desktop
+                val userCursorTheme = rootfsManager.readUserCursorTheme(containerRootfsDir, effectiveDesktop)
+                val sharedDir = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
                 val ok = guestSession.startUbuntuDesktopSession(
                     ubuntuRootfsPath = containerRootfsDir.absolutePath,
                     config = DesktopLaunchConfig(
                         uiScale = scaled.uiScale,
-                        desktop = if (desktop == DesktopEnvironment.NONE) DesktopEnvironment.XFCE else desktop,
-                        gpuMode = container.gpuMode
+                        desktop = effectiveDesktop,
+                        gpuMode = container.gpuMode,
+                        audioEnabled = container.audioEnabled || container.microphoneEnabled,
+                        sharedHostDir = sharedDir?.absolutePath,
+                        cursorThemeOverride = userCursorTheme
                     ),
                     onOutput = { chunk ->
                         val trimmed = chunk.trim()
@@ -563,16 +597,24 @@ class DesktopActivity : AppCompatActivity() {
                                 }
                             } else if (trimmed.contains("Launching startplasma-x11")) {
                                 runOnUiThread {
-                                    if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
-                                        splashOverlay.updateStatus(getString(R.string.desktop_splash_kde))
-                                        scheduleSplashDismiss(2_400L)
+                                    if (gen == sessionGeneration) {
+                                        desktopShellStarted = true
+                                        if (splashOverlay.visibility == View.VISIBLE) {
+                                            splashOverlay.updateStatus(getString(R.string.desktop_splash_kde))
+                                            scheduleSplashDismiss(2_400L)
+                                        }
+                                        flushPendingShortcutLaunch(2_200L)
                                     }
                                 }
                             } else if (trimmed.contains("Launching startxfce4")) {
                                 runOnUiThread {
-                                    if (gen == sessionGeneration && splashOverlay.visibility == View.VISIBLE) {
-                                        splashOverlay.updateStatus(getString(R.string.desktop_splash_xfce))
-                                        scheduleSplashDismiss(1_500L)
+                                    if (gen == sessionGeneration) {
+                                        desktopShellStarted = true
+                                        if (splashOverlay.visibility == View.VISIBLE) {
+                                            splashOverlay.updateStatus(getString(R.string.desktop_splash_xfce))
+                                            scheduleSplashDismiss(1_500L)
+                                        }
+                                        flushPendingShortcutLaunch(1_600L)
                                     }
                                 }
                             }
@@ -582,6 +624,8 @@ class DesktopActivity : AppCompatActivity() {
                         runOnUiThread {
                             if (gen != sessionGeneration) return@runOnUiThread
                             sessionStarting = false
+                            desktopShellStarted = false
+                            ContainerKeepAliveService.stop(this)
                             cancelSplashAndHide()
                             Toast.makeText(this, getString(R.string.desktop_exited, container.name, code), Toast.LENGTH_SHORT).show()
                         }
@@ -644,10 +688,54 @@ class DesktopActivity : AppCompatActivity() {
         splashOverlay.hideImmediate()
     }
 
+    private fun flushPendingShortcutLaunch(delayMs: Long) {
+        val cmd = pendingAutoLaunchExec ?: return
+        pendingAutoLaunchExec = null
+        val gen = sessionGeneration
+        splashHandler.postDelayed({
+            if (!isFinishing && !isDestroyed && gen == sessionGeneration && guestSession.isRunning()) {
+                launchShortcutCommand(cmd)
+            }
+        }, delayMs)
+    }
+
+    private fun launchShortcutCommand(execCmd: String) {
+        val sharedDir = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
+        val env = buildList {
+            add("HOME=/root")
+            add("USER=root")
+            add("DISPLAY=:0")
+            add("WAYLAND_DISPLAY=wayland-0")
+            add("XDG_RUNTIME_DIR=/tmp")
+            add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            if (container.audioEnabled || container.microphoneEnabled) {
+                add("PULSE_SERVER=unix:/tmp/.pocketlx_pulse")
+                add("PULSE_COOKIE=/tmp/.pocketlx_pulse_cookie")
+            }
+            if (sharedDir != null) add("__POCKETLX_SHARED_HOST=${sharedDir.absolutePath}")
+        }.toTypedArray()
+        executor.execute {
+            val launcher = PocketLxSession(
+                loaderPath = rootfsManager.loaderFile.absolutePath,
+                rootfsPath = containerRootfsDir.absolutePath
+            )
+            launcher.startCommand(
+                guestCmd = "/bin/sh",
+                args = arrayOf("-c", "nohup $execCmd >/tmp/pocketlx_shortcut.log 2>&1 &"),
+                env = env,
+                onOutput = {},
+                onExit = {},
+                targetRootfsPath = containerRootfsDir.absolutePath
+            )
+        }
+    }
+
     private fun teardownDesktopSession() {
+        ContainerKeepAliveService.stop(this)
         cancelSplashAndHide()
         sessionGeneration++
         sessionStarting = false
+        desktopShellStarted = false
         inputBridge.releaseAllPressedKeys()
         guestSession.stop()
         clipboardSyncManager.stop()

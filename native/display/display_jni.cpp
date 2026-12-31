@@ -1,5 +1,6 @@
 #include "gpu_presenter.h"
 #include "gpu_server.h"
+#include "pulse_audio_server.h"
 #include "wayland_compositor.h"
 
 #include <android/log.h>
@@ -149,6 +150,7 @@ struct PocketLxDisplayEngine {
     pocketlx::GpuPresenter presenter;
     std::unique_ptr<pocketlx::WaylandCompositor> compositor;
     std::unique_ptr<pocketlx::PocketLxGpuServer> gpuServer;
+    std::unique_ptr<pocketlx::PulseAudioServer> audioServer;
 
     bool gpuReady = false;
     bool serversReady = false;
@@ -159,6 +161,7 @@ struct PocketLxDisplayEngine {
     jmethodID clipboardMethod = nullptr;
 
     ~PocketLxDisplayEngine() {
+        if (audioServer) audioServer->stop();
         if (gpuServer) gpuServer->stop();
         if (compositor) compositor->stop();
         presenter.shutdown();
@@ -529,6 +532,55 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeSetClipboardCa
             });
         }
     }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeStartAudioServer(
+        JNIEnv* env,
+        jobject /*thiz*/,
+        jlong handle,
+        jstring jPulseSocketPath,
+        jboolean playbackEnabled,
+        jboolean micEnabled) {
+    auto* eng = fromHandle(handle);
+    if (!eng) return JNI_FALSE;
+    std::string pulsePath = jstrToStd(env, jPulseSocketPath);
+    if (pulsePath.empty()) return JNI_FALSE;
+    if (eng->audioServer) {
+        eng->audioServer->setConfig(playbackEnabled == JNI_TRUE, micEnabled == JNI_TRUE);
+        return eng->audioServer->isRunning() ? JNI_TRUE : JNI_FALSE;
+    }
+    auto srv = std::make_unique<pocketlx::PulseAudioServer>(
+        pulsePath, playbackEnabled == JNI_TRUE, micEnabled == JNI_TRUE);
+    if (!srv->start()) {
+        LOGE("PulseAudioServer failed to start on %s", pulsePath.c_str());
+        return JNI_FALSE;
+    }
+    eng->audioServer = std::move(srv);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeSetAudioConfig(
+        JNIEnv* /*env*/,
+        jobject /*thiz*/,
+        jlong handle,
+        jboolean playbackEnabled,
+        jboolean micEnabled) {
+    auto* eng = fromHandle(handle);
+    if (!eng || !eng->audioServer) return;
+    eng->audioServer->setConfig(playbackEnabled == JNI_TRUE, micEnabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeStopAudioServer(
+        JNIEnv* /*env*/,
+        jobject /*thiz*/,
+        jlong handle) {
+    auto* eng = fromHandle(handle);
+    if (!eng || !eng->audioServer) return;
+    eng->audioServer->stop();
+    eng->audioServer.reset();
 }
 
 extern "C" JNIEXPORT void JNICALL

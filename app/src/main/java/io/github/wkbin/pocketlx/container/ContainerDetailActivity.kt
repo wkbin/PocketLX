@@ -1,22 +1,31 @@
 package io.github.wkbin.pocketlx.container
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.text.InputType
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -24,18 +33,27 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import io.github.wkbin.pocketlx.ui.WavyLinearProgressView
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
+import io.github.wkbin.pocketlx.apps.AppCenterActivity
 import io.github.wkbin.pocketlx.desktop.DesktopActivity
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.ReadinessChecker
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
+import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.settings.UiScaleMode
 import io.github.wkbin.pocketlx.shell.ContainerShellActivity
+import io.github.wkbin.pocketlx.shortcuts.AppShortcutManager
+import io.github.wkbin.pocketlx.shortcuts.DesktopEntryScanner
+import io.github.wkbin.pocketlx.storage.ContainerDocumentsProvider
+import io.github.wkbin.pocketlx.storage.SharedStorageHelper
 import java.io.File
+import java.io.InterruptedIOException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ContainerDetailActivity : AppCompatActivity() {
 
@@ -70,11 +88,36 @@ class ContainerDetailActivity : AppCompatActivity() {
     private lateinit var tvDetailScaleValue: TextView
     private lateinit var rowDetailNetwork: LinearLayout
     private lateinit var tvDetailNetworkValue: TextView
+    private lateinit var rowDetailApps: LinearLayout
+    private lateinit var rowDetailAudio: LinearLayout
+    private lateinit var tvDetailAudioValue: TextView
+    private lateinit var rowDetailShortcuts: LinearLayout
     private lateinit var rowDetailLogs: LinearLayout
     private lateinit var tvDetailLogsSub: TextView
     private lateinit var rowDetailShell: LinearLayout
     private lateinit var rowDetailStorage: LinearLayout
     private lateinit var tvDetailStorageValue: TextView
+
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            containerStore.updateContainer(containerId) {
+                it.copy(microphoneEnabled = true, audioEnabled = true)
+            }
+            bindContainer()
+        } else {
+            Toast.makeText(this, R.string.detail_audio_mic_denied, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val exportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/gzip")
+    ) { uri ->
+        if (uri != null) {
+            startContainerExport(uri)
+        }
+    }
 
     private val runtimeListener: () -> Unit = {
         runOnUiThread {
@@ -123,6 +166,10 @@ class ContainerDetailActivity : AppCompatActivity() {
         tvDetailScaleValue = findViewById(R.id.tvDetailScaleValue)
         rowDetailNetwork = findViewById(R.id.rowDetailNetwork)
         tvDetailNetworkValue = findViewById(R.id.tvDetailNetworkValue)
+        rowDetailApps = findViewById(R.id.rowDetailApps)
+        rowDetailAudio = findViewById(R.id.rowDetailAudio)
+        tvDetailAudioValue = findViewById(R.id.tvDetailAudioValue)
+        rowDetailShortcuts = findViewById(R.id.rowDetailShortcuts)
         rowDetailLogs = findViewById(R.id.rowDetailLogs)
         tvDetailLogsSub = findViewById(R.id.tvDetailLogsSub)
         rowDetailShell = findViewById(R.id.rowDetailShell)
@@ -177,6 +224,15 @@ class ContainerDetailActivity : AppCompatActivity() {
         rowDetailGpu.setOnClickListener { showGpuModeDialog() }
         rowDetailDisplay.setOnClickListener { showUiScaleDialog() }
         rowDetailNetwork.setOnClickListener { showNetworkMirrorDialog() }
+        rowDetailApps.setOnClickListener {
+            startActivity(
+                Intent(this, AppCenterActivity::class.java).apply {
+                    putExtra(AppCenterActivity.EXTRA_CONTAINER_ID, containerId)
+                }
+            )
+        }
+        rowDetailAudio.setOnClickListener { showAudioDialog() }
+        rowDetailShortcuts.setOnClickListener { showShortcutsDialog() }
         rowDetailLogs.setOnClickListener { exportAndPreviewLogs() }
         rowDetailShell.setOnClickListener { openRootShell() }
         rowDetailStorage.setOnClickListener { showStorageDialog() }
@@ -223,8 +279,9 @@ class ContainerDetailActivity : AppCompatActivity() {
         }
 
         val hasDesktop = c.hasDesktop()
-        rowDetailGpu.visibility = if (hasDesktop) android.view.View.VISIBLE else android.view.View.GONE
-        rowDetailDisplay.visibility = if (hasDesktop) android.view.View.VISIBLE else android.view.View.GONE
+        rowDetailGpu.visibility = if (hasDesktop) View.VISIBLE else View.GONE
+        rowDetailDisplay.visibility = if (hasDesktop) View.VISIBLE else View.GONE
+        rowDetailAudio.visibility = if (hasDesktop) View.VISIBLE else View.GONE
         rowDetailNetwork.setBackgroundResource(
             if (hasDesktop) R.drawable.bg_m3_group_mid else R.drawable.bg_m3_group_top
         )
@@ -233,6 +290,14 @@ class ContainerDetailActivity : AppCompatActivity() {
             lp.topMargin = ((if (hasDesktop) 3f else 16f) * d).toInt()
             rowDetailNetwork.layoutParams = lp
         }
+
+        tvDetailAudioValue.text = getString(
+            when {
+                c.audioEnabled && c.microphoneEnabled -> R.string.detail_audio_status_mic
+                c.audioEnabled -> R.string.detail_audio_status_on
+                else -> R.string.detail_audio_status_off
+            }
+        )
 
         tvDetailLogsSub.text = getString(
             if (hasDesktop) R.string.detail_row_logs_sub else R.string.detail_row_logs_sub_cli
@@ -248,8 +313,11 @@ class ContainerDetailActivity : AppCompatActivity() {
             getString(R.string.detail_network_shared)
         }
         val sizeText = if (cachedSizeBytes >= 0L) ReadinessChecker.formatBytes(cachedSizeBytes) else getString(R.string.detail_calculating)
+        val mountDesc = SharedStorageHelper.describeMountSource(
+            this, c.sharedStorageEnabled, PocketLxSettings.isChineseLocale(this)
+        )
         tvDetailSize.text = sizeText
-        tvDetailStorageValue.text = "containers/${c.id}/rootfs · $sizeText"
+        tvDetailStorageValue.text = "$mountDesc · $sizeText"
     }
 
     private fun loadStorageSizeAsync() {
@@ -323,21 +391,33 @@ class ContainerDetailActivity : AppCompatActivity() {
     private fun showGpuModeDialog() {
         val c = container ?: return
         val modes = GpuRenderMode.entries
-        val labels = modes.map { "${it.localizedTitle(this)}\n${it.localizedSubtitle(this)}" }.toTypedArray()
-        val idx = modes.indexOf(c.gpuMode).coerceAtLeast(0)
-        MaterialAlertDialogBuilder(this)
+        val d = resources.displayMetrics.density
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (8f * d).toInt(), 0, (4f * d).toInt())
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.detail_row_gpu)
-            .setSingleChoiceItems(labels, idx) { dialog, which ->
-                val chosen = modes[which]
-                containerStore.updateContainer(c.id) { it.copy(gpuMode = chosen) }
+            .setView(list)
+            .setNegativeButton(R.string.action_cancel, null)
+            .create()
+        val inflater = LayoutInflater.from(this)
+        for (mode in modes) {
+            val row = inflater.inflate(R.layout.item_gpu_mode_option, list, false)
+            row.findViewById<TextView>(R.id.tvOptionTitle).text = mode.localizedTitle(this)
+            row.findViewById<TextView>(R.id.tvOptionSubtitle).text = mode.localizedSubtitle(this)
+            row.findViewById<RadioButton>(R.id.rbOptionSelected).isChecked = mode == c.gpuMode
+            row.setOnClickListener {
+                containerStore.updateContainer(c.id) { it.copy(gpuMode = mode) }
                 bindContainer()
                 dialog.dismiss()
                 if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
                     Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton(R.string.action_cancel, null)
-            .show()
+            list.addView(row)
+        }
+        dialog.show()
     }
 
     private fun showUiScaleDialog() {
@@ -425,12 +505,271 @@ class ContainerDetailActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAudioDialog() {
+        val c = container ?: return
+        val items = arrayOf(
+            getString(R.string.detail_audio_toggle_playback),
+            getString(R.string.detail_audio_toggle_mic)
+        )
+        val checked = booleanArrayOf(c.audioEnabled, c.microphoneEnabled)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.detail_row_audio)
+            .setMultiChoiceItems(items, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                val wantPlayback = checked[0]
+                val wantMic = checked[1]
+                if (wantMic && ContextCompat.checkSelfPermission(
+                        this, Manifest.permission.RECORD_AUDIO
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    containerStore.updateContainer(c.id) {
+                        it.copy(audioEnabled = wantPlayback, microphoneEnabled = false)
+                    }
+                    bindContainer()
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    containerStore.updateContainer(c.id) {
+                        it.copy(audioEnabled = wantPlayback, microphoneEnabled = wantMic)
+                    }
+                    bindContainer()
+                    if (ContainerRuntimeManager.isDesktopRunning(c.id)) {
+                        Toast.makeText(this, R.string.detail_restart_hint, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun showShortcutsDialog() {
+        val c = container ?: return
+        val isZh = PocketLxSettings.isChineseLocale(this)
+        val rootfs = containerStore.rootfsDir(c.id)
+        executor.execute {
+            val entries = if (c.hasDesktop()) DesktopEntryScanner.scan(rootfs, isZh) else emptyList()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val labels = ArrayList<String>(entries.size + 1)
+                labels.add(getString(R.string.shortcuts_custom_entry))
+                entries.forEach { labels.add(it.name) }
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.shortcuts_picker_title)
+                    .setItems(labels.toTypedArray()) { _, which ->
+                        if (which == 0) {
+                            showCustomShortcutDialog()
+                        } else {
+                            val app = entries[which - 1]
+                            val ok = AppShortcutManager.pinShortcut(
+                                context = this,
+                                container = c,
+                                label = app.name,
+                                execCommand = app.execCommand,
+                                iconFile = app.iconFile,
+                                terminalApp = app.terminal
+                            )
+                            Toast.makeText(
+                                this,
+                                if (ok) R.string.shortcuts_pin_sent else R.string.shortcuts_pin_unsupported,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    .setNegativeButton(R.string.action_close, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun showCustomShortcutDialog() {
+        val c = container ?: return
+        val d = resources.displayMetrics.density
+        val pad = (16f * d).toInt()
+        val etLabel = EditText(this).apply { hint = getString(R.string.shortcuts_custom_label_hint) }
+        val etCmd = EditText(this).apply { hint = getString(R.string.shortcuts_custom_cmd_hint) }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(etLabel)
+            addView(etCmd)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.shortcuts_custom_title)
+            .setView(wrap)
+            .setPositiveButton(R.string.action_ok) { _, _ ->
+                val label = etLabel.text.toString().trim()
+                val cmd = etCmd.text.toString().trim()
+                if (cmd.isEmpty()) return@setPositiveButton
+                val ok = AppShortcutManager.pinShortcut(
+                    context = this,
+                    container = c,
+                    label = label.ifEmpty { cmd.substringBefore(' ') },
+                    execCommand = cmd,
+                    terminalApp = !c.hasDesktop()
+                )
+                Toast.makeText(
+                    this,
+                    if (ok) R.string.shortcuts_pin_sent else R.string.shortcuts_pin_unsupported,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
     private fun showStorageDialog() {
         val c = container ?: return
+        val actions = arrayOf(
+            getString(R.string.detail_storage_action_browse),
+            getString(R.string.detail_storage_action_all_files),
+            getString(R.string.detail_storage_action_toggle_mount),
+            getString(R.string.detail_storage_action_export),
+            getString(R.string.detail_storage_action_path)
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.detail_row_storage)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> openContainerInFilesApp(c)
+                    1 -> requestAllFilesAccess()
+                    2 -> {
+                        val next = !c.sharedStorageEnabled
+                        containerStore.updateContainer(c.id) { it.copy(sharedStorageEnabled = next) }
+                        bindContainer()
+                        Toast.makeText(
+                            this,
+                            if (next) R.string.detail_storage_mount_enabled else R.string.detail_storage_mount_disabled,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    3 -> launchExportPicker(c)
+                    4 -> showIsolatedPathDialog(c)
+                }
+            }
+            .setNegativeButton(R.string.action_close, null)
+            .show()
+    }
+
+    private fun openContainerInFilesApp(c: LinuxContainer) {
+        val authority = ContainerDocumentsProvider.authority(packageName)
+        val rootUri = DocumentsContract.buildRootUri(authority, c.id)
+        val viewIntent = Intent(Intent.ACTION_VIEW, rootUri).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        val ok = runCatching { startActivity(viewIntent) }.isSuccess
+        if (!ok) {
+            val browseIntent = Intent("android.intent.action.VIEW").apply {
+                setDataAndType(
+                    DocumentsContract.buildTreeDocumentUri(
+                        authority, ContainerDocumentsProvider.encodeDocumentId(c.id, "")
+                    ),
+                    DocumentsContract.Document.MIME_TYPE_DIR
+                )
+            }
+            if (!runCatching { startActivity(browseIntent) }.isSuccess) {
+                Toast.makeText(this, R.string.detail_storage_no_files_app, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun requestAllFilesAccess() {
+        val ok = runCatching {
+            startActivity(SharedStorageHelper.createAllFilesAccessIntent(this))
+        }.isSuccess
+        if (!ok) {
+            runCatching { startActivity(SharedStorageHelper.createAllFilesFallbackIntent()) }
+        }
+    }
+
+    private fun launchExportPicker(c: LinuxContainer) {
+        val slug = c.name.replace(Regex("""[^a-zA-Z0-9._-]+"""), "_").trim('_').ifEmpty { c.id }
+        exportDocumentLauncher.launch("pocketlx-$slug.tar.gz")
+    }
+
+    private fun startContainerExport(uri: android.net.Uri) {
+        val c = container ?: return
+        val rootfs = containerStore.rootfsDir(c.id)
+        val cancelFlag = AtomicBoolean(false)
+        val d = resources.displayMetrics.density
+        val pad = (20f * d).toInt()
+        val progress = WavyLinearProgressView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (24f * d).toInt()
+            )
+            strokeWidthPx = 5.5f * d
+            amplitudePx = 3.5f * d
+            isIndeterminate = true
+        }
+        val tvStats = TextView(this).apply {
+            text = getString(R.string.detail_export_progress)
+            textSize = 13f
+            gravity = Gravity.START
+            setTextColor(ContextCompat.getColor(this@ContainerDetailActivity, R.color.text_secondary))
+            setPadding(0, (12f * d).toInt(), 0, 0)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+            addView(progress)
+            addView(tvStats)
+        }
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.detail_storage_action_export)
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton(R.string.action_cancel) { d0, _ ->
+                cancelFlag.set(true)
+                d0.dismiss()
+            }
+            .show()
+
+        executor.execute {
+            val res = runCatching {
+                val out = contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Cannot open destination URI")
+                out.use { stream ->
+                    ContainerExporter.exportToTarGz(
+                        rootfsDir = rootfs,
+                        outStream = stream,
+                        isCancelled = { cancelFlag.get() }
+                    ) { p ->
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed || !dlg.isShowing) return@runOnUiThread
+                            val speed = if (p.bytesPerSecond > 0L) " · ${ReadinessChecker.formatBytes(p.bytesPerSecond)}/s" else ""
+                            tvStats.text = "${p.stage} · ${ReadinessChecker.formatBytes(p.bytesProcessed)}$speed"
+                        }
+                    }
+                }
+            }
+            runOnUiThread {
+                if (dlg.isShowing) dlg.dismiss()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                res.onSuccess { bytes ->
+                    Toast.makeText(
+                        this,
+                        getString(R.string.detail_export_done, ReadinessChecker.formatBytes(bytes)),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    if (err !is InterruptedIOException) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.detail_export_failed, err.message ?: "error"),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showIsolatedPathDialog(c: LinuxContainer) {
         val rootfs = containerStore.rootfsDir(c.id)
         val sizeStr = if (cachedSizeBytes >= 0L) ReadinessChecker.formatBytes(cachedSizeBytes) else getString(R.string.detail_calculating)
         MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.detail_row_storage)
+            .setTitle(R.string.detail_storage_action_path)
             .setMessage(getString(R.string.detail_storage_msg, rootfs.absolutePath, sizeStr))
             .setPositiveButton(R.string.action_close, null)
             .setNeutralButton(R.string.detail_clean_tmp_log) { _, _ ->
@@ -451,7 +790,8 @@ class ContainerDetailActivity : AppCompatActivity() {
         val popup = PopupMenu(this, btnDetailMore)
         popup.menu.add(0, 1, 0, getString(R.string.detail_menu_rename))
         popup.menu.add(0, 2, 1, getString(R.string.detail_menu_clone))
-        popup.menu.add(0, 3, 2, getString(R.string.detail_menu_delete))
+        popup.menu.add(0, 4, 2, getString(R.string.detail_menu_export))
+        popup.menu.add(0, 3, 3, getString(R.string.detail_menu_delete))
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> showRenameDialog()
@@ -461,6 +801,7 @@ class ContainerDetailActivity : AppCompatActivity() {
                     }
                     startActivity(intent)
                 }
+                4 -> container?.let { launchExportPicker(it) }
                 3 -> confirmDeleteContainer()
             }
             true

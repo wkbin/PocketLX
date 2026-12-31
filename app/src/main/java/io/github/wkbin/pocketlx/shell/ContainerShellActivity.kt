@@ -23,6 +23,7 @@ import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.container.ContainerRuntimeManager
 import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
+import io.github.wkbin.pocketlx.storage.SharedStorageHelper
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -120,7 +121,14 @@ class ContainerShellActivity : AppCompatActivity() {
         appendLine("")
 
         val debugLoader = intent.getBooleanExtra("debug_loader", false)
-        startInteractiveShell(debugLoader)
+        val autoExec = intent.getStringExtra(MainActivity.EXTRA_AUTO_LAUNCH_EXEC)?.takeIf { it.isNotBlank() }
+        val sharedHost = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
+        startInteractiveShell(debugLoader, sharedHost?.absolutePath)
+        if (autoExec != null) {
+            shellRoot.postDelayed({
+                if (!isFinishing && !isDestroyed) runOrSend(autoExec)
+            }, 400L)
+        }
     }
 
     private fun bindViews() {
@@ -180,19 +188,22 @@ class ContainerShellActivity : AppCompatActivity() {
         finish()
     }
 
-    private fun startInteractiveShell(debugLoader: Boolean) {
+    private fun startInteractiveShell(debugLoader: Boolean, sharedHostPath: String? = null) {
         val shellBin = when {
             File(rootfsDir, "bin/bash").exists() -> "/bin/bash"
             File(rootfsDir, "usr/bin/bash").exists() -> "/usr/bin/bash"
             else -> "/bin/sh"
         }
-        val env = arrayOf(
-            "HOME=/root",
-            "USER=root",
-            "LOGNAME=root",
-            "TERM=xterm-256color",
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        )
+        val env = buildList {
+            add("HOME=/root")
+            add("USER=root")
+            add("LOGNAME=root")
+            add("TERM=xterm-256color")
+            add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            if (!sharedHostPath.isNullOrBlank()) {
+                add("__POCKETLX_SHARED_HOST=$sharedHostPath")
+            }
+        }.toTypedArray()
         val ok = session.startCommand(
             guestCmd = shellBin,
             args = arrayOf("-l"),

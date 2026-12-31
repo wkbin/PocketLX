@@ -14,6 +14,9 @@ data class DesktopLaunchConfig(
     val uiScale: Float = 1.0f,
     val desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
     val gpuMode: GpuRenderMode = GpuRenderMode.ZINK_HARDWARE,
+    val audioEnabled: Boolean = true,
+    val sharedHostDir: String? = null,
+    val cursorThemeOverride: String? = null,
     val extraEnv: Map<String, String> = emptyMap()
 )
 
@@ -207,7 +210,8 @@ class PocketLxSession(
             config.uiScale >= 1.35f -> 36
             else -> 24
         }
-        val cursorTheme = if (config.desktop == DesktopEnvironment.KDE) "breeze_cursors" else "Adwaita"
+        val defaultCursorTheme = if (config.desktop == DesktopEnvironment.KDE) "breeze_cursors" else "Adwaita"
+        val cursorTheme = config.cursorThemeOverride?.takeIf { it.isNotBlank() } ?: defaultCursorTheme
         envMap["XCURSOR_SIZE"] = cursorSize.toString()
         envMap["XCURSOR_THEME"] = cursorTheme
 
@@ -223,6 +227,15 @@ class PocketLxSession(
                 envMap["GDK_SCALE"] = "1"
                 envMap["GDK_DPI_SCALE"] = scaleStr
             }
+        }
+
+        if (config.audioEnabled) {
+            envMap["PULSE_SERVER"] = "unix:/tmp/.pocketlx_pulse"
+            envMap["PULSE_COOKIE"] = "/tmp/.pocketlx_pulse_cookie"
+        }
+        val sharedDir = config.sharedHostDir?.trim()
+        if (!sharedDir.isNullOrEmpty()) {
+            envMap["__POCKETLX_SHARED_HOST"] = sharedDir
         }
 
         val allowSoftwareOverride = config.gpuMode == GpuRenderMode.SOFTWARE_LLVMPIPE

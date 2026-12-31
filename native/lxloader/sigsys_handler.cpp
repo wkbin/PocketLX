@@ -291,7 +291,7 @@ static long handle_execve(ScopedScratch& scratch, int dirfd, const char* guest_p
 
     // Build new_envp, dropping any stale __POCKETLX_* vars and injecting fresh ones.
     size_t ne = 0;
-    for (size_t i = 0; i < orig_envc && ne < kMaxNewEnvp - 8; ++i) {
+    for (size_t i = 0; i < orig_envc && ne < kMaxNewEnvp - 9; ++i) {
         if (lx_starts_with(envp[i], "__POCKETLX_")) continue;
         new_envp[ne++] = envp[i];
     }
@@ -303,6 +303,7 @@ static long handle_execve(ScopedScratch& scratch, int dirfd, const char* guest_p
     const char* e5 = push_kv("__POCKETLX_SECCOMP", "1");
     const char* e6 = push_kv("__POCKETLX_ARGV0", guest_argv0 ? guest_argv0 : cur_guest);
     const char* e7 = g_debug_log ? push_str("__POCKETLX_DEBUG=1") : nullptr;
+    const char* e8 = (g_shared_host_len > 0) ? push_kv("__POCKETLX_SHARED_HOST", g_shared_host) : nullptr;
 
     if (!e1 || !e2 || !e3 || !e4 || !e5 || !e6) {
         lx_sys_munmap(base, kStageSize);
@@ -316,6 +317,7 @@ static long handle_execve(ScopedScratch& scratch, int dirfd, const char* guest_p
     new_envp[ne++] = e5;
     new_envp[ne++] = e6;
     if (e7) new_envp[ne++] = e7;
+    if (e8) new_envp[ne++] = e8;
     new_envp[ne] = nullptr;
 
     // Release scratch slot before execve so vfork() children never leak parent bitmap bits.

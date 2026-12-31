@@ -45,6 +45,98 @@ class RootfsManager(private val context: Context) {
         const val UBUNTU_VERSION = "24.04"
         const val UBUNTU_MIN_FREE_BYTES = 3_500_000_000L
         const val UBUNTU_DOWNLOAD_MIN_FREE_BYTES = 4_100_000_000L
+
+        internal fun readIniKey(content: String, section: String, key: String): String? {
+            var inSection = false
+            for (rawLine in content.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+                    inSection = trimmed.substring(1, trimmed.length - 1).trim() == section
+                    continue
+                }
+                if (!inSection || trimmed.isEmpty() || trimmed.startsWith('#') || trimmed.startsWith(';')) {
+                    continue
+                }
+                val eq = trimmed.indexOf('=')
+                if (eq > 0 && trimmed.substring(0, eq).trim() == key) {
+                    val value = trimmed.substring(eq + 1).trim()
+                    return value.ifEmpty { null }
+                }
+            }
+            return null
+        }
+
+        internal fun upsertIniKey(
+            content: String,
+            section: String,
+            key: String,
+            value: String
+        ): String {
+            val newline = if (content.contains("\r\n")) "\r\n" else "\n"
+            val lines = content.replace("\r\n", "\n").split('\n').toMutableList()
+            if (lines.isNotEmpty() && lines.last().isEmpty()) {
+                lines.removeAt(lines.lastIndex)
+            }
+
+            var sectionStart = -1
+            var sectionEnd = lines.size
+            for (i in lines.indices) {
+                val trimmed = lines[i].trim()
+                if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+                    val secName = trimmed.substring(1, trimmed.length - 1).trim()
+                    if (sectionStart == -1 && secName == section) {
+                        sectionStart = i
+                    } else if (sectionStart != -1) {
+                        sectionEnd = i
+                        break
+                    }
+                }
+            }
+
+            if (sectionStart == -1) {
+                if (lines.isNotEmpty() && lines.last().isNotBlank()) {
+                    lines.add("")
+                }
+                lines.add("[$section]")
+                lines.add("$key=$value")
+                return lines.joinToString(newline) + newline
+            }
+
+            for (i in (sectionStart + 1) until sectionEnd) {
+                val trimmed = lines[i].trim()
+                if (trimmed.isEmpty() || trimmed.startsWith('#') || trimmed.startsWith(';')) continue
+                val eq = trimmed.indexOf('=')
+                if (eq > 0 && trimmed.substring(0, eq).trim() == key) {
+                    lines[i] = "$key=$value"
+                    return lines.joinToString(newline) + newline
+                }
+            }
+
+            var insertAt = sectionEnd
+            while (insertAt > sectionStart + 1 && lines[insertAt - 1].isBlank()) {
+                insertAt--
+            }
+            lines.add(insertAt, "$key=$value")
+            return lines.joinToString(newline) + newline
+        }
+
+        internal fun updateXfconfProperty(
+            content: String,
+            propName: String,
+            propType: String,
+            value: String
+        ): String {
+            val escapedName = Regex.escape(propName)
+            val escapedType = Regex.escape(propType)
+            val regex = Regex(
+                """(<property\s+name="$escapedName"\s+type="$escapedType"\s+value=")[^"]*("/>)"""
+            )
+            val match = regex.find(content) ?: return content
+            return content.replaceRange(
+                match.range,
+                "${match.groupValues[1]}$value${match.groupValues[2]}"
+            )
+        }
     }
 
     data class TransferProgress(
@@ -925,7 +1017,9 @@ class RootfsManager(private val context: Context) {
             "etc",
             "var/tmp",
             "run",
-            "run/user/0"
+            "run/user/0",
+            "mnt",
+            "mnt/sdcard"
         )
         for (d in dirs) {
             val f = File(targetDir, d)
@@ -935,6 +1029,33 @@ class RootfsManager(private val context: Context) {
         tryChmod(File(targetDir, "dev/shm").path, 0b111_111_111)
         tryChmod(File(targetDir, "var/tmp").path, 0b111_111_111)
         tryChmod(File(targetDir, "run/user/0").path, 0b111_000_000)
+
+        val pulseCookie = File(targetDir, "tmp/.pocketlx_pulse_cookie")
+        if (!pulseCookie.exists()) {
+            runCatching {
+                pulseCookie.writeBytes(ByteArray(256))
+                tryChmod(pulseCookie.path, 0b110_110_110)
+            }
+        }
+        val androidLink = File(targetDir, "root/Android")
+        if (!androidLink.exists()) {
+            runCatching { Os.symlink("/mnt/sdcard", androidLink.path) }
+        }
+        val alsaPulseCandidates = listOf(
+            "usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_pulse.so",
+            "usr/lib/x86_64-linux-gnu/alsa-lib/libasound_module_pcm_pulse.so"
+        )
+        if (alsaPulseCandidates.any { File(targetDir, it).exists() }) {
+            val asoundConf = File(targetDir, "etc/asound.conf")
+            if (!asoundConf.exists()) {
+                runCatching {
+                    asoundConf.writeText(
+                        "pcm.!default {\n    type pulse\n}\nctl.!default {\n    type pulse\n}\n",
+                        Charsets.UTF_8
+                    )
+                }
+            }
+        }
 
         File(targetDir, "etc/resolv.conf").writeText(
             "nameserver 223.5.5.5\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n",
@@ -1128,6 +1249,9 @@ fi
                 if (!args.contains("XCURSOR_SIZE")) {
                     args = "XCURSOR_SIZE XCURSOR_THEME $args"
                 }
+                if (!args.contains("PULSE_SERVER")) {
+                    args = "PULSE_SERVER PULSE_COOKIE $args"
+                }
                 match.groupValues[1] + args
             }
 
@@ -1193,7 +1317,38 @@ fi
         }
     }
 
+    fun readUserCursorTheme(targetDir: File, desktop: DesktopEnvironment): String? {
+        return when (desktop) {
+            DesktopEnvironment.KDE -> {
+                val kcminput = File(targetDir, "root/.config/kcminputrc")
+                if (!kcminput.exists() || !kcminput.isFile) return null
+                runCatching {
+                    readIniKey(kcminput.readText(Charsets.UTF_8), "Mouse", "cursorTheme")
+                }.getOrNull()
+            }
+            DesktopEnvironment.XFCE -> {
+                val xsettings = File(
+                    targetDir,
+                    "root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+                )
+                if (!xsettings.exists() || !xsettings.isFile) return null
+                runCatching {
+                    val xml = xsettings.readText(Charsets.UTF_8)
+                    val match = Regex(
+                        """<property\s+name="CursorThemeName"\s+type="string"\s+value="([^"]+)"/>"""
+                    ).find(xml)
+                    match?.groupValues?.getOrNull(1)?.trim()?.ifEmpty { null }
+                }.getOrNull()
+            }
+            DesktopEnvironment.NONE -> null
+        }
+    }
+
     private fun applyGtk3CsdFix(targetDir: File) {
+        val userGtk3Dir = File(targetDir, "root/.config/gtk-3.0")
+        if (!userGtk3Dir.exists()) userGtk3Dir.mkdirs()
+        val gtkCssFile = File(userGtk3Dir, "gtk.css")
+        if (gtkCssFile.exists()) return
         // Remove invisible GTK3 CSD shadow margins so maximized windows never overflow screen edges or taskbar.
         val gtk3Css = """
             decoration,
@@ -1203,9 +1358,7 @@ fi
                 margin: 0;
             }
         """.trimIndent() + "\n"
-        val userGtk3Dir = File(targetDir, "root/.config/gtk-3.0")
-        if (!userGtk3Dir.exists()) userGtk3Dir.mkdirs()
-        File(userGtk3Dir, "gtk.css").writeText(gtk3Css, Charsets.UTF_8)
+        gtkCssFile.writeText(gtk3Css, Charsets.UTF_8)
     }
 
     private fun cleanDanglingSymlinks(dir: File, maxDepth: Int = 3) {
@@ -1257,84 +1410,133 @@ fi
             else -> "ButtonDefault"
         }
 
-        File(configDir, "startkderc").writeText(
-            "[General]\nsystemdBoot=false\n",
-            Charsets.UTF_8
-        )
-        File(configDir, "kwinrc").writeText(
-            "[Compositing]\nEnabled=false\nOpenGLIsUnsafe=true\n\n[Windows]\nPlacement=Centered\n",
-            Charsets.UTF_8
-        )
-        File(configDir, "kwinrulesrc").writeText(
-            """
-            [General]
-            count=1
-            rules=pocketlx-centered-workarea
+        val startkderc = File(configDir, "startkderc")
+        if (!startkderc.exists()) {
+            startkderc.writeText("[General]\nsystemdBoot=false\n", Charsets.UTF_8)
+        } else {
+            val cur = runCatching { startkderc.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            val updated = upsertIniKey(cur, "General", "systemdBoot", "false")
+            if (updated != cur) startkderc.writeText(updated, Charsets.UTF_8)
+        }
 
-            [pocketlx-centered-workarea]
-            Description=PocketLX Center Windows In Work Area
-            ignoregeometry=true
-            ignoregeometryrule=3
-            placement=5
-            placementrule=2
-            types=1
-            wmclassmatch=0
-            """.trimIndent() + "\n",
-            Charsets.UTF_8
-        )
-        File(configDir, "breezerc").writeText(
-            "[Common]\nOutlineCloseButton=true\n\n[Windeco]\nButtonSize=$breezeButtonSize\n",
-            Charsets.UTF_8
-        )
-        File(configDir, "kcminputrc").writeText(
-            "[Mouse]\ncursorSize=$cursorSize\ncursorTheme=breeze_cursors\n",
-            Charsets.UTF_8
-        )
+        val kwinrc = File(configDir, "kwinrc")
+        if (!kwinrc.exists()) {
+            kwinrc.writeText(
+                "[Compositing]\nEnabled=false\nOpenGLIsUnsafe=true\n\n[Windows]\nPlacement=Centered\n",
+                Charsets.UTF_8
+            )
+        } else {
+            val cur = runCatching { kwinrc.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            var updated = upsertIniKey(cur, "Compositing", "Enabled", "false")
+            updated = upsertIniKey(updated, "Compositing", "OpenGLIsUnsafe", "true")
+            if (updated != cur) kwinrc.writeText(updated, Charsets.UTF_8)
+        }
+
+        val kwinrulesrc = File(configDir, "kwinrulesrc")
+        if (!kwinrulesrc.exists()) {
+            kwinrulesrc.writeText(
+                """
+                [General]
+                count=1
+                rules=pocketlx-centered-workarea
+
+                [pocketlx-centered-workarea]
+                Description=PocketLX Center Windows In Work Area
+                ignoregeometry=true
+                ignoregeometryrule=3
+                placement=5
+                placementrule=2
+                types=1
+                wmclassmatch=0
+                """.trimIndent() + "\n",
+                Charsets.UTF_8
+            )
+        }
+
+        val breezerc = File(configDir, "breezerc")
+        if (!breezerc.exists()) {
+            breezerc.writeText(
+                "[Common]\nOutlineCloseButton=true\n\n[Windeco]\nButtonSize=$breezeButtonSize\n",
+                Charsets.UTF_8
+            )
+        }
+
+        val kcminputrc = File(configDir, "kcminputrc")
+        if (!kcminputrc.exists()) {
+            kcminputrc.writeText(
+                "[Mouse]\ncursorSize=$cursorSize\ncursorTheme=breeze_cursors\n",
+                Charsets.UTF_8
+            )
+        }
+
         val dpi = if (uiScale > 1.05f) 96 else xftDpi
-        File(configDir, "kcmfonts").writeText(
-            "[General]\nforceFontDPI=$dpi\n",
-            Charsets.UTF_8
-        )
-        File(configDir, "plasmarc").writeText(
-            "[Theme]\nname=breeze-dark\n",
-            Charsets.UTF_8
-        )
-        File(configDir, "kscreenlockerrc").writeText(
-            "[Daemon]\nAutolock=false\nLockOnResume=false\n",
-            Charsets.UTF_8
-        )
-        File(configDir, "kdeglobals").writeText(
-            """
-            [General]
-            ColorScheme=BreezeDark
-            font=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
-            fixed=Noto Sans Mono CJK SC,10,-1,5,50,0,0,0,0,0
-            menuFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
-            smallestReadableFont=Noto Sans CJK SC,9,-1,5,50,0,0,0,0,0
-            toolBarFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
-            BrowserApplication=firefox.desktop
+        val kcmfonts = File(configDir, "kcmfonts")
+        if (!kcmfonts.exists()) {
+            kcmfonts.writeText(
+                "[General]\nforceFontDPI=$dpi\n",
+                Charsets.UTF_8
+            )
+        }
 
-            [Icons]
-            Theme=breeze-dark
+        val plasmarc = File(configDir, "plasmarc")
+        if (!plasmarc.exists()) {
+            plasmarc.writeText(
+                "[Theme]\nname=breeze-dark\n",
+                Charsets.UTF_8
+            )
+        }
 
-            [KDE]
-            SingleClick=false
-            widgetStyle=Breeze
+        val kscreenlockerrc = File(configDir, "kscreenlockerrc")
+        if (!kscreenlockerrc.exists()) {
+            kscreenlockerrc.writeText(
+                "[Daemon]\nAutolock=false\nLockOnResume=false\n",
+                Charsets.UTF_8
+            )
+        }
 
-            [KScreen]
-            ScaleFactor=$scaleStr
+        val kdeglobals = File(configDir, "kdeglobals")
+        if (!kdeglobals.exists()) {
+            kdeglobals.writeText(
+                """
+                [General]
+                ColorScheme=BreezeDark
+                font=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+                fixed=Noto Sans Mono CJK SC,10,-1,5,50,0,0,0,0,0
+                menuFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+                smallestReadableFont=Noto Sans CJK SC,9,-1,5,50,0,0,0,0,0
+                toolBarFont=Noto Sans CJK SC,10,-1,5,50,0,0,0,0,0
+                BrowserApplication=firefox.desktop
 
-            [WM]
-            activeFont=Noto Sans CJK SC,$wmFontPt,-1,5,50,0,0,0,0,0
-            """.trimIndent() + "\n",
-            Charsets.UTF_8
-        )
+                [Icons]
+                Theme=breeze-dark
+
+                [KDE]
+                SingleClick=false
+                widgetStyle=Breeze
+
+                [KScreen]
+                ScaleFactor=$scaleStr
+
+                [WM]
+                activeFont=Noto Sans CJK SC,$wmFontPt,-1,5,50,0,0,0,0,0
+                """.trimIndent() + "\n",
+                Charsets.UTF_8
+            )
+        } else {
+            val cur = runCatching { kdeglobals.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            val updated = upsertIniKey(cur, "KScreen", "ScaleFactor", scaleStr)
+            if (updated != cur) kdeglobals.writeText(updated, Charsets.UTF_8)
+        }
+
         val rootDir = File(targetDir, "root")
         if (!rootDir.exists()) rootDir.mkdirs()
-        File(rootDir, ".Xresources").writeText(
-            "Xcursor.theme: breeze_cursors\nXcursor.size: $cursorSize\n",
-            Charsets.UTF_8
-        )
+        val xresources = File(rootDir, ".Xresources")
+        if (!xresources.exists()) {
+            xresources.writeText(
+                "Xcursor.theme: breeze_cursors\nXcursor.size: $cursorSize\n",
+                Charsets.UTF_8
+            )
+        }
 
         patchKdeWallpaperHiDpi(targetDir, configDir)
     }
@@ -1427,6 +1629,9 @@ fi
             }
         }
 
+        val wallpaperSentinel = File(configDir, ".pocketlx_wallpaper_initialized")
+        if (wallpaperSentinel.exists()) return
+
         val pocketLxWallpaper = File(targetDir, "usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg")
         val targetWallpaperUri = if (pocketLxWallpaper.exists()) {
             "file:///usr/share/wallpapers/PocketLX/contents/images/2688x1512.jpg"
@@ -1449,6 +1654,7 @@ fi
                         appletsRc.writeText(updated, Charsets.UTF_8)
                         Log.i(TAG, "Upgraded KDE default wallpaper from Next to PocketLX 2688x1512")
                     }
+                    wallpaperSentinel.writeText("1\n", Charsets.UTF_8)
                     return@runCatching
                 }
                 val hasCustomWallpaper = Regex("""(?ms)\[Wallpaper\]\[org\.kde\.image\]\[General\].*?^Image=\S+""")
@@ -1470,6 +1676,7 @@ fi
                     appletsRc.writeText(rcText + addition, Charsets.UTF_8)
                     Log.i(TAG, "Pinned KDE default wallpaper containment [$cid] to $targetWallpaperUri")
                 }
+                wallpaperSentinel.writeText("1\n", Charsets.UTF_8)
             }.onFailure {
                 Log.w(TAG, "Failed to pin wallpaper in plasma-org.kde.plasma.desktop-appletsrc: ${it.message}")
             }
@@ -1493,11 +1700,17 @@ fi
         """.trimIndent() + "\n"
         val userXfceDir = File(targetDir, "root/.config/xfce4")
         if (!userXfceDir.exists()) userXfceDir.mkdirs()
-        File(userXfceDir, "helpers.rc").writeText(helpersRc, Charsets.UTF_8)
+        val userHelpers = File(userXfceDir, "helpers.rc")
+        if (!userHelpers.exists()) {
+            userHelpers.writeText(helpersRc, Charsets.UTF_8)
+        }
 
         val etcXfceDir = File(targetDir, "etc/xdg/xfce4")
         if (etcXfceDir.exists()) {
-            File(etcXfceDir, "helpers.rc").writeText(helpersRc, Charsets.UTF_8)
+            val etcHelpers = File(etcXfceDir, "helpers.rc")
+            if (!etcHelpers.exists()) {
+                etcHelpers.writeText(helpersRc, Charsets.UTF_8)
+            }
         }
     }
 
@@ -1544,10 +1757,13 @@ fi
         """.trimIndent() + "\n"
         val rootDir = File(targetDir, "root")
         if (!rootDir.exists()) rootDir.mkdirs()
-        File(rootDir, ".Xresources").writeText(
-            "Xcursor.theme: Adwaita\nXcursor.size: $cursorSize\n",
-            Charsets.UTF_8
-        )
+        val xresources = File(rootDir, ".Xresources")
+        if (!xresources.exists()) {
+            xresources.writeText(
+                "Xcursor.theme: Adwaita\nXcursor.size: $cursorSize\n",
+                Charsets.UTF_8
+            )
+        }
 
         val hasPocketLxWp = File(targetDir, "usr/share/backgrounds/pocketlx_wallpaper.jpg").exists()
         val xfceImgStyle = if (hasPocketLxWp) 5 else 0
@@ -1698,31 +1914,33 @@ fi
 
         val userXfconfDir = File(targetDir, "root/.config/xfce4/xfconf/xfce-perchannel-xml")
         if (!userXfconfDir.exists()) userXfconfDir.mkdirs()
-        File(userXfconfDir, "xsettings.xml").writeText(xsettingsXml, Charsets.UTF_8)
-        File(userXfconfDir, "xfce4-desktop.xml").writeText(desktopXml, Charsets.UTF_8)
-        File(userXfconfDir, "xfce4-panel.xml").writeText(panelXml, Charsets.UTF_8)
-        File(userXfconfDir, "xfwm4.xml").writeText(xfwmXml, Charsets.UTF_8)
+        val userXsettings = File(userXfconfDir, "xsettings.xml")
+        if (!userXsettings.exists()) {
+            userXsettings.writeText(xsettingsXml, Charsets.UTF_8)
+        } else {
+            val cur = runCatching { userXsettings.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            var updated = updateXfconfProperty(cur, "WindowScalingFactor", "int", gdkIntScale.toString())
+            updated = updateXfconfProperty(updated, "DPI", "int", effectiveXftDpi.toString())
+            if (updated != cur) userXsettings.writeText(updated, Charsets.UTF_8)
+        }
+        val userDesktopXml = File(userXfconfDir, "xfce4-desktop.xml")
+        if (!userDesktopXml.exists()) userDesktopXml.writeText(desktopXml, Charsets.UTF_8)
+        val userPanelXml = File(userXfconfDir, "xfce4-panel.xml")
+        if (!userPanelXml.exists()) userPanelXml.writeText(panelXml, Charsets.UTF_8)
+        val userXfwmXml = File(userXfconfDir, "xfwm4.xml")
+        if (!userXfwmXml.exists()) userXfwmXml.writeText(xfwmXml, Charsets.UTF_8)
 
         val etcXfconfDir = File(targetDir, "etc/xdg/xfce4/xfconf/xfce-perchannel-xml")
         if (etcXfconfDir.exists()) {
-            File(etcXfconfDir, "xsettings.xml").writeText(xsettingsXml, Charsets.UTF_8)
-            File(etcXfconfDir, "xfce4-desktop.xml").writeText(desktopXml, Charsets.UTF_8)
-            File(etcXfconfDir, "xfce4-panel.xml").writeText(panelXml, Charsets.UTF_8)
-            File(etcXfconfDir, "xfwm4.xml").writeText(xfwmXml, Charsets.UTF_8)
+            val etcXsettings = File(etcXfconfDir, "xsettings.xml")
+            if (!etcXsettings.exists()) etcXsettings.writeText(xsettingsXml, Charsets.UTF_8)
+            val etcDesktopXml = File(etcXfconfDir, "xfce4-desktop.xml")
+            if (!etcDesktopXml.exists()) etcDesktopXml.writeText(desktopXml, Charsets.UTF_8)
+            val etcPanelXml = File(etcXfconfDir, "xfce4-panel.xml")
+            if (!etcPanelXml.exists()) etcPanelXml.writeText(panelXml, Charsets.UTF_8)
+            val etcXfwmXml = File(etcXfconfDir, "xfwm4.xml")
+            if (!etcXfwmXml.exists()) etcXfwmXml.writeText(xfwmXml, Charsets.UTF_8)
         }
-
-        // Remove invisible GTK3 CSD shadow margins so maximized windows never overflow screen edges or taskbar.
-        val gtk3Css = """
-            decoration,
-            window.csd decoration,
-            window.csd > decoration {
-                box-shadow: none;
-                margin: 0;
-            }
-        """.trimIndent() + "\n"
-        val userGtk3Dir = File(targetDir, "root/.config/gtk-3.0")
-        if (!userGtk3Dir.exists()) userGtk3Dir.mkdirs()
-        File(userGtk3Dir, "gtk.css").writeText(gtk3Css, Charsets.UTF_8)
     }
 
     private fun atomicSwapRootfs(stagingDir: File, targetDir: File) {

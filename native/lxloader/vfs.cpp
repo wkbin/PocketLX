@@ -5,6 +5,8 @@ namespace lx {
 
 char g_rootfs[kPathMax] = {};
 size_t g_rootfs_len = 0;
+char g_shared_host[kPathMax] = {};
+size_t g_shared_host_len = 0;
 char g_loader_path[kPathMax] = {};
 char g_guest_exec[kPathMax] = {};
 char g_host_exec[kPathMax] = {};
@@ -129,6 +131,10 @@ bool vfs_is_passthrough_guest(const char* guest_norm) {
     return false;
 }
 
+bool vfs_is_shared_guest(const char* guest_norm) {
+    return g_shared_host_len > 0 && matches_mount(guest_norm, "/mnt/sdcard");
+}
+
 void vfs_normalize_guest(const char* in, char* out, size_t out_cap) {
     if (out_cap < 2) {
         if (out_cap == 1) out[0] = '\0';
@@ -181,6 +187,18 @@ bool vfs_host_to_guest(const char* host_path, char* out_guest, size_t out_cap) {
             return true;
         }
     }
+    if (g_shared_host_len > 0 && lx_strncmp(host_path, g_shared_host, g_shared_host_len) == 0) {
+        char next = host_path[g_shared_host_len];
+        if (next == '\0') {
+            lx_strlcpy(out_guest, "/mnt/sdcard", out_cap);
+            return true;
+        }
+        if (next == '/') {
+            lx_strlcpy(out_guest, "/mnt/sdcard", out_cap);
+            lx_strlcat(out_guest, host_path + g_shared_host_len, out_cap);
+            return true;
+        }
+    }
     lx_strlcpy(out_guest, host_path, out_cap);
     return false;
 }
@@ -188,6 +206,14 @@ bool vfs_host_to_guest(const char* host_path, char* out_guest, size_t out_cap) {
 void vfs_guest_to_host(const char* guest_norm, char* out_host, size_t out_cap) {
     if (vfs_is_passthrough_guest(guest_norm)) {
         lx_strlcpy(out_host, guest_norm, out_cap);
+        return;
+    }
+    if (vfs_is_shared_guest(guest_norm)) {
+        lx_strlcpy(out_host, g_shared_host, out_cap);
+        const char* suffix = guest_norm + 11; // strlen("/mnt/sdcard")
+        if (*suffix != '\0') {
+            lx_strlcat(out_host, suffix, out_cap);
+        }
         return;
     }
     if (guest_norm[0] == '/' && guest_norm[1] == '\0') {
@@ -276,6 +302,35 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
     while (*p) {
         while (*p == '/') ++p;
         if (*p == '\0') break;
+
+        // If we already entered /mnt/sdcard (host shared dir), normalize remaining path.
+        if (vfs_is_shared_guest(resolved)) {
+            size_t p_len = lx_strlen(p);
+            size_t need = (res_len > 1 ? 1 : 0) + p_len;
+            if (res_len + need >= kPathMax) {
+                release_local();
+                return -LX_ENAMETOOLONG;
+            }
+            bool trailing_slash = (p_len > 0 && p[p_len - 1] == '/');
+            lx_strlcpy(temp_b, resolved, kPathMax);
+            if (res_len > 1) lx_strlcat(temp_b, "/", kPathMax);
+            lx_strlcat(temp_b, p, kPathMax);
+
+            vfs_normalize_guest(temp_b, temp_a, kPathMax);
+            if (vfs_is_shared_guest(temp_a)) {
+                lx_strlcpy(resolved, temp_a, kPathMax);
+                break;
+            }
+            res_len = 1;
+            resolved[0] = '/';
+            resolved[1] = '\0';
+            lx_strlcpy(pending, temp_a, kPathMax);
+            if (trailing_slash && lx_strcmp(temp_a, "/") != 0 && lx_strlen(pending) + 1 < kPathMax) {
+                lx_strlcat(pending, "/", kPathMax);
+            }
+            p = pending;
+            continue;
+        }
 
         // If we already entered a passthrough mount (/proc, /sys, /dev except /dev/shm),
         // let the host kernel handle the remaining path directly—unless '..' escapes
@@ -416,7 +471,7 @@ long vfs_resolve_path(int dirfd, const char* guest_path,
 
         // Should we check if this component is a symlink?
         bool should_follow = !is_last || follow_last || had_trailing_slash;
-        if (should_follow && !vfs_is_passthrough_guest(resolved)) {
+        if (should_follow && !vfs_is_passthrough_guest(resolved) && !vfs_is_shared_guest(resolved)) {
             vfs_guest_to_host(resolved, temp_a, kPathMax);
 
             long lr = lx_sys_readlinkat(LX_AT_FDCWD, temp_a, temp_b, kPathMax - 1);

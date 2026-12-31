@@ -107,6 +107,7 @@ add_library(pocketlx_display SHARED
     display/ime_clipboard_bridge.cpp
     display/wayland_compositor.cpp
     display/gpu_server.cpp
+    display/pulse_audio_server.cpp
     display/display_jni.cpp
 )
 
@@ -124,6 +125,7 @@ target_link_options(pocketlx_display PRIVATE
 
 target_link_libraries(pocketlx_display
     android
+    aaudio
     EGL
     GLESv3
     vulkan

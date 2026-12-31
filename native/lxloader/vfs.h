@@ -8,6 +8,8 @@ namespace lx {
 // Immutable configuration set once before installing seccomp / entering guest.
 extern char g_rootfs[kPathMax];
 extern size_t g_rootfs_len;
+extern char g_shared_host[kPathMax];
+extern size_t g_shared_host_len;
 extern char g_loader_path[kPathMax];
 extern char g_guest_exec[kPathMax];
 extern char g_host_exec[kPathMax];
@@ -17,6 +19,9 @@ extern uint64_t g_guest_pagesz;
 
 // Check if guest path is one of the passthrough mounts (/proc, /sys, /dev excluding /dev/shm).
 bool vfs_is_passthrough_guest(const char* guest_norm);
+
+// Check if guest path is inside /mnt/sdcard and a host shared directory is configured.
+bool vfs_is_shared_guest(const char* guest_norm);
 
 // Normalize an absolute guest path in-place (resolves . and .., clamps .. at /).
 void vfs_normalize_guest(const char* in, char* out, size_t out_cap);

@@ -16,6 +16,9 @@ data class LinuxContainer(
     val gpuMode: GpuRenderMode = GpuRenderMode.ZINK_HARDWARE,
     val uiScaleMode: UiScaleMode = UiScaleMode.AUTO,
     val aptMirrorId: String = MirrorConfig.DEFAULT_APT_MIRROR.id,
+    val audioEnabled: Boolean = true,
+    val microphoneEnabled: Boolean = false,
+    val sharedStorageEnabled: Boolean = true,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val lastLaunchedAtEpochMs: Long = 0L
 ) {
@@ -58,6 +61,9 @@ data class LinuxContainer(
         obj.put("gpuMode", gpuMode.id)
         obj.put("uiScaleMode", uiScaleMode.id)
         obj.put("aptMirrorId", aptMirrorId)
+        obj.put("audioEnabled", audioEnabled)
+        obj.put("microphoneEnabled", microphoneEnabled)
+        obj.put("sharedStorageEnabled", sharedStorageEnabled)
         obj.put("createdAtEpochMs", createdAtEpochMs)
         obj.put("lastLaunchedAtEpochMs", lastLaunchedAtEpochMs)
         return obj.toString(2)
@@ -77,6 +83,9 @@ data class LinuxContainer(
                 val uiScaleMode = UiScaleMode.fromId(obj.optString("uiScaleMode"))
                 val aptMirrorId = obj.optString("aptMirrorId").trim()
                     .ifEmpty { MirrorConfig.DEFAULT_APT_MIRROR.id }
+                val audioEnabled = obj.optBoolean("audioEnabled", true)
+                val microphoneEnabled = obj.optBoolean("microphoneEnabled", false)
+                val sharedStorageEnabled = obj.optBoolean("sharedStorageEnabled", true)
                 val createdAt = obj.optLong("createdAtEpochMs", 0L)
                 val lastLaunchedAt = obj.optLong("lastLaunchedAtEpochMs", 0L)
                 LinuxContainer(
@@ -88,6 +97,9 @@ data class LinuxContainer(
                     gpuMode = gpuMode,
                     uiScaleMode = uiScaleMode,
                     aptMirrorId = aptMirrorId,
+                    audioEnabled = audioEnabled,
+                    microphoneEnabled = microphoneEnabled,
+                    sharedStorageEnabled = sharedStorageEnabled,
                     createdAtEpochMs = createdAt,
                     lastLaunchedAtEpochMs = lastLaunchedAt
                 )

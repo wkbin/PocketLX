@@ -30,24 +30,24 @@ enum class GpuRenderMode(
 ) {
     ZINK_HARDWARE(
         id = "zink",
-        titleZh = "硬件 Vulkan（推荐）",
-        subtitleZh = "原生 Vulkan + Mesa Zink 硬件加速",
-        titleEn = "Hardware Vulkan (Recommended)",
-        subtitleEn = "Native Vulkan + Mesa Zink acceleration"
+        titleZh = "硬件加速（推荐）",
+        subtitleZh = "默认，流畅省电",
+        titleEn = "Hardware Vulkan",
+        subtitleEn = "Default, fastest"
     ),
     ZINK_SAFE(
         id = "zink_safe",
-        titleZh = "Vulkan 同步兼容",
-        subtitleZh = "同步提交并禁用着色器缓存，排查花屏/卡死",
-        titleEn = "Vulkan Sync Safe",
-        subtitleEn = "Sync submits & disable shader cache for troubleshooting"
+        titleZh = "兼容模式",
+        subtitleZh = "花屏或闪烁时切换",
+        titleEn = "Safe Mode",
+        subtitleEn = "If flickering occurs"
     ),
     SOFTWARE_LLVMPIPE(
         id = "software",
-        titleZh = "软件渲染应急（CPU）",
-        subtitleZh = "绕过 GPU 驱动使用 LLVMpipe，闪退时保底进入",
-        titleEn = "Software Fallback (CPU)",
-        subtitleEn = "Bypass GPU driver via LLVMpipe for crash recovery"
+        titleZh = "软件渲染",
+        subtitleZh = "无法启动时保底",
+        titleEn = "Software",
+        subtitleEn = "Crash fallback"
     );
 
     fun localizedTitle(context: Context): String =

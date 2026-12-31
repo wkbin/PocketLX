@@ -104,5 +104,20 @@ object PocketLxDisplayNative {
 
     external fun nativeSetClipboardCallback(handle: Long, callback: ClipboardListener)
 
+    external fun nativeStartAudioServer(
+        handle: Long,
+        pulseSocketPath: String,
+        playbackEnabled: Boolean,
+        micEnabled: Boolean
+    ): Boolean
+
+    external fun nativeSetAudioConfig(
+        handle: Long,
+        playbackEnabled: Boolean,
+        micEnabled: Boolean
+    )
+
+    external fun nativeStopAudioServer(handle: Long)
+
     external fun nativeDestroy(handle: Long)
 }

@@ -23,6 +23,7 @@ class DesktopSurfaceController(
         const val PRIMARY_DISPLAY_ID = 0
         const val DEFAULT_WAYLAND_SOCKET_REL = "tmp/wayland-0"
         const val DEFAULT_GPU_SOCKET_REL = "tmp/.pocketlx_gpu"
+        const val DEFAULT_PULSE_SOCKET_REL = "tmp/.pocketlx_pulse"
     }
 
     private data class BoundSurface(
@@ -502,6 +503,30 @@ class DesktopSurfaceController(
         }
     }
 
+    fun startAudioForRootfs(
+        rootfsDir: File,
+        playbackEnabled: Boolean,
+        micEnabled: Boolean
+    ): Boolean {
+        synchronized(lock) {
+            val handle = nativeHandle
+            if (handle == 0L) return false
+            val tmpDir = File(rootfsDir, "tmp")
+            if (!tmpDir.exists()) tmpDir.mkdirs()
+            val pulseSocket = File(rootfsDir, DEFAULT_PULSE_SOCKET_REL).absolutePath
+            return PocketLxDisplayNative.nativeStartAudioServer(
+                handle, pulseSocket, playbackEnabled, micEnabled
+            )
+        }
+    }
+
+    fun updateAudioConfig(playbackEnabled: Boolean, micEnabled: Boolean) {
+        val handle = nativeHandle
+        if (handle != 0L) {
+            PocketLxDisplayNative.nativeSetAudioConfig(handle, playbackEnabled, micEnabled)
+        }
+    }
+
     fun destroy() {
         synchronized(lock) {
             val ids = boundSurfaces.keys.toList()
@@ -515,6 +540,7 @@ class DesktopSurfaceController(
             val handle = nativeHandle
             if (handle != 0L) {
                 nativeHandle = 0L
+                PocketLxDisplayNative.nativeStopAudioServer(handle)
                 PocketLxDisplayNative.nativeDestroy(handle)
                 Log.i(TAG, "Display native session destroyed (handle=$handle)")
             }
