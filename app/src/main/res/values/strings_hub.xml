@@ -294,6 +294,7 @@
     <string name="wizard_preset_kde_sub">Modern Windows-like desktop · ~6.2 GB free needed</string>
     <string name="wizard_preset_xfce_sub">Fast classic desktop · ~4.1 GB free needed</string>
     <string name="wizard_preset_debian_xfce_sub">Stable, snap-free classic desktop · ~3.8 GB free needed</string>
+    <string name="wizard_preset_deepin_dde_sub">Official Deepin 27.0 DDE desktop · ~8.0 GB free needed</string>
     <string name="wizard_preset_arch_sub">Rolling release toolchain · CLI dev edition</string>
     <string name="wizard_preset_alpine_sub">Ultra-light CLI container · ~3 MB download</string>
     <string name="wizard_mirror_label">Download Mirror</string>

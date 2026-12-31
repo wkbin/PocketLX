@@ -80,7 +80,7 @@
 
 - **免 Root、无虚拟机进程内引擎**：用自定义 `-nostdlib` ELF 加载器（`liblxloader.so`，零 `PT_INTERP`、零 `DT_NEEDED`，完全符合 `targetSdk = 36` W^X 规范）与 `seccomp-bpf`（`SECCOMP_RET_TRAP` → `SIGSYS`）取代慢速 `ptrace` PRoot。高频系统调用（`read`、`write`、`mmap`、`futex`、`epoll`、`clock_gettime` 等）直通宿主内核，**零拦截开销**。
 - **完全隔离的多容器架构**：每个容器拥有独立的 `files/containers/<containerId>/{container.json, rootfs/, logs/}` 区域，Wayland / GPU / IME / 剪贴板 Socket、`/tmp`、`/root`、`/etc`、GPU 模式、显示缩放与软件源互不污染：
-  - **在线下载**：Ubuntu 24.04 LTS（**KDE Plasma** / **XFCE4**）与 **Alpine Linux 3.21.3**，支持国内加速与 GitHub 直连及 SHA-256 校验。
+  - **在线下载**：Ubuntu 24.04 LTS（**KDE Plasma** / **XFCE4**）、**Debian 12 XFCE4**、**Deepin 27.0 DDE**（官方 crimson 源）、**Arch Linux** 与 **Alpine Linux 3.21.3**，支持国内加速与 GitHub 直连及 SHA-256 校验。
   - **本地镜像导入**：支持 `.tar.zst` / `.tar.gz` / `.tar` rootfs 导入 **Debian**、**Deepin** 或自定义 Linux 发行版（自动识别桌面环境并生成兜底启动脚本）。
   - **克隆与无损迁移**：支持完整克隆已有容器（跳过临时 Socket 并重新生成 `/etc/machine-id`），并自动以 O(1) 重命名方式无损迁移旧版单系统目录。
 - **原生硬件 GPU 渲染（无 VNC）**：Android `SurfaceView` 原生 Wayland 合成器 + 客端 Vulkan ICD 直连宿主 **Vulkan / Mesa Zink**（已在 **天玑 9400 / Mali-G925 Immortalis** 真机验证）。支持按容器单独切换 `硬件 Vulkan`（默认）、`Vulkan 同步兼容` 与 `软件渲染应急（LLVMpipe）`。
@@ -96,7 +96,7 @@
 | **M1** | `-nostdlib` ELF 加载器（`liblxloader.so`）、固定地址跳板、`seccomp-bpf` + `SIGSYS` `lxkernel`、Alpine 3.21 终端与自检基准测试 | 已在 `V2419A` (Android 17) 验证 |
 | **M2** | Ubuntu 24.04 `.tar.zst` 黄金镜像（XFCE4 & KDE Plasma）、原生 `SurfaceView` Wayland 渲染（无 VNC）、HiDPI 缩放、键鼠/触控板/中文输入法/剪贴板、DP 外接屏 | 已在 `V2419A` (Android 17) 验证 |
 | **M3** | 宿主 Vulkan / Mesa Zink 硬件加速（Mali-G925 验证）、隔离多容器架构与 Material 3 DayNight 管理中心、本地镜像包导入（Debian / Deepin / 自定义） | 已在 `V2419A` (Android 17) 验证 |
-| **M4** | 官方在线 Debian / Deepin 镜像源、AAudio/PulseAudio 音频桥接、一键应用中心 | 规划中 |
+| **M4** | 官方在线 Debian 12 / Deepin 27.0 DDE / Arch 镜像源、AAudio/PulseAudio 音频桥接、一键应用中心 | 已实现（Deepin DDE 真机启动待验证） |
 
 ## 真机验证数据（`V2419A` · 天玑 9400 / Mali-G925 · Android 17 / SDK 37）
 

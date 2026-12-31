@@ -52,6 +52,10 @@ class RootfsManager(private val context: Context) {
         const val DEBIAN_MIN_FREE_BYTES = 3_200_000_000L
         const val DEBIAN_DOWNLOAD_MIN_FREE_BYTES = 3_800_000_000L
 
+        const val DEEPIN_VERSION = "27.0.0"
+        const val DEEPIN_MIN_FREE_BYTES = 8_000_000_000L
+        const val DEEPIN_DOWNLOAD_MIN_FREE_BYTES = 10_000_000_000L
+
         const val ARCH_VERSION = "Rolling"
         const val ARCH_MIN_FREE_BYTES = 2_800_000_000L
         const val ARCH_DOWNLOAD_MIN_FREE_BYTES = 3_800_000_000L
@@ -600,6 +604,7 @@ fi
         Distro.ALPINE -> rootfsDir
         Distro.UBUNTU_NOBLE -> ubuntuRootfsDir
         Distro.DEBIAN_BOOKWORM -> File(context.filesDir, "rootfs_debian")
+        Distro.DEEPIN_CRIMSON -> File(context.filesDir, "rootfs_deepin")
         Distro.ARCH_LINUX -> File(context.filesDir, "rootfs_arch")
     }
 
@@ -629,7 +634,10 @@ fi
     ): DesktopEnvironment {
         val hasPlasma = File(dir, "usr/bin/startplasma-x11").exists()
         val hasXfce = File(dir, "usr/bin/startxfce4").exists()
+        val hasDde = File(dir, "usr/bin/dde-session").exists() ||
+            File(dir, "usr/bin/startdde").exists()
         return when {
+            hasDde && !hasPlasma && !hasXfce -> DesktopEnvironment.DDE
             hasPlasma && !hasXfce -> DesktopEnvironment.KDE
             hasXfce && !hasPlasma -> DesktopEnvironment.XFCE
             else -> fallback
@@ -924,12 +932,64 @@ fi
         return detected
     }
 
+    private data class DebianFamilySpec(
+        val label: String,
+        val distro: ContainerDistro,
+        val readyDistro: Distro,
+        val version: String,
+        val minFreeBytes: Long,
+        val downloadMinFreeBytes: Long,
+        val cacheSubdir: String,
+        val archiveFilename: (GuestArch, DesktopEnvironment) -> String,
+        val archiveUrl: (MirrorPreset, GuestArch, DesktopEnvironment) -> String,
+        val sha256Url: (MirrorPreset, GuestArch, DesktopEnvironment) -> String
+    )
+
+    private val DEBIAN_SPEC = DebianFamilySpec(
+        label = "Debian $DEBIAN_VERSION",
+        distro = ContainerDistro.DEBIAN,
+        readyDistro = Distro.DEBIAN_BOOKWORM,
+        version = DEBIAN_VERSION,
+        minFreeBytes = DEBIAN_MIN_FREE_BYTES,
+        downloadMinFreeBytes = DEBIAN_DOWNLOAD_MIN_FREE_BYTES,
+        cacheSubdir = "debian_downloads",
+        archiveFilename = { arch, desktop -> MirrorConfig.debianArchiveFilename(arch, desktop) },
+        archiveUrl = { mirror, arch, desktop -> MirrorConfig.buildDebianArchiveUrl(mirror, arch, desktop) },
+        sha256Url = { mirror, arch, desktop -> MirrorConfig.buildDebianSha256Url(mirror, arch, desktop) }
+    )
+
+    private val DEEPIN_SPEC = DebianFamilySpec(
+        label = "Deepin $DEEPIN_VERSION",
+        distro = ContainerDistro.DEEPIN,
+        readyDistro = Distro.DEEPIN_CRIMSON,
+        version = DEEPIN_VERSION,
+        minFreeBytes = DEEPIN_MIN_FREE_BYTES,
+        downloadMinFreeBytes = DEEPIN_DOWNLOAD_MIN_FREE_BYTES,
+        cacheSubdir = "deepin_downloads",
+        archiveFilename = { arch, desktop -> MirrorConfig.deepinArchiveFilename(arch, desktop) },
+        archiveUrl = { mirror, arch, desktop -> MirrorConfig.buildDeepinArchiveUrl(mirror, arch, desktop) },
+        sha256Url = { mirror, arch, desktop -> MirrorConfig.buildDeepinSha256Url(mirror, arch, desktop) }
+    )
+
     fun fetchDebianSha256(
         mirror: MirrorPreset,
         arch: GuestArch = GuestArch.host(),
         desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String? = fetchDebianFamilySha256(DEBIAN_SPEC, mirror, arch, desktop)
+
+    fun fetchDeepinSha256(
+        mirror: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String? = fetchDebianFamilySha256(DEEPIN_SPEC, mirror, arch, desktop)
+
+    private fun fetchDebianFamilySha256(
+        spec: DebianFamilySpec,
+        mirror: MirrorPreset,
+        arch: GuestArch,
+        desktop: DesktopEnvironment
     ): String? {
-        val shaUrl = MirrorConfig.buildDebianSha256Url(mirror, arch, desktop)
+        val shaUrl = spec.sha256Url(mirror, arch, desktop)
         if (shaUrl.isBlank()) return null
         var conn: HttpURLConnection? = null
         return try {
@@ -941,13 +1001,13 @@ fi
             }
             val code = conn.responseCode
             if (code !in 200..299) {
-                Log.w(TAG, "Failed to fetch Debian SHA-256 manifest ($code) from $shaUrl")
+                Log.w(TAG, "Failed to fetch ${spec.label} SHA-256 manifest ($code) from $shaUrl")
                 return null
             }
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            RootfsManifest.parseSha256Manifest(text, MirrorConfig.debianArchiveFilename(arch, desktop))
+            RootfsManifest.parseSha256Manifest(text, spec.archiveFilename(arch, desktop))
         } catch (t: Throwable) {
-            Log.w(TAG, "Error fetching Debian SHA-256 from $shaUrl: ${t.message}")
+            Log.w(TAG, "Error fetching ${spec.label} SHA-256 from $shaUrl: ${t.message}")
             null
         } finally {
             conn?.disconnect()
@@ -963,35 +1023,78 @@ fi
         desktop: DesktopEnvironment = DesktopEnvironment.XFCE,
         isCancelled: () -> Boolean = { false },
         onProgress: (TransferProgress) -> Unit
+    ): DesktopEnvironment = installDebianFamilyToDir(
+        spec = DEBIAN_SPEC,
+        targetDir = targetDir,
+        mirror = mirror,
+        aptMirror = aptMirror,
+        expectedSha256 = expectedSha256,
+        requireManifestSha256 = requireManifestSha256,
+        desktop = desktop,
+        isCancelled = isCancelled,
+        onProgress = onProgress
+    )
+
+    fun installDeepinToDir(
+        targetDir: File,
+        mirror: MirrorPreset,
+        aptMirror: AptMirrorPreset = MirrorConfig.DEFAULT_APT_MIRROR,
+        expectedSha256: String? = null,
+        requireManifestSha256: Boolean = true,
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (TransferProgress) -> Unit
+    ): DesktopEnvironment = installDebianFamilyToDir(
+        spec = DEEPIN_SPEC,
+        targetDir = targetDir,
+        mirror = mirror,
+        aptMirror = aptMirror,
+        expectedSha256 = expectedSha256,
+        requireManifestSha256 = requireManifestSha256,
+        desktop = desktop,
+        isCancelled = isCancelled,
+        onProgress = onProgress
+    )
+
+    private fun installDebianFamilyToDir(
+        spec: DebianFamilySpec,
+        targetDir: File,
+        mirror: MirrorPreset,
+        aptMirror: AptMirrorPreset,
+        expectedSha256: String?,
+        requireManifestSha256: Boolean,
+        desktop: DesktopEnvironment,
+        isCancelled: () -> Boolean,
+        onProgress: (TransferProgress) -> Unit
     ): DesktopEnvironment {
         val hostArch = GuestArch.host()
-        val archiveUrl = MirrorConfig.buildDebianArchiveUrl(mirror, hostArch, desktop)
+        val archiveUrl = spec.archiveUrl(mirror, hostArch, desktop)
         if (archiveUrl.isBlank()) {
             throw IllegalArgumentException("Invalid mirror URL: ${mirror.baseUrl}")
         }
 
-        val cacheDir = File(context.cacheDir, "debian_downloads").apply { mkdirs() }
-        val archiveFile = File(cacheDir, MirrorConfig.debianArchiveFilename(hostArch, desktop))
+        val cacheDir = File(context.cacheDir, spec.cacheSubdir).apply { mkdirs() }
+        val archiveFile = File(cacheDir, spec.archiveFilename(hostArch, desktop))
         val hasCachedCandidate = archiveFile.exists() && archiveFile.length() > 1_000_000L
         val preflightRequiredBytes =
-            if (hasCachedCandidate) DEBIAN_MIN_FREE_BYTES else DEBIAN_DOWNLOAD_MIN_FREE_BYTES
+            if (hasCachedCandidate) spec.minFreeBytes else spec.downloadMinFreeBytes
 
         if (!hasEnoughSpaceForUbuntu(preflightRequiredBytes)) {
             cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
             val availMb = getAvailableStorageBytes() / (1024L * 1024L)
             val reqMb = preflightRequiredBytes / (1024L * 1024L)
             throw IllegalStateException(
-                "Insufficient storage for Debian $DEBIAN_VERSION ${desktop.shortName}: ${availMb} MB available, at least ${reqMb} MB required"
+                "Insufficient storage for ${spec.label} ${desktop.shortName}: ${availMb} MB available, at least ${reqMb} MB required"
             )
         }
 
-        onProgress(TransferProgress("Fetching Debian SHA-256 manifest...", 0))
+        onProgress(TransferProgress("Fetching ${spec.label} SHA-256 manifest...", 0))
         val resolvedSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
-            ?: fetchDebianSha256(mirror, hostArch, desktop)
+            ?: fetchDebianFamilySha256(spec, mirror, hostArch, desktop)
 
         if (requireManifestSha256 && resolvedSha256.isNullOrBlank()) {
             throw IllegalStateException(
-                "Unable to retrieve SHA-256 manifest from ${MirrorConfig.buildDebianSha256Url(mirror, hostArch, desktop)}"
+                "Unable to retrieve SHA-256 manifest from ${spec.sha256Url(mirror, hostArch, desktop)}"
             )
         }
 
@@ -1010,12 +1113,12 @@ fi
             if (archiveFile.exists()) {
                 archiveFile.delete()
             }
-            if (!hasEnoughSpaceForUbuntu(DEBIAN_DOWNLOAD_MIN_FREE_BYTES)) {
+            if (!hasEnoughSpaceForUbuntu(spec.downloadMinFreeBytes)) {
                 cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
                 val availMb = getAvailableStorageBytes() / (1024L * 1024L)
-                val reqMb = DEBIAN_DOWNLOAD_MIN_FREE_BYTES / (1024L * 1024L)
+                val reqMb = spec.downloadMinFreeBytes / (1024L * 1024L)
                 throw IllegalStateException(
-                    "Insufficient storage for Debian $DEBIAN_VERSION download: ${availMb} MB available, at least ${reqMb} MB required"
+                    "Insufficient storage for ${spec.label} download: ${availMb} MB available, at least ${reqMb} MB required"
                 )
             }
             try {
@@ -1027,7 +1130,7 @@ fi
                     val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
                     onProgress(
                         TransferProgress(
-                            stage = "Downloading Debian $DEBIAN_VERSION...",
+                            stage = "Downloading ${spec.label}...",
                             percent = pct,
                             bytesProcessed = downloaded,
                             totalBytes = total,
@@ -1036,7 +1139,7 @@ fi
                     )
                 }
             } catch (t: Throwable) {
-                if (t !is InterruptedIOException && !hasEnoughSpaceForUbuntu(DEBIAN_MIN_FREE_BYTES)) {
+                if (t !is InterruptedIOException && !hasEnoughSpaceForUbuntu(spec.minFreeBytes)) {
                     cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
                 }
                 throw t
@@ -1066,7 +1169,7 @@ fi
         }
 
         try {
-            onProgress(TransferProgress("Extracting Debian $DEBIAN_VERSION (.tar.zst)...", 0))
+            onProgress(TransferProgress("Extracting ${spec.label} (.tar.zst)...", 0))
             val t0 = System.nanoTime()
             val rc = PocketLxZstdNative.nativeExtractTarZst(
                 archivePath = archiveFile.absolutePath,
@@ -1081,7 +1184,7 @@ fi
                     val bps = (bytesRead * 1_000_000_000L) / elapsedNs
                     onProgress(
                         TransferProgress(
-                            stage = "Extracting Debian $DEBIAN_VERSION... $pct%",
+                            stage = "Extracting ${spec.label}... $pct%",
                             percent = pct,
                             bytesProcessed = bytesRead,
                             totalBytes = totalBytes,
@@ -1098,11 +1201,11 @@ fi
                 throw IllegalStateException("Extracted rootfs missing ${hostArch.ldLinuxPath}")
             }
 
-            onProgress(TransferProgress("Configuring Debian $DEBIAN_VERSION...", 97))
+            onProgress(TransferProgress("Configuring ${spec.label}...", 97))
             val detectedDesktop = detectDesktopInDir(stagingDir, desktop)
             ensureContainerConfig(
                 targetDir = stagingDir,
-                distro = ContainerDistro.DEBIAN,
+                distro = spec.distro,
                 aptMirror = aptMirror
             )
 
@@ -1110,8 +1213,8 @@ fi
             RootfsManifest.writeReadySentinel(
                 stagingDir,
                 RootfsReadySentinel(
-                    distro = Distro.DEBIAN_BOOKWORM.id,
-                    version = DEBIAN_VERSION,
+                    distro = spec.readyDistro.id,
+                    version = spec.version,
                     sha256 = verifiedSha,
                     extractedAt = System.currentTimeMillis(),
                     desktop = detectedDesktop.id
@@ -1122,8 +1225,8 @@ fi
             atomicSwapRootfs(stagingDir, targetDir)
             cleanupCachedUbuntuDownload(archiveFile, removePartAndMeta = true)
 
-            onProgress(TransferProgress("Debian $DEBIAN_VERSION ready", 100))
-            Log.i(TAG, "Debian $DEBIAN_VERSION installed atomically at ${targetDir.absolutePath}")
+            onProgress(TransferProgress("${spec.label} ready", 100))
+            Log.i(TAG, "${spec.label} installed atomically at ${targetDir.absolutePath}")
             return detectedDesktop
         } catch (t: Throwable) {
             deleteRecursive(stagingDir)
@@ -1965,6 +2068,8 @@ fi
                 RootfsManifest.configureUbuntuAptMirror(targetDir, aptMirror, GuestArch.host())
             ContainerDistro.DEBIAN ->
                 RootfsManifest.configureDebianAptMirror(targetDir, aptMirror)
+            ContainerDistro.DEEPIN ->
+                RootfsManifest.configureDeepinAptSource(targetDir, aptMirror)
             ContainerDistro.ARCH -> {
                 RootfsManifest.configureArchPacman(targetDir, aptMirror, GuestArch.host())
                 installArchHelperScripts(targetDir)
@@ -1984,6 +2089,15 @@ fi
             patchInstalledDesktopApps(targetDir)
         } else if (desktop == DesktopEnvironment.XFCE) {
             applyXfceDisplaySettings(targetDir, uiScale.coerceIn(1.0f, 3.0f), xftDpi.coerceIn(96, 240))
+            applyBrowserConfig(targetDir, uiScale.coerceIn(1.0f, 3.0f))
+            applyGtk3CsdFix(targetDir)
+            syncPocketLxWallpaper(targetDir)
+            syncGuestVulkanIcd(targetDir, distro)
+            syncGuestImeBridge(targetDir, distro)
+            ensureFallbackSessionStartScript(targetDir)
+            patchSessionStartGpuMode(targetDir)
+            patchInstalledDesktopApps(targetDir)
+        } else if (desktop == DesktopEnvironment.DDE) {
             applyBrowserConfig(targetDir, uiScale.coerceIn(1.0f, 3.0f))
             applyGtk3CsdFix(targetDir)
             syncPocketLxWallpaper(targetDir)
@@ -2253,6 +2367,7 @@ fi
                     match?.groupValues?.getOrNull(1)?.trim()?.ifEmpty { null }
                 }.getOrNull()
             }
+            DesktopEnvironment.DDE -> null
             DesktopEnvironment.NONE -> null
         }
     }

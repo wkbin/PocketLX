@@ -184,4 +184,24 @@ class DesktopSessionEnvTest {
         assertFalse(env.containsKey("VK_ICD_FILENAMES"))
         assertFalse(env.containsKey("LIBGL_KOPPER_DRI2"))
     }
+
+    @Test
+    fun buildUbuntuDesktopEnvConfiguresDeepinDde() {
+        val session = PocketLxSession("/data/app/liblxloader.so", "/data/user/0/pkg/files/rootfs_deepin")
+        val env = toEnvMap(
+            session.buildUbuntuDesktopEnv(
+                DesktopLaunchConfig(
+                    desktop = io.github.wkbin.pocketlx.rootfs.DesktopEnvironment.DDE,
+                    uiScale = 1.5f
+                )
+            )
+        )
+        assertEquals("dde", env["POCKETLX_DESKTOP"])
+        assertEquals("Deepin", env["XDG_CURRENT_DESKTOP"])
+        assertEquals("deepin", env["DESKTOP_SESSION"])
+        assertEquals("true", env["DDE_SESSION"])
+        assertEquals("xcb", env["QT_QPA_PLATFORM"])
+        assertEquals("0", env["QT_AUTO_SCREEN_SCALE_FACTOR"])
+        assertEquals("1.5", env["QT_SCALE_FACTOR"])
+    }
 }

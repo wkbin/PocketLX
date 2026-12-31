@@ -294,6 +294,7 @@
     <string name="wizard_preset_kde_sub">现代类 Windows 桌面体验 · 需约 6.2 GB 空间</string>
     <string name="wizard_preset_xfce_sub">轻量流畅经典桌面 · 需约 4.1 GB 空间</string>
     <string name="wizard_preset_debian_xfce_sub">稳定轻量无 Snap 桌面 · 需约 3.8 GB 空间</string>
+    <string name="wizard_preset_deepin_dde_sub">Deepin 27.0 官方 DDE 桌面 · 需约 8.0 GB 空间</string>
     <string name="wizard_preset_arch_sub">滚动更新最新工具链 · 终端开发版</string>
     <string name="wizard_preset_alpine_sub">极速轻量终端容器 · 仅需约 3 MB 下载</string>
     <string name="wizard_mirror_label">下载镜像源</string>

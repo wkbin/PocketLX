@@ -9,6 +9,7 @@ enum class Distro(val id: String, val displayName: String) {
     ALPINE("alpine", "Alpine Linux 3.21"),
     UBUNTU_NOBLE("ubuntu-noble", "Ubuntu 24.04 LTS (Noble)"),
     DEBIAN_BOOKWORM("debian-bookworm", "Debian 12 (Bookworm)"),
+    DEEPIN_CRIMSON("deepin-crimson", "Deepin 27.0.0 (Crimson)"),
     ARCH_LINUX("arch", "Arch Linux (Rolling)");
 
     companion object {
@@ -287,6 +288,42 @@ object RootfsManifest {
                         trimmed.contains("/debian"))
                 ) {
                     "# Disabled by PocketLX (managed via /etc/apt/sources.list.d/debian.sources): $line"
+                } else {
+                    line
+                }
+            }
+            writeTextReplacingSymlink(legacyList, updated.joinToString("\n") + "\n")
+        }
+    }
+
+    fun configureDeepinAptSource(
+        rootfsDir: File,
+        aptMirror: AptMirrorPreset
+    ) {
+        val sourcesDir = File(rootfsDir, "etc/apt/sources.list.d")
+        if (!sourcesDir.exists()) {
+            sourcesDir.mkdirs()
+        }
+        val uri = aptMirror.deepinUri().trim().trimEnd('/')
+        val deb822 = """
+            Types: deb
+            URIs: $uri
+            Suites: crimson
+            Components: main community commercial
+            Signed-By: /usr/share/keyrings/deepin-archive-keyring.gpg
+        """.trimIndent() + "\n"
+        writeTextReplacingSymlink(File(sourcesDir, "deepin.sources"), deb822)
+
+        val legacyList = File(rootfsDir, "etc/apt/sources.list")
+        if (legacyList.exists() && legacyList.isFile) {
+            val lines = legacyList.readLines(Charsets.UTF_8)
+            val updated = lines.map { line ->
+                val trimmed = line.trim()
+                if (trimmed.startsWith("deb ") &&
+                    (trimmed.contains("community-packages.deepin.com") ||
+                        trimmed.contains("cdimage.deepin.com"))
+                ) {
+                    "# Disabled by PocketLX (managed via /etc/apt/sources.list.d/deepin.sources): $line"
                 } else {
                     line
                 }

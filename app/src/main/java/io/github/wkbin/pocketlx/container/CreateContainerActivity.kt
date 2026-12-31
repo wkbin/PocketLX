@@ -83,6 +83,7 @@ class CreateContainerActivity : AppCompatActivity() {
         UBUNTU_KDE(ContainerDistro.UBUNTU, DesktopEnvironment.KDE, "Ubuntu 24.04 KDE"),
         UBUNTU_XFCE(ContainerDistro.UBUNTU, DesktopEnvironment.XFCE, "Ubuntu 24.04 XFCE"),
         DEBIAN_XFCE(ContainerDistro.DEBIAN, DesktopEnvironment.XFCE, "Debian 12 XFCE"),
+        DEEPIN_DDE(ContainerDistro.DEEPIN, DesktopEnvironment.DDE, "Deepin 27.0 DDE"),
         ARCH_CLI(ContainerDistro.ARCH, DesktopEnvironment.NONE, "Arch Linux"),
         ALPINE_CLI(ContainerDistro.ALPINE, DesktopEnvironment.NONE, "Alpine Linux")
     }
@@ -152,6 +153,7 @@ class CreateContainerActivity : AppCompatActivity() {
     private lateinit var cardPresetUbuntuKde: MaterialCardView
     private lateinit var cardPresetUbuntuXfce: MaterialCardView
     private lateinit var cardPresetDebianXfce: MaterialCardView
+    private lateinit var cardPresetDeepinDde: MaterialCardView
     private lateinit var cardPresetArchCli: MaterialCardView
     private lateinit var cardPresetAlpine: MaterialCardView
     private lateinit var rowWizardMirror: LinearLayout
@@ -314,6 +316,7 @@ class CreateContainerActivity : AppCompatActivity() {
         cardPresetUbuntuKde = findViewById(R.id.cardPresetUbuntuKde)
         cardPresetUbuntuXfce = findViewById(R.id.cardPresetUbuntuXfce)
         cardPresetDebianXfce = findViewById(R.id.cardPresetDebianXfce)
+        cardPresetDeepinDde = findViewById(R.id.cardPresetDeepinDde)
         cardPresetArchCli = findViewById(R.id.cardPresetArchCli)
         cardPresetAlpine = findViewById(R.id.cardPresetAlpine)
         rowWizardMirror = findViewById(R.id.rowWizardMirror)
@@ -457,6 +460,10 @@ class CreateContainerActivity : AppCompatActivity() {
         }
         cardPresetDebianXfce.setOnClickListener {
             onlinePreset = OnlinePreset.DEBIAN_XFCE
+            renderOnlinePresets()
+        }
+        cardPresetDeepinDde.setOnClickListener {
+            onlinePreset = OnlinePreset.DEEPIN_DDE
             renderOnlinePresets()
         }
         cardPresetArchCli.setOnClickListener {
@@ -1086,6 +1093,7 @@ class CreateContainerActivity : AppCompatActivity() {
         highlightCard(cardPresetUbuntuKde, onlinePreset == OnlinePreset.UBUNTU_KDE)
         highlightCard(cardPresetUbuntuXfce, onlinePreset == OnlinePreset.UBUNTU_XFCE)
         highlightCard(cardPresetDebianXfce, onlinePreset == OnlinePreset.DEBIAN_XFCE)
+        highlightCard(cardPresetDeepinDde, onlinePreset == OnlinePreset.DEEPIN_DDE)
         highlightCard(cardPresetArchCli, onlinePreset == OnlinePreset.ARCH_CLI)
         highlightCard(cardPresetAlpine, onlinePreset == OnlinePreset.ALPINE_CLI)
         rowWizardMirror.visibility =
@@ -1274,6 +1282,28 @@ class CreateContainerActivity : AppCompatActivity() {
                                 uiScaleMode = scaleMode,
                                 aptMirrorId = aptMirrorId,
                                 hostname = LinuxContainer.suggestHostname(finalName, ContainerDistro.DEBIAN),
+                                engine = defaultEngine
+                            )
+                        }
+                        OnlinePreset.DEEPIN_DDE -> {
+                            val detected = rootfsManager.installDeepinToDir(
+                                targetDir = targetRootfs,
+                                mirror = dlMirror,
+                                aptMirror = aptMirror,
+                                desktop = onlinePreset.desktop,
+                                isCancelled = { cancelFlag.get() },
+                                onProgress = progressCb
+                            )
+                            LinuxContainer(
+                                id = containerId,
+                                name = finalName,
+                                distro = ContainerDistro.DEEPIN,
+                                osVersion = RootfsManager.DEEPIN_VERSION,
+                                desktop = detected,
+                                gpuMode = gpuMode,
+                                uiScaleMode = scaleMode,
+                                aptMirrorId = aptMirrorId,
+                                hostname = LinuxContainer.suggestHostname(finalName, ContainerDistro.DEEPIN),
                                 engine = defaultEngine
                             )
                         }

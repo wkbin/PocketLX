@@ -312,6 +312,73 @@ class MirrorConfigTest {
     }
 
     @Test
+    fun deepin27GoldenUrlsAptSuiteAndDesktopLookupWork() {
+        assertEquals(DesktopEnvironment.DDE, DesktopEnvironment.fromId("dde"))
+        assertEquals(DesktopEnvironment.DDE, DesktopEnvironment.fromId("deepin"))
+        assertEquals(DesktopEnvironment.DDE, DesktopEnvironment.fromId("DEEPIN-DDE"))
+
+        assertEquals("27.0.0", MirrorConfig.DEEPIN_VERSION)
+        assertEquals(
+            "deepin-27.0.0-dde-arm64.tar.zst",
+            MirrorConfig.deepinArchiveFilename(GuestArch.ARM64, DesktopEnvironment.DDE)
+        )
+        assertEquals(
+            "deepin-27.0.0-dde-amd64.tar.zst.sha256",
+            MirrorConfig.deepinSha256Filename(GuestArch.AMD64, DesktopEnvironment.DDE)
+        )
+        assertEquals(
+            "deepin-27.0.0-dde-arm64.manifest.json",
+            MirrorConfig.deepinManifestFilename(GuestArch.ARM64, DesktopEnvironment.DDE)
+        )
+        assertEquals(
+            "https://gh-proxy.com/https://github.com/wkbin/PocketLX/releases/download/golden-latest/deepin-27.0.0-dde-arm64.tar.zst",
+            MirrorConfig.buildDeepinArchiveUrl(MirrorConfig.PRESET_GH_PROXY, GuestArch.ARM64, DesktopEnvironment.DDE)
+        )
+        assertEquals(
+            "https://github.com/wkbin/PocketLX/releases/download/golden-latest/deepin-27.0.0-dde-amd64.tar.zst.sha256",
+            MirrorConfig.buildDeepinSha256Url(MirrorConfig.PRESET_GITHUB_DIRECT, GuestArch.AMD64, DesktopEnvironment.DDE)
+        )
+        assertEquals(
+            "https://ghfast.top/https://github.com/wkbin/PocketLX/releases/download/golden-latest/deepin-27.0.0-dde-arm64.manifest.json",
+            MirrorConfig.buildDeepinManifestUrl(MirrorConfig.PRESET_GHFAST, GuestArch.ARM64, DesktopEnvironment.DDE)
+        )
+        assertEquals(
+            "https://community-packages.deepin.com/deepin/beige/",
+            MirrorConfig.APT_OFFICIAL.deepinUri()
+        )
+        assertEquals(MirrorConfig.APT_OFFICIAL.deepinUri(), MirrorConfig.APT_TUNA.deepinUri())
+        assertEquals(MirrorConfig.APT_OFFICIAL.deepinUri(), MirrorConfig.APT_USTC.deepinUri())
+        assertEquals(MirrorConfig.APT_OFFICIAL.deepinUri(), MirrorConfig.APT_ALIYUN.deepinUri())
+    }
+
+    @Test
+    fun configureDeepinAptSourceWritesCrimsonDeb822AndCommentsLegacySources() {
+        val rootfs = tempFolder.newFolder("deepin_rootfs")
+        val aptDir = File(rootfs, "etc/apt").apply { mkdirs() }
+        val legacyFile = File(aptDir, "sources.list")
+        legacyFile.writeText(
+            """
+            deb https://community-packages.deepin.com/beige/ crimson main commercial community
+            deb https://proposed-packages.deepin.com/beige-testing/ unstable/25 main
+            deb http://example.org/thirdparty custom main
+            """.trimIndent() + "\n"
+        )
+
+        RootfsManifest.configureDeepinAptSource(rootfs, MirrorConfig.APT_TUNA)
+        val sources = File(rootfs, "etc/apt/sources.list.d/deepin.sources").readText(Charsets.UTF_8)
+        assertTrue(sources.contains("Types: deb"))
+        assertTrue(sources.contains("URIs: https://community-packages.deepin.com/deepin/beige"))
+        assertTrue(sources.contains("Suites: crimson"))
+        assertTrue(sources.contains("Components: main community commercial"))
+        assertTrue(sources.contains("Signed-By: /usr/share/keyrings/deepin-archive-keyring.gpg"))
+
+        val updatedLegacy = legacyFile.readLines(Charsets.UTF_8)
+        assertTrue(updatedLegacy[0].startsWith("# Disabled by PocketLX"))
+        assertFalse(updatedLegacy[1].startsWith("#"))
+        assertFalse(updatedLegacy[2].startsWith("#"))
+    }
+
+    @Test
     fun archBootstrapFallbackAndMirrorUrlsWorkForArm64AndAmd64() {
         assertEquals("ArchLinuxARM-aarch64-latest.tar.gz", MirrorConfig.archBootstrapFilename(GuestArch.ARM64))
         assertEquals("archlinux-bootstrap-x86_64.tar.zst", MirrorConfig.archBootstrapFilename(GuestArch.AMD64))

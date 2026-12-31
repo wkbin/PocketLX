@@ -340,7 +340,11 @@ class PocketLxSession(
             "GTK_IM_MODULE" to "xim",
             "QT_IM_MODULE" to "xim",
             "POCKETLX_DESKTOP" to config.desktop.id,
-            "XDG_CURRENT_DESKTOP" to if (config.desktop == DesktopEnvironment.KDE) "KDE" else "XFCE",
+            "XDG_CURRENT_DESKTOP" to when (config.desktop) {
+                DesktopEnvironment.KDE -> "KDE"
+                DesktopEnvironment.DDE -> "Deepin"
+                else -> "XFCE"
+            },
             "XDG_SESSION_TYPE" to "x11",
             "POCKETLX_GPU_MODE" to config.gpuMode.id
         )
@@ -379,6 +383,12 @@ class PocketLxSession(
             envMap["KWIN_COMPOSE"] = "N"
             envMap["QV4_FORCE_INTERPRETER"] = "1"
             envMap.putIfAbsent("QSG_RENDER_LOOP", "basic")
+        } else if (config.desktop == DesktopEnvironment.DDE) {
+            envMap["DESKTOP_SESSION"] = "deepin"
+            envMap["QT_AUTO_SCREEN_SCALE_FACTOR"] = "0"
+            envMap["QT_QPA_PLATFORM"] = "xcb"
+            envMap["QT_XCB_GL_INTEGRATION"] = "xcb_egl"
+            envMap["DDE_SESSION"] = "true"
         }
 
         val cursorSize = when {

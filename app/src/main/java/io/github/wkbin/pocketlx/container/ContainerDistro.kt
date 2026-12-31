@@ -31,10 +31,10 @@ enum class ContainerDistro(
     DEEPIN(
         id = "deepin",
         displayName = "Deepin",
-        defaultVersion = "23",
+        defaultVersion = "27.0.0",
         accentColorHex = 0xFF0EA5E9,
-        supportsOnlineDownload = false,
-        defaultDesktop = DesktopEnvironment.XFCE
+        supportsOnlineDownload = true,
+        defaultDesktop = DesktopEnvironment.DDE
     ),
     ALPINE(
         id = "alpine",

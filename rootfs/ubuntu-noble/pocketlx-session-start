@@ -80,6 +80,8 @@ SESSION_DESKTOP="${POCKETLX_DESKTOP:-}"
 if [ -z "$SESSION_DESKTOP" ]; then
     if command -v startplasma-x11 >/dev/null 2>&1 && ! command -v startxfce4 >/dev/null 2>&1; then
         SESSION_DESKTOP="kde"
+    elif command -v startdde >/dev/null 2>&1 || command -v dde-session >/dev/null 2>&1; then
+        SESSION_DESKTOP="dde"
     else
         SESSION_DESKTOP="xfce"
     fi
@@ -100,6 +102,13 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
         unset XLIB_SKIP_ARGB_VISUALS || true
     fi
     export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"
+elif [ "$SESSION_DESKTOP" = "dde" ]; then
+    export XDG_CURRENT_DESKTOP="Deepin"
+    export DESKTOP_SESSION="deepin"
+    export DDE_SESSION="true"
+    export QT_AUTO_SCREEN_SCALE_FACTOR="0"
+    export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
+    export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-xcb_egl}"
 else
     export XDG_CURRENT_DESKTOP="XFCE"
     export DESKTOP_SESSION="xfce"
@@ -133,6 +142,9 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     if command -v kbuildsycoca5 >/dev/null 2>&1 && ! find "$XDG_CACHE_HOME" -maxdepth 1 -name 'ksycoca5_*' -type f 2>/dev/null | grep -q .; then
         kbuildsycoca5 --noincremental >>"$LOG_FILE" 2>&1 || true
     fi
+elif [ "$SESSION_DESKTOP" = "dde" ]; then
+    # DDE runs on the session D-Bus started below; systemd --user is unavailable in lxkernel.
+    mkdir -p "$XDG_CONFIG_HOME/autostart"
 else
     XFCONF_DIR="$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml"
     mkdir -p "$XFCONF_DIR"
@@ -282,6 +294,22 @@ if [ "$SESSION_DESKTOP" = "kde" ]; then
     fi
     log_msg "Launching startplasma-x11..."
     startplasma-x11 >>"$LOG_FILE" 2>&1 &
+elif [ "$SESSION_DESKTOP" = "dde" ]; then
+    # Deepin 27 X11 session is legacy; dde-session is the primary entry point.
+    # systemd --user is unavailable in lxkernel, so DDE user services may be
+    # incomplete; keep startxfce4 as a usable fallback.
+    if command -v dde-session >/dev/null 2>&1; then
+        log_msg "Launching dde-session (Deepin 27 DDE X11 session)..."
+        dde-session >>"$LOG_FILE" 2>&1 &
+    elif command -v startdde >/dev/null 2>&1; then
+        log_msg "Launching startdde (legacy DDE X11 session)..."
+        startdde >>"$LOG_FILE" 2>&1 &
+    elif command -v startxfce4 >/dev/null 2>&1; then
+        log_msg "WARNING DDE session binary missing; falling back to startxfce4..."
+        startxfce4 >>"$LOG_FILE" 2>&1 &
+    else
+        log_msg "ERROR: No DDE or fallback desktop session binary found."
+    fi
 else
     log_msg "Launching startxfce4..."
     startxfce4 >>"$LOG_FILE" 2>&1 &

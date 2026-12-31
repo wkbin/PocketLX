@@ -122,6 +122,8 @@ class RootfsManifestTest {
         assertEquals(Distro.ALPINE, Distro.fromId("alpine"))
         assertEquals(Distro.UBUNTU_NOBLE, Distro.fromId("UBUNTU-NOBLE"))
         assertEquals(Distro.DEBIAN_BOOKWORM, Distro.fromId("debian-bookworm"))
+        assertEquals("deepin-crimson", Distro.DEEPIN_CRIMSON.id)
+        assertEquals(Distro.DEEPIN_CRIMSON, Distro.fromId("DEEPIN-CRIMSON"))
         assertEquals(Distro.ARCH_LINUX, Distro.fromId("ARCH"))
         assertNull(Distro.fromId("unknown-distro"))
         assertNull(Distro.fromId(null))

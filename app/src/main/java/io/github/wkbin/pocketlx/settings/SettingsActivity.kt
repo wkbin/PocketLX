@@ -364,6 +364,7 @@ class SettingsActivity : AppCompatActivity() {
             if (rootfsManager.isUbuntuInstalled()) {
                 when (rootfsManager.getInstalledUbuntuDesktop()) {
                     DesktopEnvironment.KDE -> "Ubuntu 24.04 KDE Plasma"
+                    DesktopEnvironment.DDE -> "Deepin 27.0 DDE"
                     DesktopEnvironment.XFCE -> "Ubuntu 24.04 XFCE4"
                     DesktopEnvironment.NONE -> "Ubuntu 24.04 仅终端"
                 }

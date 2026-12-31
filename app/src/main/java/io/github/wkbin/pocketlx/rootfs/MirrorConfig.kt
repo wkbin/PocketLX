@@ -82,6 +82,14 @@ enum class DesktopEnvironment(
         minFreeBytes = 5_000_000_000L,
         downloadMinFreeBytes = 6_200_000_000L
     ),
+    DDE(
+        id = "dde",
+        archiveSlug = "dde",
+        displayName = "Deepin DDE 桌面（官方）",
+        shortName = "DDE",
+        minFreeBytes = 8_000_000_000L,
+        downloadMinFreeBytes = 10_000_000_000L
+    ),
     NONE(
         id = "none",
         archiveSlug = "cli",
@@ -93,14 +101,14 @@ enum class DesktopEnvironment(
 
     fun localizedShortName(context: Context): String = when (this) {
         NONE -> if (PocketLxSettings.isChineseLocale(context)) "仅终端" else "CLI Only"
-        KDE -> shortName
-        XFCE -> shortName
+        KDE, XFCE, DDE -> shortName
     }
 
     companion object {
         fun fromId(id: String?): DesktopEnvironment {
             return when (id?.trim()?.lowercase()) {
                 "kde", "plasma", "kde-plasma" -> KDE
+                "dde", "deepin", "deepin-dde" -> DDE
                 "xfce", "xfce4" -> XFCE
                 "none", "cli", "terminal" -> NONE
                 else -> XFCE
@@ -156,6 +164,9 @@ data class AptMirrorPreset(
         else -> "https://deb.debian.org/debian-security"
     }
 
+    // Deepin 25/27 crimson official repository (China CDN); shared by all mirror presets.
+    fun deepinUri(): String = "https://community-packages.deepin.com/deepin/beige/"
+
     fun archMirrorUrl(arch: GuestArch = GuestArch.host()): String = when (arch) {
         GuestArch.ARM64 -> when (id) {
             "tuna" -> "https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/\$arch/\$repo"
@@ -208,6 +219,7 @@ object MirrorConfig {
     const val UBUNTU_ARCHIVE_FILENAME = "ubuntu-24.04-xfce-arm64.tar.zst"
     const val UBUNTU_SHA256_FILENAME = "ubuntu-24.04-xfce-arm64.tar.zst.sha256"
     const val UBUNTU_MANIFEST_FILENAME = "ubuntu-24.04-xfce-arm64.manifest.json"
+    const val DEEPIN_VERSION = "27.0.0"
 
     fun archiveFilename(
         arch: GuestArch = GuestArch.host(),
@@ -238,6 +250,21 @@ object MirrorConfig {
         arch: GuestArch = GuestArch.host(),
         desktop: DesktopEnvironment = DesktopEnvironment.XFCE
     ): String = "debian-12-${desktop.archiveSlug}-${arch.debianArch}.manifest.json"
+
+    fun deepinArchiveFilename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String = "deepin-$DEEPIN_VERSION-${desktop.archiveSlug}-${arch.debianArch}.tar.zst"
+
+    fun deepinSha256Filename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String = "${deepinArchiveFilename(arch, desktop)}.sha256"
+
+    fun deepinManifestFilename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String = "deepin-$DEEPIN_VERSION-${desktop.archiveSlug}-${arch.debianArch}.manifest.json"
 
     fun archBootstrapFilename(arch: GuestArch = GuestArch.host()): String = when (arch) {
         GuestArch.ARM64 -> "ArchLinuxARM-aarch64-latest.tar.gz"
@@ -465,6 +492,68 @@ object MirrorConfig {
             return "$parent/${debianManifestFilename(arch, desktop)}"
         }
         return "$trimmed/${debianManifestFilename(arch, desktop)}"
+    }
+
+    fun buildDeepinArchiveUrl(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String = buildDeepinArchiveUrl(preset.baseUrl, arch, desktop)
+
+    fun buildDeepinArchiveUrl(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String {
+        val trimmed = baseOrFullUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
+            return trimmed
+        }
+        return "$trimmed/${deepinArchiveFilename(arch, desktop)}"
+    }
+
+    fun buildDeepinSha256Url(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String = buildDeepinSha256Url(preset.baseUrl, arch, desktop)
+
+    fun buildDeepinSha256Url(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String {
+        val trimmed = baseOrFullUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.endsWith(".sha256", ignoreCase = true)) {
+            return trimmed
+        }
+        if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
+            return "$trimmed.sha256"
+        }
+        return "$trimmed/${deepinSha256Filename(arch, desktop)}"
+    }
+
+    fun buildDeepinManifestUrl(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String = buildDeepinManifestUrl(preset.baseUrl, arch, desktop)
+
+    fun buildDeepinManifestUrl(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.DDE
+    ): String {
+        val trimmed = baseOrFullUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
+            val slash = trimmed.lastIndexOf('/')
+            val parent = if (slash > 0) trimmed.substring(0, slash) else trimmed
+            return "$parent/${deepinManifestFilename(arch, desktop)}"
+        }
+        return "$trimmed/${deepinManifestFilename(arch, desktop)}"
     }
 
     fun probeMirrors(

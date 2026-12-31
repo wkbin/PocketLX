@@ -111,6 +111,7 @@ data class LinuxContainer(
     fun desktopBadgeText(): String = when (desktop) {
         DesktopEnvironment.KDE -> "KDE"
         DesktopEnvironment.XFCE -> "XFCE"
+        DesktopEnvironment.DDE -> "DDE"
         DesktopEnvironment.NONE -> "CLI"
     }
 

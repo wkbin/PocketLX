@@ -177,6 +177,9 @@ class ContainerStore(private val context: Context) {
     private fun detectLegacyDesktop(rootfs: File): DesktopEnvironment {
         val hasPlasma = File(rootfs, "usr/bin/startplasma-x11").exists()
         val hasXfce = File(rootfs, "usr/bin/startxfce4").exists()
+        val hasDde = File(rootfs, "usr/bin/startdde").exists() ||
+            File(rootfs, "usr/bin/dde-session").exists()
+        if (hasDde && !hasPlasma && !hasXfce) return DesktopEnvironment.DDE
         if (hasPlasma && !hasXfce) return DesktopEnvironment.KDE
         if (hasXfce && !hasPlasma) return DesktopEnvironment.XFCE
         val sentinel = RootfsManifest.readFrom(rootfs)

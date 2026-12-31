@@ -1,4 +1,4 @@
-name: Golden Rootfs (Ubuntu 24.04 & Debian 12 Multi-Arch)
+name: Golden Rootfs (Ubuntu 24.04, Debian 12 & Deepin 27.0 Multi-Arch)
 
 on:
   workflow_dispatch:
@@ -14,6 +14,7 @@ on:
     paths:
       - 'rootfs/ubuntu-noble/**'
       - 'rootfs/debian-bookworm/**'
+      - 'rootfs/deepin-27/**'
       - '.github/workflows/golden-rootfs.yml'
     tags:
       - 'golden-*'
@@ -68,6 +69,18 @@ jobs:
             arch: amd64
             desktop: xfce
             runner: ubuntu-latest
+          - distro: deepin
+            slug: deepin-27.0.0
+            script: rootfs/deepin-27/build_golden_rootfs.sh
+            arch: arm64
+            desktop: dde
+            runner: ubuntu-24.04-arm
+          - distro: deepin
+            slug: deepin-27.0.0
+            script: rootfs/deepin-27/build_golden_rootfs.sh
+            arch: amd64
+            desktop: dde
+            runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -85,6 +98,7 @@ jobs:
             debian-archive-keyring \
             zstd \
             tar \
+            gzip \
             xz-utils \
             ca-certificates \
             curl \
@@ -177,6 +191,12 @@ jobs:
             test -s "debian-12-xfce-${arch}.manifest.json"
             sha256sum -c "debian-12-xfce-${arch}.tar.zst.sha256"
           done
+          for arch in arm64 amd64; do
+            test -s "deepin-27.0.0-dde-${arch}.tar.zst"
+            test -s "deepin-27.0.0-dde-${arch}.tar.zst.sha256"
+            test -s "deepin-27.0.0-dde-${arch}.manifest.json"
+            sha256sum -c "deepin-27.0.0-dde-${arch}.tar.zst.sha256"
+          done
           test -s manifest.json
 
       - name: Publish or update golden-latest GitHub Release
@@ -206,6 +226,12 @@ jobs:
             release-assets/debian-12-xfce-amd64.tar.zst
             release-assets/debian-12-xfce-amd64.tar.zst.sha256
             release-assets/debian-12-xfce-amd64.manifest.json
+            release-assets/deepin-27.0.0-dde-arm64.tar.zst
+            release-assets/deepin-27.0.0-dde-arm64.tar.zst.sha256
+            release-assets/deepin-27.0.0-dde-arm64.manifest.json
+            release-assets/deepin-27.0.0-dde-amd64.tar.zst
+            release-assets/deepin-27.0.0-dde-amd64.tar.zst.sha256
+            release-assets/deepin-27.0.0-dde-amd64.manifest.json
             release-assets/manifest.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
