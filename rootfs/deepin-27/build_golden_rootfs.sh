@@ -90,24 +90,36 @@ fi
 tar -xzf "$TARBALL_PATH" -C "$ROOTFS"
 rm -f "$TARBALL_PATH"
 
-echo "==> [2/8] Configuring official Deepin APT source ($DEEPIN_APT_SUITE)"
+echo "==> [2/8] Configuring official Deepin APT source and keyring ($DEEPIN_APT_SUITE)"
 mkdir -p "$ROOTFS/etc/apt/sources.list.d" "$ROOTFS/etc/apt/keyrings" "$ROOTFS/usr/share/keyrings"
-KEYRING_PATH="$ROOTFS/usr/share/keyrings/deepin-archive-keyring.gpg"
-if [ ! -s "$KEYRING_PATH" ]; then
-    for candidate in \
-        "$ROOTFS/etc/apt/trusted.gpg.d/deepin-archive-keyring.gpg" \
-        "$ROOTFS/etc/apt/keyrings/deepin-archive-keyring.gpg" \
-        "$ROOTFS/etc/apt/trusted.gpg.d/deepin-keyring.gpg"; do
-        if [ -s "$candidate" ]; then
-            cp "$candidate" "$KEYRING_PATH"
-            break
-        fi
-    done
-fi
-if [ ! -s "$KEYRING_PATH" ]; then
-    echo "WARNING: deepin-archive-keyring.gpg not found in base rootfs; apt update may require manual keyring import." >&2
-fi
 CLEAN_URI="${DEEPIN_APT_URI%/}"
+KEYRING_PATH="$ROOTFS/usr/share/keyrings/deepin-archive-keyring.gpg"
+
+# deepin-wsl-rootfs minbase omits deepin-keyring; fetch it from the same official
+# APT repo so both crimson and camel signing keys are available.
+KEYRING_DEB_FILENAME="$(curl -fsSL "$CLEAN_URI/dists/$DEEPIN_APT_SUITE/main/binary-$ARCH/Packages.gz" \
+    | gzip -dc | awk '/^Package: deepin-keyring$/{found=1} /^Filename: /{if(found){print $2; exit}}')"
+if [ -n "$KEYRING_DEB_FILENAME" ]; then
+    KEYRING_DEB="$WORK_DIR/deepin-keyring.deb"
+    curl -fL --retry 3 --retry-delay 2 -o "$KEYRING_DEB" "$CLEAN_URI/$KEYRING_DEB_FILENAME"
+    dpkg -x "$KEYRING_DEB" "$ROOTFS"
+    rm -f "$KEYRING_DEB"
+fi
+: > "$KEYRING_PATH"
+for kr in "$ROOTFS"/usr/share/keyrings/deepin-*.gpg "$ROOTFS"/etc/apt/trusted.gpg.d/deepin-*.gpg; do
+    if [ -s "$kr" ] && [ "$kr" != "$KEYRING_PATH" ]; then
+        cat "$kr" >> "$KEYRING_PATH"
+    fi
+done
+if [ ! -s "$KEYRING_PATH" ]; then
+    curl -fL --retry 3 -o "$KEYRING_PATH" \
+        "https://raw.githubusercontent.com/deepin-community/deepin-rootfs/master/deepin.gpg"
+fi
+if [ ! -s "$KEYRING_PATH" ]; then
+    echo "ERROR: Failed to obtain Deepin APT keyring." >&2
+    exit 1
+fi
+chmod 0644 "$KEYRING_PATH"
 cat > "$ROOTFS/etc/apt/sources.list.d/deepin.sources" <<EOF
 Types: deb
 URIs: $CLEAN_URI
