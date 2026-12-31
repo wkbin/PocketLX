@@ -12,10 +12,17 @@
 #define PLX_CLIP_HOST_TO_GUEST 1u
 #define PLX_CLIP_GUEST_TO_HOST 2u
 
+#define PLX_CLIP_MIME_TEXT 0u
+#define PLX_CLIP_MIME_PNG  1u
+#define PLX_CLIP_MIME_JPEG 2u
+#define PLX_CLIP_MIME_WEBP 3u
+#define PLX_CLIP_MIME_GIF  4u
+#define PLX_CLIP_MIME_BMP  5u
+
 #define PLX_IME_SOCK_PATH  "/tmp/.pocketlx_ime"
 #define PLX_CLIP_SOCK_PATH "/tmp/.pocketlx_clip"
 
-#define PLX_MAX_PAYLOAD_BYTES (8u * 1024u * 1024u)
+#define PLX_MAX_PAYLOAD_BYTES (16u * 1024u * 1024u)
 
 #pragma pack(push, 1)
 typedef struct PlxImeHdr {

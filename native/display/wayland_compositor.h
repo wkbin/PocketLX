@@ -13,6 +13,7 @@ namespace pocketlx {
 class WaylandCompositor {
 public:
     using ClipboardCallback = std::function<void(const std::string& text)>;
+    using ClipboardImageCallback = std::function<void(const uint8_t* data, size_t len, uint32_t mimeId)>;
 
     WaylandCompositor(std::string socketPath, GpuPresenter& presenter);
     ~WaylandCompositor();
@@ -42,7 +43,9 @@ public:
     void injectTextPreedit(const std::string& text, int cursorBegin, int cursorEnd);
     void injectTextCommit(const std::string& text);
     void setHostClipboard(const std::string& text);
+    void setHostClipboardImage(const uint8_t* data, size_t len, uint32_t mimeId);
     void setClipboardCallback(ClipboardCallback cb);
+    void setClipboardImageCallback(ClipboardImageCallback cb);
 
 private:
     struct Impl;

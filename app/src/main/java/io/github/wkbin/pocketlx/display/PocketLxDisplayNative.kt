@@ -11,8 +11,18 @@ object PocketLxDisplayNative {
         // Accessing PocketLxDisplayNative triggers the init block above.
     }
 
+    const val CLIP_MIME_PNG = 1
+    const val CLIP_MIME_JPEG = 2
+    const val CLIP_MIME_WEBP = 3
+    const val CLIP_MIME_GIF = 4
+    const val CLIP_MIME_BMP = 5
+
     fun interface ClipboardListener {
         fun onGuestClipboardChanged(text: String)
+    }
+
+    fun interface ClipboardImageListener {
+        fun onGuestClipboardImageChanged(data: ByteArray, mimeId: Int)
     }
 
     external fun nativeCreate(waylandSocketPath: String, gpuSocketPath: String): Long
@@ -102,7 +112,11 @@ object PocketLxDisplayNative {
 
     external fun nativeSetHostClipboard(handle: Long, text: String)
 
+    external fun nativeSetHostClipboardImage(handle: Long, data: ByteArray, mimeId: Int)
+
     external fun nativeSetClipboardCallback(handle: Long, callback: ClipboardListener)
+
+    external fun nativeSetClipboardImageCallback(handle: Long, callback: ClipboardImageListener)
 
     external fun nativeStartAudioServer(
         handle: Long,

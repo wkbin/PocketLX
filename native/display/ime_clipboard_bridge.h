@@ -21,6 +21,15 @@ enum class PlxClipOrigin : uint32_t {
     GUEST_TO_HOST = 2,
 };
 
+enum class PlxClipMime : uint32_t {
+    TEXT_UTF8  = 0,
+    IMAGE_PNG  = 1,
+    IMAGE_JPEG = 2,
+    IMAGE_WEBP = 3,
+    IMAGE_GIF  = 4,
+    IMAGE_BMP  = 5,
+};
+
 #pragma pack(push, 1)
 struct PlxImeHdr {
     uint32_t magic;        // 0x504C5849 "PLXI"
@@ -45,6 +54,7 @@ static_assert(sizeof(PlxClipHdr) == 16, "PlxClipHdr must be 16 bytes");
 class ImeClipboardBridge {
 public:
     using ClipboardCallback = std::function<void(const std::string& text)>;
+    using ClipboardImageCallback = std::function<void(const uint8_t* data, size_t len, uint32_t mimeId)>;
 
     explicit ImeClipboardBridge(std::string runtimeDir);
     ~ImeClipboardBridge();
@@ -64,8 +74,10 @@ public:
     void sendCommit(const std::string& text);
     void sendKeyAction(int32_t keycode, bool pressed, uint16_t modifiers);
     void sendHostClipboard(const std::string& text);
+    void sendHostClipboardImage(const uint8_t* data, size_t len, uint32_t mimeId);
 
     void setClipboardCallback(ClipboardCallback cb);
+    void setClipboardImageCallback(ClipboardImageCallback cb);
 
 private:
     struct Impl;

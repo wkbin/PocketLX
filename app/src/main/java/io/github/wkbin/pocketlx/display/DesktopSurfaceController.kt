@@ -42,6 +42,7 @@ class DesktopSurfaceController(
     private val logicalSizes = mutableMapOf<Int, Pair<Int, Int>>()
     private val scaledResolutions = mutableMapOf<Int, ScaledResolution>()
     private var clipboardListener: PocketLxDisplayNative.ClipboardListener? = null
+    private var clipboardImageListener: PocketLxDisplayNative.ClipboardImageListener? = null
 
     @Volatile
     var onLogicalResolutionChanged: ((displayId: Int, logicalWidth: Int, logicalHeight: Int) -> Unit)? = null
@@ -89,6 +90,9 @@ class DesktopSurfaceController(
             nativeHandle = handle
             clipboardListener?.let { listener ->
                 PocketLxDisplayNative.nativeSetClipboardCallback(handle, listener)
+            }
+            clipboardImageListener?.let { listener ->
+                PocketLxDisplayNative.nativeSetClipboardImageCallback(handle, listener)
             }
             Log.i(TAG, "Display native session created (handle=$handle)")
             return true
@@ -493,12 +497,29 @@ class DesktopSurfaceController(
         }
     }
 
+    fun setHostClipboardImage(data: ByteArray, mimeId: Int) {
+        val handle = nativeHandle
+        if (handle != 0L && data.isNotEmpty() && mimeId > 0) {
+            PocketLxDisplayNative.nativeSetHostClipboardImage(handle, data, mimeId)
+        }
+    }
+
     fun setClipboardCallback(callback: PocketLxDisplayNative.ClipboardListener) {
         synchronized(lock) {
             clipboardListener = callback
             val handle = nativeHandle
             if (handle != 0L) {
                 PocketLxDisplayNative.nativeSetClipboardCallback(handle, callback)
+            }
+        }
+    }
+
+    fun setClipboardImageCallback(callback: PocketLxDisplayNative.ClipboardImageListener) {
+        synchronized(lock) {
+            clipboardImageListener = callback
+            val handle = nativeHandle
+            if (handle != 0L) {
+                PocketLxDisplayNative.nativeSetClipboardImageCallback(handle, callback)
             }
         }
     }

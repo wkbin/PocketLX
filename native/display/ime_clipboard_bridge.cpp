@@ -26,9 +26,9 @@ namespace pocketlx {
 
 namespace {
 
-constexpr size_t kMaxPayloadBytes = 8u * 1024u * 1024u;
+constexpr size_t kMaxPayloadBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxInBufBytes = kMaxPayloadBytes + sizeof(PlxClipHdr);
-constexpr size_t kMaxClientOutBytes = 16u * 1024u * 1024u;
+constexpr size_t kMaxClientOutBytes = 32u * 1024u * 1024u;
 constexpr size_t kMaxPendingBroadcasts = 2048u;
 
 enum class ClientKind {
@@ -114,6 +114,7 @@ struct ImeClipboardBridge::Impl {
 
     std::mutex cbMutex;
     ClipboardCallback clipboardCb;
+    ClipboardImageCallback clipboardImageCb;
 
     std::unordered_map<int, BridgeClient> clients;
 
@@ -250,16 +251,27 @@ struct ImeClipboardBridge::Impl {
                 }
 
                 if (hdr.origin == static_cast<uint32_t>(PlxClipOrigin::GUEST_TO_HOST)) {
-                    std::string text(
-                        reinterpret_cast<const char*>(cl.inBuf.data() + sizeof(PlxClipHdr)),
-                        static_cast<size_t>(hdr.len));
-                    ClipboardCallback cb;
-                    {
-                        std::lock_guard<std::mutex> clk(cbMutex);
-                        cb = clipboardCb;
-                    }
-                    if (cb) {
-                        cb(text);
+                    const uint8_t* payload = cl.inBuf.data() + sizeof(PlxClipHdr);
+                    if (hdr.reserved == static_cast<uint32_t>(PlxClipMime::TEXT_UTF8)) {
+                        std::string text(reinterpret_cast<const char*>(payload),
+                                         static_cast<size_t>(hdr.len));
+                        ClipboardCallback cb;
+                        {
+                            std::lock_guard<std::mutex> clk(cbMutex);
+                            cb = clipboardCb;
+                        }
+                        if (cb) {
+                            cb(text);
+                        }
+                    } else {
+                        ClipboardImageCallback icb;
+                        {
+                            std::lock_guard<std::mutex> clk(cbMutex);
+                            icb = clipboardImageCb;
+                        }
+                        if (icb) {
+                            icb(payload, static_cast<size_t>(hdr.len), hdr.reserved);
+                        }
                     }
                 }
                 cl.inBuf.erase(cl.inBuf.begin(), cl.inBuf.begin() + static_cast<std::ptrdiff_t>(total));
@@ -524,9 +536,29 @@ void ImeClipboardBridge::sendHostClipboard(const std::string& text) {
     impl_->enqueueBroadcast(ClientKind::CLIP, std::move(pkt));
 }
 
+void ImeClipboardBridge::sendHostClipboardImage(const uint8_t* data, size_t len, uint32_t mimeId) {
+    if (!data || len == 0 || len > kMaxPayloadBytes) return;
+    if (mimeId == static_cast<uint32_t>(PlxClipMime::TEXT_UTF8)) return;
+    PlxClipHdr hdr{};
+    hdr.magic = kPlxClipMagic;
+    hdr.origin = static_cast<uint32_t>(PlxClipOrigin::HOST_TO_GUEST);
+    hdr.len = static_cast<uint32_t>(len);
+    hdr.reserved = mimeId;
+
+    std::vector<uint8_t> pkt(sizeof(PlxClipHdr) + len);
+    std::memcpy(pkt.data(), &hdr, sizeof(PlxClipHdr));
+    std::memcpy(pkt.data() + sizeof(PlxClipHdr), data, len);
+    impl_->enqueueBroadcast(ClientKind::CLIP, std::move(pkt));
+}
+
 void ImeClipboardBridge::setClipboardCallback(ClipboardCallback cb) {
     std::lock_guard<std::mutex> lk(impl_->cbMutex);
     impl_->clipboardCb = std::move(cb);
+}
+
+void ImeClipboardBridge::setClipboardImageCallback(ClipboardImageCallback cb) {
+    std::lock_guard<std::mutex> lk(impl_->cbMutex);
+    impl_->clipboardImageCb = std::move(cb);
 }
 
 } // namespace pocketlx

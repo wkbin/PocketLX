@@ -159,6 +159,8 @@ struct PocketLxDisplayEngine {
     std::mutex cbMutex;
     jobject clipboardListener = nullptr;
     jmethodID clipboardMethod = nullptr;
+    jobject clipboardImageListener = nullptr;
+    jmethodID clipboardImageMethod = nullptr;
 
     ~PocketLxDisplayEngine() {
         if (audioServer) audioServer->stop();
@@ -456,6 +458,105 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeSetHostClipboa
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeSetHostClipboardImage(
+        JNIEnv* env,
+        jobject /*thiz*/,
+        jlong handle,
+        jbyteArray jData,
+        jint mimeId) {
+    auto* eng = fromHandle(handle);
+    if (!eng || !eng->compositor || !jData || mimeId <= 0) return;
+    jsize len = env->GetArrayLength(jData);
+    if (len <= 0) return;
+    jbyte* bytes = env->GetByteArrayElements(jData, nullptr);
+    if (!bytes) return;
+    eng->compositor->setHostClipboardImage(
+        reinterpret_cast<const uint8_t*>(bytes),
+        static_cast<size_t>(len),
+        static_cast<uint32_t>(mimeId));
+    env->ReleaseByteArrayElements(jData, bytes, JNI_ABORT);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeSetClipboardImageCallback(
+        JNIEnv* env,
+        jobject /*thiz*/,
+        jlong handle,
+        jobject callback) {
+    auto* eng = fromHandle(handle);
+    if (!eng) return;
+
+    {
+        std::lock_guard<std::mutex> lk(eng->cbMutex);
+        if (eng->clipboardImageListener) {
+            env->DeleteGlobalRef(eng->clipboardImageListener);
+            eng->clipboardImageListener = nullptr;
+            eng->clipboardImageMethod = nullptr;
+        }
+        if (callback) {
+            jclass cls = env->GetObjectClass(callback);
+            jmethodID mid = env->GetMethodID(cls, "onGuestClipboardImageChanged", "([BI)V");
+            if (!mid) {
+                env->ExceptionClear();
+            }
+            env->DeleteLocalRef(cls);
+            if (mid) {
+                eng->clipboardImageListener = env->NewGlobalRef(callback);
+                eng->clipboardImageMethod = mid;
+            }
+        }
+    }
+
+    if (eng->compositor) {
+        if (!callback) {
+            eng->compositor->setClipboardImageCallback(nullptr);
+        } else {
+            eng->compositor->setClipboardImageCallback(
+                [eng](const uint8_t* data, size_t len, uint32_t mimeId) {
+                    if (!gJavaVm || !data || len == 0) return;
+                    JNIEnv* cbEnv = nullptr;
+                    bool attached = false;
+                    jint st = gJavaVm->GetEnv(reinterpret_cast<void**>(&cbEnv), JNI_VERSION_1_6);
+                    if (st == JNI_EDETACHED) {
+                        if (gJavaVm->AttachCurrentThread(&cbEnv, nullptr) != JNI_OK) return;
+                        attached = true;
+                    } else if (st != JNI_OK || !cbEnv) {
+                        return;
+                    }
+
+                    jobject listenerRef = nullptr;
+                    jmethodID mid = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lk(eng->cbMutex);
+                        if (eng->clipboardImageListener && eng->clipboardImageMethod) {
+                            listenerRef = cbEnv->NewLocalRef(eng->clipboardImageListener);
+                            mid = eng->clipboardImageMethod;
+                        }
+                    }
+                    if (listenerRef && mid) {
+                        jbyteArray arr = cbEnv->NewByteArray(static_cast<jsize>(len));
+                        if (arr) {
+                            cbEnv->SetByteArrayRegion(
+                                arr, 0, static_cast<jsize>(len),
+                                reinterpret_cast<const jbyte*>(data));
+                            cbEnv->CallVoidMethod(listenerRef, mid, arr, static_cast<jint>(mimeId));
+                            cbEnv->DeleteLocalRef(arr);
+                        }
+                        if (cbEnv->ExceptionCheck()) {
+                            cbEnv->ExceptionClear();
+                        }
+                        cbEnv->DeleteLocalRef(listenerRef);
+                    }
+
+                    if (attached) {
+                        gJavaVm->DetachCurrentThread();
+                    }
+                });
+        }
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeSetClipboardCallback(
         JNIEnv* env,
         jobject /*thiz*/,
@@ -593,6 +694,7 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeDestroy(
 
     if (eng->compositor) {
         eng->compositor->setClipboardCallback(nullptr);
+        eng->compositor->setClipboardImageCallback(nullptr);
     }
     {
         std::lock_guard<std::mutex> lk(eng->cbMutex);
@@ -600,6 +702,11 @@ Java_io_github_wkbin_pocketlx_display_PocketLxDisplayNative_nativeDestroy(
             env->DeleteGlobalRef(eng->clipboardListener);
             eng->clipboardListener = nullptr;
             eng->clipboardMethod = nullptr;
+        }
+        if (eng->clipboardImageListener) {
+            env->DeleteGlobalRef(eng->clipboardImageListener);
+            eng->clipboardImageListener = nullptr;
+            eng->clipboardImageMethod = nullptr;
         }
     }
     delete eng;

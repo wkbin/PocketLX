@@ -303,6 +303,7 @@ struct WaylandCompositor::Impl {
     std::mutex stateMutex; // Protects event queue, registries, displays, clipboard callback
     std::deque<std::function<void()>> pendingTasks;
     ClipboardCallback clipboardCb;
+    ClipboardImageCallback clipboardImageCb;
 
     // Shared AHB & Surface registries (safe from both Wayland thread and GpuServer thread)
     mutable std::mutex registryMutex;
@@ -1578,6 +1579,16 @@ bool WaylandCompositor::start() {
             cb(text);
         }
     });
+    impl_->imeClipBridge->setClipboardImageCallback([this](const uint8_t* data, size_t len, uint32_t mimeId) {
+        ClipboardImageCallback icb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->stateMutex);
+            icb = impl_->clipboardImageCb;
+        }
+        if (icb) {
+            icb(data, len, mimeId);
+        }
+    });
     if (!impl_->imeClipBridge->start()) {
         LOGW("WaylandCompositor: ImeClipboardBridge failed to start in %s", runtimeDir.c_str());
         impl_->imeClipBridge.reset();
@@ -1590,6 +1601,7 @@ bool WaylandCompositor::start() {
 void WaylandCompositor::stop() {
     if (impl_->imeClipBridge) {
         impl_->imeClipBridge->setClipboardCallback(nullptr);
+        impl_->imeClipBridge->setClipboardImageCallback(nullptr);
         impl_->imeClipBridge->stop();
         impl_->imeClipBridge.reset();
     }
@@ -1947,9 +1959,20 @@ void WaylandCompositor::setHostClipboard(const std::string& text) {
     });
 }
 
+void WaylandCompositor::setHostClipboardImage(const uint8_t* data, size_t len, uint32_t mimeId) {
+    if (impl_->imeClipBridge) {
+        impl_->imeClipBridge->sendHostClipboardImage(data, len, mimeId);
+    }
+}
+
 void WaylandCompositor::setClipboardCallback(ClipboardCallback cb) {
     std::lock_guard<std::mutex> lk(impl_->stateMutex);
     impl_->clipboardCb = std::move(cb);
+}
+
+void WaylandCompositor::setClipboardImageCallback(ClipboardImageCallback cb) {
+    std::lock_guard<std::mutex> lk(impl_->stateMutex);
+    impl_->clipboardImageCb = std::move(cb);
 }
 
 } // namespace pocketlx
