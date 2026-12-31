@@ -4,7 +4,7 @@
     android:id="@+id/shellRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg_root"
+    android:background="@color/shell_console_bg"
     android:orientation="vertical">
 
     <LinearLayout
@@ -14,13 +14,13 @@
         android:background="@color/bg_surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="12dp">
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="10dp">
 
         <ImageButton
             android:id="@+id/btnShellBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:background="@drawable/bg_circle_btn"
             android:contentDescription="@string/action_back"
             android:padding="9dp"
@@ -30,7 +30,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -40,9 +40,9 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="root Shell"
+                android:text="Terminal"
                 android:textColor="@color/text_primary"
-                android:textSize="16sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -51,26 +51,37 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="PocketLX isolated shell"
+                android:text="PocketLX VT100"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnShellDiagnostics"
+            android:id="@+id/btnShellPaste"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
+            android:layout_height="32dp"
+            android:layout_marginEnd="6dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minWidth="0dp"
             android:paddingHorizontal="12dp"
-            android:text="@string/ws_btn_diagnostics"
+            android:text="@string/shell_menu_paste"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
             android:textSize="11sp"
-            app:cornerRadius="17dp"
+            app:cornerRadius="16dp"
             app:strokeColor="@color/border_subtle" />
+
+        <ImageButton
+            android:id="@+id/btnShellMore"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_circle_btn"
+            android:contentDescription="@string/action_more"
+            android:padding="9dp"
+            android:src="@drawable/ic_more_vert"
+            app:tint="@color/text_primary" />
     </LinearLayout>
 
     <View
@@ -78,142 +89,58 @@
         android:layout_height="1dp"
         android:background="@color/border_subtle" />
 
-    <ScrollView
-        android:id="@+id/scrollShell"
+    <io.github.wkbin.pocketlx.shell.TerminalEmulatorView
+        android:id="@+id/terminalView"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:background="@color/shell_console_bg"
-        android:fillViewport="true"
-        android:padding="12dp">
+        android:layout_weight="1" />
 
-        <TextView
-            android:id="@+id/tvShellOutput"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textColor="@color/shell_console_text"
-            android:textIsSelectable="true"
-            android:textSize="12sp" />
-    </ScrollView>
-
-    <HorizontalScrollView
+    <View
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/bg_surface"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="6dp">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickId"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:layout_marginEnd="6dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="id"
-                android:textAllCaps="false"
-                android:textSize="11sp"
-                app:cornerRadius="15dp"
-                app:strokeColor="@color/border_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickUname"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:layout_marginEnd="6dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="uname -a"
-                android:textAllCaps="false"
-                android:textSize="11sp"
-                app:cornerRadius="15dp"
-                app:strokeColor="@color/border_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickOs"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:layout_marginEnd="6dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="os-release"
-                android:textAllCaps="false"
-                android:textSize="11sp"
-                app:cornerRadius="15dp"
-                app:strokeColor="@color/border_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickClear"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="Clear"
-                android:textAllCaps="false"
-                android:textSize="11sp"
-                app:cornerRadius="15dp"
-                app:strokeColor="@color/border_subtle" />
-        </LinearLayout>
-    </HorizontalScrollView>
+        android:layout_height="1dp"
+        android:background="#1E293B" />
 
     <LinearLayout
-        android:id="@+id/shellInputBar"
+        android:id="@+id/shellExtraKeysBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/bg_elevated"
+        android:background="#111827"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="10dp">
+        android:paddingVertical="6dp">
 
-        <EditText
-            android:id="@+id/etShellCommand"
+        <HorizontalScrollView
             android:layout_width="0dp"
-            android:layout_height="42dp"
-            android:layout_marginEnd="8dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@drawable/bg_m3_group_single"
-            android:fontFamily="monospace"
-            android:hint="@string/ws_cmd_hint"
-            android:imeOptions="actionSend"
-            android:inputType="textNoSuggestions"
-            android:paddingHorizontal="14dp"
-            android:singleLine="true"
-            android:textColor="@color/text_primary"
-            android:textColorHint="@color/text_secondary"
-            android:textSize="13sp" />
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/layoutExtraKeys"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingEnd="4dp" />
+        </HorizontalScrollView>
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnShellSend"
-            style="@style/Widget.Material3.Button"
+            android:id="@+id/btnToggleKeyboard"
+            style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="42dp"
+            android:layout_height="32dp"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="8dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ws_cmd_run"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/shell_keyboard"
             android:textAllCaps="false"
-            android:textColor="@color/m3_on_primary_pill"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            app:backgroundTint="@color/m3_primary_pill"
-            app:cornerRadius="21dp" />
+            android:textColor="#E2E8F0"
+            android:textSize="11sp"
+            app:backgroundTint="#1E293B"
+            app:cornerRadius="8dp" />
     </LinearLayout>
 </LinearLayout>
