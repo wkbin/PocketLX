@@ -97,8 +97,9 @@ KEYRING_PATH="$ROOTFS/usr/share/keyrings/deepin-archive-keyring.gpg"
 
 # deepin-wsl-rootfs minbase omits deepin-keyring; fetch it from the same official
 # APT repo so both crimson and camel signing keys are available.
-KEYRING_DEB_FILENAME="$(curl -fsSL "$CLEAN_URI/dists/$DEEPIN_APT_SUITE/main/binary-$ARCH/Packages.gz" \
-    | gzip -dc | awk '/^Package: deepin-keyring$/{found=1} /^Filename: /{if(found){print $2; exit}}')"
+PACKAGES_GZ="$WORK_DIR/Packages.gz"
+curl -fsSL "$CLEAN_URI/dists/$DEEPIN_APT_SUITE/main/binary-$ARCH/Packages.gz" -o "$PACKAGES_GZ"
+KEYRING_DEB_FILENAME="$(gzip -dc "$PACKAGES_GZ" | awk '/^Package: deepin-keyring$/{found=1} found && /^Filename: /{print $2; found=0}')"
 if [ -n "$KEYRING_DEB_FILENAME" ]; then
     KEYRING_DEB="$WORK_DIR/deepin-keyring.deb"
     curl -fL --retry 3 --retry-delay 2 -o "$KEYRING_DEB" "$CLEAN_URI/$KEYRING_DEB_FILENAME"
