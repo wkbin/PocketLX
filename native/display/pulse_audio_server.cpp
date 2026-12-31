@@ -1037,8 +1037,9 @@ struct PulseAudioServer::ClientSession {
                 ps->minreq = minreq;
                 ps->bytesPerFrame = bpf;
                 ps->corked.store(corked);
-                if (hasVol && cv.channels > 0) {
-                    ps->gain.store(static_cast<float>(cv.values[0]) / static_cast<float>(kPaVolumeNorm));
+                if (hasVol && cv.channels > 0 && cv.values[0] != kPaInvalidIndex) {
+                    float g = static_cast<float>(cv.values[0]) / static_cast<float>(kPaVolumeNorm);
+                    ps->gain.store(std::clamp(g, 0.0f, 1.5f));
                 }
 
                 {
@@ -1305,8 +1306,10 @@ struct PulseAudioServer::ClientSession {
             case PA_COMMAND_SET_SINK_INPUT_VOLUME: {
                 uint32_t idx = 0;
                 CVolume cv{};
-                if (r.getU32(idx) && r.getCVolume(cv) && cv.channels > 0) {
-                    float g = static_cast<float>(cv.values[0]) / static_cast<float>(kPaVolumeNorm);
+                if (r.getU32(idx) && r.getCVolume(cv) && cv.channels > 0 && cv.values[0] != kPaInvalidIndex) {
+                    float g = std::clamp(
+                        static_cast<float>(cv.values[0]) / static_cast<float>(kPaVolumeNorm),
+                        0.0f, 1.5f);
                     std::lock_guard<std::mutex> lk(streamsMutex);
                     for (auto& [_, ps] : playbackStreams) {
                         if (ps->streamIndex == idx) ps->gain.store(g);
