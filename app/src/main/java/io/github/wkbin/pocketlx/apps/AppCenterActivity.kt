@@ -26,6 +26,8 @@ import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.container.ContainerStore
 import io.github.wkbin.pocketlx.container.LinuxContainer
+import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
+import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.shortcuts.AppShortcutManager
 import io.github.wkbin.pocketlx.shortcuts.DesktopEntryScanner
@@ -264,62 +266,84 @@ class AppCenterActivity : AppCompatActivity() {
         dialog.show()
 
         val logBuf = StringBuilder("$ ").append(spec.id).append("\n")
+        val effectiveEngine = RootEngineManager.resolveEffectiveEngine(this, container.engine)
         val session = PocketLxSession(
             loaderPath = rootfsManager.loaderFile.absolutePath,
-            rootfsPath = rootfsDir.absolutePath
+            rootfsPath = rootfsDir.absolutePath,
+            engine = effectiveEngine,
+            rootHelperPath = rootfsManager.rootHelperFile.absolutePath,
+            suPath = RootEngineManager.findSuBinary(),
+            pid1UseSystemd = container.pid1UseSystemd
         )
         activeSession = session
 
         val sharedDir = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
-        val env = buildList {
-            add("HOME=/root")
-            add("USER=root")
-            add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-            add("DEBIAN_FRONTEND=noninteractive")
-            add("LANG=C.UTF-8")
-            if (sharedDir != null) add("__POCKETLX_SHARED_HOST=${sharedDir.absolutePath}")
-        }.toTypedArray()
-
-        val ok = session.startCommand(
-            guestCmd = "/bin/sh",
-            args = arrayOf("-c", cmd),
-            env = env,
-            onOutput = { chunk ->
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    logBuf.append(chunk.replace("\r", ""))
-                    if (logBuf.length > 24_000) {
-                        logBuf.delete(0, logBuf.length - 24_000)
-                    }
-                    tvLog.text = logBuf.toString()
-                    scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
-                }
-            },
-            onExit = { code ->
-                runOnUiThread {
-                    activeSession = null
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    progress.isIndeterminate = false
-                    progress.progress = 100
-                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setText(R.string.action_close)
-                    val statusMsg = if (code == 0) {
-                        getString(R.string.apps_done_ok)
-                    } else {
-                        getString(R.string.apps_done_err, code)
-                    }
-                    logBuf.append("\n").append(statusMsg).append("\n")
-                    tvLog.text = logBuf.toString()
-                    scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
-                    renderCatalog()
-                }
-            },
-            targetRootfsPath = rootfsDir.absolutePath
+        val baseEnv = linkedMapOf(
+            "HOME" to "/root",
+            "USER" to "root",
+            "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "DEBIAN_FRONTEND" to "noninteractive",
+            "LANG" to "C.UTF-8"
+        )
+        val baseCmdEnv = PocketLxSession.buildCommandEnv(
+            baseEnv = baseEnv,
+            hostname = container.effectiveHostname(),
+            sharedHostDir = sharedDir?.absolutePath,
+            customMountsEnv = container.buildCustomMountsEnvValue().ifBlank { null },
+            extraEnv = container.customEnv
         )
 
-        if (!ok) {
-            progress.isIndeterminate = false
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setText(R.string.action_close)
-            tvLog.text = "Failed to spawn package manager session."
+        Thread({
+            runCatching {
+                ContainerNetworkConfigHelper.syncNetworkConfig(applicationContext, rootfsDir, container)
+            }
+            val ok = session.startCommand(
+                guestCmd = "/bin/sh",
+                args = arrayOf("-c", cmd),
+                env = baseCmdEnv,
+                onOutput = { chunk ->
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        logBuf.append(chunk.replace("\r", ""))
+                        if (logBuf.length > 24_000) {
+                            logBuf.delete(0, logBuf.length - 24_000)
+                        }
+                        tvLog.text = logBuf.toString()
+                        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+                    }
+                },
+                onExit = { code ->
+                    runOnUiThread {
+                        activeSession = null
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        progress.isIndeterminate = false
+                        progress.progress = 100
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setText(R.string.action_close)
+                        val statusMsg = if (code == 0) {
+                            getString(R.string.apps_done_ok)
+                        } else {
+                            getString(R.string.apps_done_err, code)
+                        }
+                        logBuf.append("\n").append(statusMsg).append("\n")
+                        tvLog.text = logBuf.toString()
+                        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+                        renderCatalog()
+                    }
+                },
+                targetRootfsPath = rootfsDir.absolutePath
+            )
+
+            if (!ok) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    progress.isIndeterminate = false
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setText(R.string.action_close)
+                    tvLog.text = "Failed to spawn package manager session."
+                }
+            }
+        }, "PocketLX-AppCenter-Launch").apply {
+            isDaemon = true
+            start()
         }
     }
 

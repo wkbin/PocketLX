@@ -41,11 +41,15 @@ import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
+import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
 import io.github.wkbin.pocketlx.onboarding.ReadinessChecker
+import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
+import io.github.wkbin.pocketlx.settings.ContainerEngine
 import io.github.wkbin.pocketlx.settings.GpuRenderMode
+import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.settings.UiScaleMode
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
 import io.github.wkbin.pocketlx.ui.WavyCircularProgressView
@@ -77,6 +81,8 @@ class CreateContainerActivity : AppCompatActivity() {
     ) {
         UBUNTU_KDE(ContainerDistro.UBUNTU, DesktopEnvironment.KDE, "Ubuntu 24.04 KDE"),
         UBUNTU_XFCE(ContainerDistro.UBUNTU, DesktopEnvironment.XFCE, "Ubuntu 24.04 XFCE"),
+        DEBIAN_XFCE(ContainerDistro.DEBIAN, DesktopEnvironment.XFCE, "Debian 12 XFCE"),
+        ARCH_CLI(ContainerDistro.ARCH, DesktopEnvironment.NONE, "Arch Linux"),
         ALPINE_CLI(ContainerDistro.ALPINE, DesktopEnvironment.NONE, "Alpine Linux")
     }
 
@@ -143,6 +149,8 @@ class CreateContainerActivity : AppCompatActivity() {
     private lateinit var groupStep2Download: LinearLayout
     private lateinit var cardPresetUbuntuKde: MaterialCardView
     private lateinit var cardPresetUbuntuXfce: MaterialCardView
+    private lateinit var cardPresetDebianXfce: MaterialCardView
+    private lateinit var cardPresetArchCli: MaterialCardView
     private lateinit var cardPresetAlpine: MaterialCardView
     private lateinit var rowWizardMirror: LinearLayout
     private lateinit var tvWizardMirrorValue: TextView
@@ -291,6 +299,8 @@ class CreateContainerActivity : AppCompatActivity() {
         groupStep2Download = findViewById(R.id.groupStep2Download)
         cardPresetUbuntuKde = findViewById(R.id.cardPresetUbuntuKde)
         cardPresetUbuntuXfce = findViewById(R.id.cardPresetUbuntuXfce)
+        cardPresetDebianXfce = findViewById(R.id.cardPresetDebianXfce)
+        cardPresetArchCli = findViewById(R.id.cardPresetArchCli)
         cardPresetAlpine = findViewById(R.id.cardPresetAlpine)
         rowWizardMirror = findViewById(R.id.rowWizardMirror)
         tvWizardMirrorValue = findViewById(R.id.tvWizardMirrorValue)
@@ -397,6 +407,14 @@ class CreateContainerActivity : AppCompatActivity() {
             onlinePreset = OnlinePreset.UBUNTU_XFCE
             renderOnlinePresets()
         }
+        cardPresetDebianXfce.setOnClickListener {
+            onlinePreset = OnlinePreset.DEBIAN_XFCE
+            renderOnlinePresets()
+        }
+        cardPresetArchCli.setOnClickListener {
+            onlinePreset = OnlinePreset.ARCH_CLI
+            renderOnlinePresets()
+        }
         cardPresetAlpine.setOnClickListener {
             onlinePreset = OnlinePreset.ALPINE_CLI
             renderOnlinePresets()
@@ -412,6 +430,7 @@ class CreateContainerActivity : AppCompatActivity() {
                 R.id.chipDistroDeepin -> ContainerDistro.DEEPIN
                 R.id.chipDistroUbuntu -> ContainerDistro.UBUNTU
                 R.id.chipDistroAlpine -> ContainerDistro.ALPINE
+                R.id.chipDistroArch -> ContainerDistro.ARCH
                 R.id.chipDistroCustom -> ContainerDistro.CUSTOM
                 else -> ContainerDistro.DEBIAN
             }
@@ -774,6 +793,13 @@ class CreateContainerActivity : AppCompatActivity() {
                 granted = micGranted,
                 optional = true,
                 onRequest = { requestMicPermission() }
+            ),
+            PermissionRowItem(
+                titleRes = R.string.wizard_perm_root_title,
+                detailRes = R.string.wizard_perm_root_detail,
+                granted = PocketLxSettings.isRootAccessGranted(this),
+                optional = true,
+                onRequest = { requestRootPermission() }
             )
         )
 
@@ -887,6 +913,22 @@ class CreateContainerActivity : AppCompatActivity() {
         micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    private fun requestRootPermission() {
+        Toast.makeText(this, R.string.settings_root_checking, Toast.LENGTH_SHORT).show()
+        executor.execute {
+            val probe = RootEngineManager.requestRootAccess(applicationContext)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                renderPermissionItems()
+                Toast.makeText(
+                    this,
+                    if (probe.granted) R.string.settings_root_granted_toast else R.string.settings_root_denied_toast,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     private fun openAppDetailsSettings() {
         runCatching {
             startActivity(
@@ -981,9 +1023,15 @@ class CreateContainerActivity : AppCompatActivity() {
     private fun renderOnlinePresets() {
         highlightCard(cardPresetUbuntuKde, onlinePreset == OnlinePreset.UBUNTU_KDE)
         highlightCard(cardPresetUbuntuXfce, onlinePreset == OnlinePreset.UBUNTU_XFCE)
+        highlightCard(cardPresetDebianXfce, onlinePreset == OnlinePreset.DEBIAN_XFCE)
+        highlightCard(cardPresetArchCli, onlinePreset == OnlinePreset.ARCH_CLI)
         highlightCard(cardPresetAlpine, onlinePreset == OnlinePreset.ALPINE_CLI)
         rowWizardMirror.visibility =
-            if (onlinePreset == OnlinePreset.ALPINE_CLI) View.GONE else View.VISIBLE
+            if (onlinePreset == OnlinePreset.ALPINE_CLI || onlinePreset == OnlinePreset.ARCH_CLI) {
+                View.GONE
+            } else {
+                View.VISIBLE
+            }
     }
 
     private fun renderCloneList() {
@@ -1098,6 +1146,12 @@ class CreateContainerActivity : AppCompatActivity() {
                     }
                 }
 
+                val defaultEngine = if (PocketLxSettings.isRootAccessGranted(this)) {
+                    PocketLxSettings.getDefaultContainerEngine(this)
+                } else {
+                    ContainerEngine.LXKERNEL
+                }
+
                 when (sourceType) {
                     SourceType.DOWNLOAD -> when (onlinePreset) {
                         OnlinePreset.ALPINE_CLI -> {
@@ -1114,7 +1168,51 @@ class CreateContainerActivity : AppCompatActivity() {
                                 desktop = DesktopEnvironment.NONE,
                                 gpuMode = gpuMode,
                                 uiScaleMode = scaleMode,
-                                aptMirrorId = aptMirrorId
+                                aptMirrorId = aptMirrorId,
+                                hostname = LinuxContainer.suggestHostname(finalName, ContainerDistro.ALPINE),
+                                engine = defaultEngine
+                            )
+                        }
+                        OnlinePreset.ARCH_CLI -> {
+                            rootfsManager.installArchToDir(
+                                targetDir = targetRootfs,
+                                aptMirror = aptMirror,
+                                isCancelled = { cancelFlag.get() },
+                                onProgress = progressCb
+                            )
+                            LinuxContainer(
+                                id = containerId,
+                                name = finalName,
+                                distro = ContainerDistro.ARCH,
+                                osVersion = RootfsManager.ARCH_VERSION,
+                                desktop = DesktopEnvironment.NONE,
+                                gpuMode = gpuMode,
+                                uiScaleMode = scaleMode,
+                                aptMirrorId = aptMirrorId,
+                                hostname = LinuxContainer.suggestHostname(finalName, ContainerDistro.ARCH),
+                                engine = defaultEngine
+                            )
+                        }
+                        OnlinePreset.DEBIAN_XFCE -> {
+                            val detected = rootfsManager.installDebianToDir(
+                                targetDir = targetRootfs,
+                                mirror = dlMirror,
+                                aptMirror = aptMirror,
+                                desktop = onlinePreset.desktop,
+                                isCancelled = { cancelFlag.get() },
+                                onProgress = progressCb
+                            )
+                            LinuxContainer(
+                                id = containerId,
+                                name = finalName,
+                                distro = ContainerDistro.DEBIAN,
+                                osVersion = "12 Bookworm",
+                                desktop = detected,
+                                gpuMode = gpuMode,
+                                uiScaleMode = scaleMode,
+                                aptMirrorId = aptMirrorId,
+                                hostname = LinuxContainer.suggestHostname(finalName, ContainerDistro.DEBIAN),
+                                engine = defaultEngine
                             )
                         }
                         OnlinePreset.UBUNTU_KDE, OnlinePreset.UBUNTU_XFCE -> {
@@ -1134,7 +1232,9 @@ class CreateContainerActivity : AppCompatActivity() {
                                 desktop = detected,
                                 gpuMode = gpuMode,
                                 uiScaleMode = scaleMode,
-                                aptMirrorId = aptMirrorId
+                                aptMirrorId = aptMirrorId,
+                                hostname = LinuxContainer.suggestHostname(finalName, ContainerDistro.UBUNTU),
+                                engine = defaultEngine
                             )
                         }
                     }
@@ -1157,7 +1257,9 @@ class CreateContainerActivity : AppCompatActivity() {
                             desktop = detected,
                             gpuMode = gpuMode,
                             uiScaleMode = scaleMode,
-                            aptMirrorId = aptMirrorId
+                            aptMirrorId = aptMirrorId,
+                            hostname = LinuxContainer.suggestHostname(finalName, localDistro),
+                            engine = defaultEngine
                         )
                     }
                     SourceType.CLONE -> {
@@ -1170,17 +1272,27 @@ class CreateContainerActivity : AppCompatActivity() {
                             isCancelled = { cancelFlag.get() },
                             onProgress = progressCb
                         )
+                        val clonedEngine = if (PocketLxSettings.isRootAccessGranted(this)) {
+                            src.engine
+                        } else {
+                            ContainerEngine.LXKERNEL
+                        }
                         src.copy(
                             id = containerId,
                             name = finalName,
                             gpuMode = gpuMode,
                             uiScaleMode = scaleMode,
+                            hostname = LinuxContainer.suggestHostname(finalName, src.distro),
+                            engine = clonedEngine,
                             createdAtEpochMs = System.currentTimeMillis(),
                             lastLaunchedAtEpochMs = 0L
                         )
                     }
                 }.also { created ->
                     containerStore.saveContainer(created)
+                    runCatching {
+                        ContainerNetworkConfigHelper.syncNetworkConfig(applicationContext, targetRootfs, created)
+                    }
                 }
             }
 

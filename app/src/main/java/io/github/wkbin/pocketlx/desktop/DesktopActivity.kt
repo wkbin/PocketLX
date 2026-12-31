@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.KeyEvent
@@ -37,9 +38,12 @@ import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.clipboard.ClipboardSyncManager
 import io.github.wkbin.pocketlx.container.ContainerKeepAliveService
+import io.github.wkbin.pocketlx.container.ContainerMonitorDialog
 import io.github.wkbin.pocketlx.container.ContainerRuntimeManager
 import io.github.wkbin.pocketlx.container.ContainerStore
+import io.github.wkbin.pocketlx.container.HeadlessServiceManager
 import io.github.wkbin.pocketlx.container.LinuxContainer
+import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
 import io.github.wkbin.pocketlx.display.GpuInfo
@@ -54,8 +58,10 @@ import io.github.wkbin.pocketlx.input.KeyRoutingMode
 import io.github.wkbin.pocketlx.input.KeycodeMap
 import io.github.wkbin.pocketlx.input.VirtualTrackpadOverlay
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
+import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.rootfs.DesktopEnvironment
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
+import io.github.wkbin.pocketlx.settings.ContainerEngine
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.shell.ContainerShellActivity
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
@@ -68,6 +74,7 @@ class DesktopActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "PocketLX_Desktop"
         const val EXTRA_CONTAINER_ID = "extra_container_id"
+        private const val BACK_DIALOG_DEBOUNCE_MS = 400L
     }
 
     private lateinit var containerStore: ContainerStore
@@ -106,10 +113,14 @@ class DesktopActivity : AppCompatActivity() {
     private var sessionGeneration = 0
     private var pendingAutoLaunchExec: String? = null
     private var desktopShellStarted = false
+    private var desktopStartupLaunched = false
 
     private val splashHandler = Handler(Looper.getMainLooper())
     private var splashDismissRunnable: Runnable? = null
     private var splashTimeoutRunnable: Runnable? = null
+    private var desktopBackDialog: AlertDialog? = null
+    private var diagnosticsDialog: AlertDialog? = null
+    private var lastBackDialogEventMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,11 +136,9 @@ class DesktopActivity : AppCompatActivity() {
             return
         }
         container = resolved
+        requestedOrientation = container.orientationMode.activityOrientation
         containerRootfsDir = containerStore.rootfsDir(container.id)
-        guestSession = PocketLxSession(
-            loaderPath = rootfsManager.loaderFile.absolutePath,
-            rootfsPath = containerRootfsDir.absolutePath
-        )
+        guestSession = createGuestSession(container, containerRootfsDir, notifyFallback = true)
         autoDesktopSmoke = intent.getBooleanExtra("auto_desktop_smoke", false)
         pendingAutoLaunchExec = intent.getStringExtra(MainActivity.EXTRA_AUTO_LAUNCH_EXEC)
             ?.takeIf { it.isNotBlank() }
@@ -165,11 +174,9 @@ class DesktopActivity : AppCompatActivity() {
             val next = containerStore.getContainer(nextId) ?: return
             teardownDesktopSession()
             container = next
+            requestedOrientation = next.orientationMode.activityOrientation
             containerRootfsDir = containerStore.rootfsDir(next.id)
-            guestSession = PocketLxSession(
-                loaderPath = rootfsManager.loaderFile.absolutePath,
-                rootfsPath = containerRootfsDir.absolutePath
-            )
+            guestSession = createGuestSession(next, containerRootfsDir, notifyFallback = true)
             pendingAutoLaunchExec = autoExec
             ContainerRuntimeManager.setActiveDesktop(container.id) {
                 runOnUiThread {
@@ -187,6 +194,25 @@ class DesktopActivity : AppCompatActivity() {
                 pendingAutoLaunchExec = autoExec
             }
         }
+    }
+
+    private fun createGuestSession(
+        c: LinuxContainer,
+        rootfs: File,
+        notifyFallback: Boolean = false
+    ): PocketLxSession {
+        val effectiveEngine = RootEngineManager.resolveEffectiveEngine(this, c.engine)
+        if (notifyFallback && c.engine.isRootBased() && effectiveEngine == ContainerEngine.LXKERNEL) {
+            Toast.makeText(this, R.string.detail_engine_fallback_toast, Toast.LENGTH_LONG).show()
+        }
+        return PocketLxSession(
+            loaderPath = rootfsManager.loaderFile.absolutePath,
+            rootfsPath = rootfs.absolutePath,
+            engine = effectiveEngine,
+            rootHelperPath = rootfsManager.rootHelperFile.absolutePath,
+            suPath = RootEngineManager.findSuBinary(),
+            pid1UseSystemd = c.pid1UseSystemd
+        )
     }
 
     private fun resolveTargetContainer(src: Intent): LinuxContainer? {
@@ -344,6 +370,20 @@ class DesktopActivity : AppCompatActivity() {
             }
             startActivity(intent)
         }
+        trackpadOverlay.onOpenMonitorRequested = {
+            val gpuSummary = lastGpuInfo?.let { info ->
+                "${info.backend}${if (info.isHardwareAccelerated()) " (HW)" else " (SW)"}"
+            } ?: lastGpuError?.let { err ->
+                "${err.backend} (Error)"
+            } ?: container.gpuMode.localizedTitle(this)
+            ContainerMonitorDialog.show(
+                context = this,
+                containerName = container.name,
+                rootfsDir = containerRootfsDir,
+                gpuSummary = gpuSummary,
+                useRoot = RootEngineManager.resolveEffectiveEngine(this, container.engine).isRootBased()
+            )
+        }
         trackpadOverlay.onReturnToHubRequested = {
             val intent = Intent(this, MainActivity::class.java).apply {
                 putExtra(MainActivity.EXTRA_SKIP_AUTO_START, true)
@@ -417,12 +457,20 @@ class DesktopActivity : AppCompatActivity() {
     }
 
     private fun showDesktopBackDialog() {
+        if (isFinishing || isDestroyed) return
+        if (desktopBackDialog?.isShowing == true) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastBackDialogEventMs < BACK_DIALOG_DEBOUNCE_MS) return
+        lastBackDialogEventMs = now
+        if (::inputBridge.isInitialized && ::surfaceDesktop.isInitialized) {
+            inputBridge.releasePointerCapture(surfaceDesktop)
+        }
         val actions = arrayOf(
             getString(R.string.desktop_back_return),
             getString(R.string.desktop_back_menu),
             getString(R.string.desktop_back_stop)
         )
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(container.name)
             .setItems(actions) { _, which ->
                 when (which) {
@@ -446,7 +494,20 @@ class DesktopActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(R.string.desktop_back_continue, null)
-            .show()
+            .create()
+        desktopBackDialog = dialog
+        dialog.setOnDismissListener {
+            if (desktopBackDialog === dialog) {
+                desktopBackDialog = null
+                lastBackDialogEventMs = SystemClock.uptimeMillis()
+            }
+        }
+        try {
+            dialog.show()
+        } catch (t: Throwable) {
+            desktopBackDialog = null
+            Log.w(TAG, "showDesktopBackDialog failed: ${t.message}")
+        }
     }
 
     private fun setupBannerListeners() {
@@ -547,12 +608,22 @@ class DesktopActivity : AppCompatActivity() {
 
         executor.execute {
             try {
+                val (syncedHost, syncedDns) = ContainerNetworkConfigHelper.syncNetworkConfig(
+                    applicationContext, containerRootfsDir, container
+                )
                 rootfsManager.ensureContainerConfig(
                     targetDir = containerRootfsDir,
                     distro = container.distro,
                     aptMirror = aptMirror,
                     uiScale = scaled.uiScale,
-                    xftDpi = scaled.xftDpi
+                    xftDpi = scaled.xftDpi,
+                    hostname = syncedHost,
+                    resolvConfContent = ContainerNetworkConfigHelper.buildResolvConfContent(
+                        syncedDns,
+                        if (container.dnsMode == io.github.wkbin.pocketlx.container.DnsMode.CUSTOM &&
+                            container.customDnsServers.isNotEmpty()
+                        ) "custom" else "host-sync"
+                    )
                 )
             } catch (t: Throwable) {
                 Log.w(TAG, "ensureContainerConfig warning: ${t.message}")
@@ -569,12 +640,33 @@ class DesktopActivity : AppCompatActivity() {
                 }
             }
 
+            val sharedDirBg = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
+            val customMountsEnvBg = container.buildCustomMountsEnvValue().ifBlank { null }
+            val syncedHostBg = container.effectiveHostname()
+            val effectiveEngineBg = RootEngineManager.resolveEffectiveEngine(this, container.engine)
+            var prebootedPid: Int? = null
+            if (effectiveEngineBg == ContainerEngine.ROOT_PID1) {
+                val bootRes = RootEngineManager.bootPid1Container(
+                    rootfsDir = containerRootfsDir,
+                    rootHelperPath = rootfsManager.rootHelperFile.absolutePath,
+                    sharedHostDir = sharedDirBg?.absolutePath,
+                    customMountsEnv = customMountsEnvBg,
+                    hostname = syncedHostBg,
+                    useSystemd = container.pid1UseSystemd
+                )
+                if (bootRes.ok && bootRes.hostPid > 1) {
+                    prebootedPid = bootRes.hostPid
+                }
+            }
+
             runOnUiThread {
                 if (gen != sessionGeneration) return@runOnUiThread
                 val desktop = rootfsManager.detectDesktopInDir(containerRootfsDir, container.desktop)
                 val effectiveDesktop = if (desktop == DesktopEnvironment.NONE) DesktopEnvironment.XFCE else desktop
                 val userCursorTheme = rootfsManager.readUserCursorTheme(containerRootfsDir, effectiveDesktop)
-                val sharedDir = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
+                val sharedDir = sharedDirBg
+                SharedStorageHelper.ensureCustomMountPoints(containerRootfsDir, container.customMounts)
+                val customMountsEnv = customMountsEnvBg
                 val ok = guestSession.startUbuntuDesktopSession(
                     ubuntuRootfsPath = containerRootfsDir.absolutePath,
                     config = DesktopLaunchConfig(
@@ -583,7 +675,11 @@ class DesktopActivity : AppCompatActivity() {
                         gpuMode = container.gpuMode,
                         audioEnabled = container.audioEnabled || container.microphoneEnabled,
                         sharedHostDir = sharedDir?.absolutePath,
-                        cursorThemeOverride = userCursorTheme
+                        customMountsEnv = customMountsEnv,
+                        cursorThemeOverride = userCursorTheme,
+                        hostname = syncedHostBg,
+                        prebootedEnterPid = prebootedPid,
+                        extraEnv = container.customEnv
                     ),
                     onOutput = { chunk ->
                         val trimmed = chunk.trim()
@@ -604,6 +700,7 @@ class DesktopActivity : AppCompatActivity() {
                                             scheduleSplashDismiss(2_400L)
                                         }
                                         flushPendingShortcutLaunch(2_200L)
+                                        triggerDesktopStartupCommandsIfNeeded()
                                     }
                                 }
                             } else if (trimmed.contains("Launching startxfce4")) {
@@ -615,6 +712,7 @@ class DesktopActivity : AppCompatActivity() {
                                             scheduleSplashDismiss(1_500L)
                                         }
                                         flushPendingShortcutLaunch(1_600L)
+                                        triggerDesktopStartupCommandsIfNeeded()
                                     }
                                 }
                             }
@@ -625,7 +723,8 @@ class DesktopActivity : AppCompatActivity() {
                             if (gen != sessionGeneration) return@runOnUiThread
                             sessionStarting = false
                             desktopShellStarted = false
-                            ContainerKeepAliveService.stop(this)
+                            desktopStartupLaunched = false
+                            ContainerKeepAliveService.stopOrFallbackToHeadless(this)
                             cancelSplashAndHide()
                             Toast.makeText(this, getString(R.string.desktop_exited, container.name, code), Toast.LENGTH_SHORT).show()
                         }
@@ -701,24 +800,28 @@ class DesktopActivity : AppCompatActivity() {
 
     private fun launchShortcutCommand(execCmd: String) {
         val sharedDir = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
-        val env = buildList {
-            add("HOME=/root")
-            add("USER=root")
-            add("DISPLAY=:0")
-            add("WAYLAND_DISPLAY=wayland-0")
-            add("XDG_RUNTIME_DIR=/tmp")
-            add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-            if (container.audioEnabled || container.microphoneEnabled) {
-                add("PULSE_SERVER=unix:/tmp/.pocketlx_pulse")
-                add("PULSE_COOKIE=/tmp/.pocketlx_pulse_cookie")
-            }
-            if (sharedDir != null) add("__POCKETLX_SHARED_HOST=${sharedDir.absolutePath}")
-        }.toTypedArray()
+        val baseEnv = linkedMapOf(
+            "HOME" to "/root",
+            "USER" to "root",
+            "SHELL" to "/bin/bash",
+            "DISPLAY" to ":0",
+            "WAYLAND_DISPLAY" to "wayland-0",
+            "XDG_RUNTIME_DIR" to "/tmp",
+            "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        )
+        if (container.audioEnabled || container.microphoneEnabled) {
+            baseEnv["PULSE_SERVER"] = "unix:/tmp/.pocketlx_pulse"
+            baseEnv["PULSE_COOKIE"] = "/tmp/.pocketlx_pulse_cookie"
+        }
+        val env = PocketLxSession.buildCommandEnv(
+            baseEnv = baseEnv,
+            hostname = container.effectiveHostname(),
+            sharedHostDir = sharedDir?.absolutePath,
+            customMountsEnv = container.buildCustomMountsEnvValue().ifBlank { null },
+            extraEnv = container.customEnv
+        )
         executor.execute {
-            val launcher = PocketLxSession(
-                loaderPath = rootfsManager.loaderFile.absolutePath,
-                rootfsPath = containerRootfsDir.absolutePath
-            )
+            val launcher = createGuestSession(container, containerRootfsDir)
             launcher.startCommand(
                 guestCmd = "/bin/sh",
                 args = arrayOf("-c", "nohup $execCmd >/tmp/pocketlx_shortcut.log 2>&1 &"),
@@ -730,12 +833,43 @@ class DesktopActivity : AppCompatActivity() {
         }
     }
 
+    private fun triggerDesktopStartupCommandsIfNeeded() {
+        if (desktopStartupLaunched || !container.runStartupOnDesktop) return
+        if (container.startupCommands.isEmpty() || HeadlessServiceManager.isRunning(container.id)) return
+        val script = HeadlessServiceManager.buildDesktopStartupScript(container.startupCommands)
+        if (script.isEmpty()) return
+        desktopStartupLaunched = true
+        val sharedDir = SharedStorageHelper.resolveHostSharedDir(this, container.sharedStorageEnabled)
+        val env = PocketLxSession.buildShellEnv(
+            hostname = container.effectiveHostname(),
+            sharedHostDir = sharedDir?.absolutePath,
+            customMountsEnv = container.buildCustomMountsEnvValue().ifBlank { null },
+            extraEnv = container.customEnv
+        )
+        executor.execute {
+            val launcher = createGuestSession(container, containerRootfsDir)
+            launcher.startCommand(
+                guestCmd = "/bin/sh",
+                args = arrayOf("-c", script),
+                env = env,
+                onOutput = {},
+                onExit = {},
+                targetRootfsPath = containerRootfsDir.absolutePath
+            )
+        }
+    }
+
     private fun teardownDesktopSession() {
-        ContainerKeepAliveService.stop(this)
+        runCatching { desktopBackDialog?.dismiss() }
+        desktopBackDialog = null
+        runCatching { diagnosticsDialog?.dismiss() }
+        diagnosticsDialog = null
+        ContainerKeepAliveService.stopOrFallbackToHeadless(this)
         cancelSplashAndHide()
         sessionGeneration++
         sessionStarting = false
         desktopShellStarted = false
+        desktopStartupLaunched = false
         inputBridge.releaseAllPressedKeys()
         guestSession.stop()
         clipboardSyncManager.stop()
@@ -756,7 +890,8 @@ class DesktopActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess { file ->
-                    AlertDialog.Builder(this)
+                    runCatching { diagnosticsDialog?.dismiss() }
+                    val dialog = AlertDialog.Builder(this)
                         .setTitle("${container.name} 诊断日志已导出")
                         .setMessage("保存位置：\n${DiagnosticsExporter.getDisplayLocation(file)}")
                         .setPositiveButton("分享") { _, _ -> DiagnosticsExporter.shareBundle(this, file) }
@@ -765,7 +900,19 @@ class DesktopActivity : AppCompatActivity() {
                             Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
                         }
                         .setNegativeButton("关闭", null)
-                        .show()
+                        .create()
+                    diagnosticsDialog = dialog
+                    dialog.setOnDismissListener {
+                        if (diagnosticsDialog === dialog) {
+                            diagnosticsDialog = null
+                        }
+                    }
+                    try {
+                        dialog.show()
+                    } catch (t: Throwable) {
+                        diagnosticsDialog = null
+                        Log.w(TAG, "diagnosticsDialog show failed: ${t.message}")
+                    }
                 }.onFailure { err ->
                     Toast.makeText(this, "导出失败：${err.message}", Toast.LENGTH_LONG).show()
                 }
@@ -776,7 +923,12 @@ class DesktopActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         trackpadOverlay.applyMenuTriggerMode(PocketLxSettings.getDesktopMenuTrigger(this))
-        containerStore.getContainer(container.id)?.let { container = it }
+        containerStore.getContainer(container.id)?.let { updated ->
+            container = updated
+            if (requestedOrientation != updated.orientationMode.activityOrientation) {
+                requestedOrientation = updated.orientationMode.activityOrientation
+            }
+        }
         hideSystemBars()
     }
 
@@ -801,6 +953,11 @@ class DesktopActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK &&
+            (event.repeatCount > 0 || desktopBackDialog?.isShowing == true)
+        ) {
+            return true
+        }
         if (desktopController.isSessionActive()) {
             if (inputBridge.handleKeyEvent(event)) return true
             val handled = super.dispatchKeyEvent(event)
@@ -820,6 +977,10 @@ class DesktopActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { desktopBackDialog?.dismiss() }
+        desktopBackDialog = null
+        runCatching { diagnosticsDialog?.dismiss() }
+        diagnosticsDialog = null
         ContainerRuntimeManager.clearActiveDesktop(container.id)
         teardownDesktopSession()
         executor.shutdownNow()

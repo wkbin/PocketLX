@@ -46,9 +46,11 @@ import io.github.wkbin.pocketlx.desktop.DesktopActivity
 import io.github.wkbin.pocketlx.onboarding.DiagnosticsExporter
 import io.github.wkbin.pocketlx.onboarding.OnboardingPrefs
 import io.github.wkbin.pocketlx.onboarding.ReadinessChecker
+import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.rootfs.GuestArch
 import io.github.wkbin.pocketlx.rootfs.MirrorConfig
 import io.github.wkbin.pocketlx.settings.AppLanguage
+import io.github.wkbin.pocketlx.settings.ContainerEngine
 import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import io.github.wkbin.pocketlx.settings.PocketLxSettings
 import io.github.wkbin.pocketlx.shell.ContainerShellActivity
@@ -112,6 +114,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvDefaultMirrorValue: TextView
     private lateinit var rowEnvCheck: LinearLayout
     private lateinit var rowPermissions: LinearLayout
+    private lateinit var rowRootAccess: LinearLayout
+    private lateinit var tvRootAccessValue: TextView
     private lateinit var switchGlobalVerboseLog: MaterialSwitch
     private lateinit var rowGlobalDiagnostics: LinearLayout
     private lateinit var tvGlobalCrashSummary: TextView
@@ -291,6 +295,8 @@ class MainActivity : AppCompatActivity() {
         tvDefaultMirrorValue = findViewById(R.id.tvDefaultMirrorValue)
         rowEnvCheck = findViewById(R.id.rowEnvCheck)
         rowPermissions = findViewById(R.id.rowPermissions)
+        rowRootAccess = findViewById(R.id.rowRootAccess)
+        tvRootAccessValue = findViewById(R.id.tvRootAccessValue)
         switchGlobalVerboseLog = findViewById(R.id.switchGlobalVerboseLog)
         rowGlobalDiagnostics = findViewById(R.id.rowGlobalDiagnostics)
         tvGlobalCrashSummary = findViewById(R.id.tvGlobalCrashSummary)
@@ -400,6 +406,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         }
+        rowRootAccess.setOnClickListener { showRootAccessDialog() }
 
         switchGlobalVerboseLog.setOnCheckedChangeListener { _, checked ->
             if (suppressSettingsListeners) return@setOnCheckedChangeListener
@@ -490,6 +497,89 @@ class MainActivity : AppCompatActivity() {
         } else {
             if (exitSummary.hasCrash) "Recent abnormal exit detected" else "Healthy · no recent crashes"
         }
+
+        val rootGranted = PocketLxSettings.isRootAccessGranted(this)
+        tvRootAccessValue.text = if (rootGranted) {
+            val defaultEng = PocketLxSettings.getDefaultContainerEngine(this).localizedTitle(this)
+            getString(R.string.settings_root_status_granted, defaultEng)
+        } else {
+            getString(R.string.settings_root_status_denied)
+        }
+    }
+
+    private fun showRootAccessDialog() {
+        val granted = PocketLxSettings.isRootAccessGranted(this)
+        if (!granted) {
+            val msg = buildString {
+                append(getString(R.string.settings_root_dialog_msg))
+                if (RootEngineManager.isHost16KbPageSize()) {
+                    append(getString(R.string.settings_root_dialog_16k_warn))
+                }
+            }
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.settings_root_dialog_title)
+                .setMessage(msg)
+                .setPositiveButton(R.string.settings_root_btn_request) { _, _ ->
+                    requestRootFromSettings()
+                }
+                .setNegativeButton(R.string.action_cancel, null)
+                .show()
+            return
+        }
+
+        val defaultEng = PocketLxSettings.getDefaultContainerEngine(this).localizedTitle(this)
+        val msg = buildString {
+            append(getString(R.string.settings_root_dialog_granted_msg, defaultEng))
+            if (RootEngineManager.isHost16KbPageSize()) {
+                append(getString(R.string.settings_root_dialog_16k_warn))
+            }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_root_dialog_title)
+            .setMessage(msg)
+            .setPositiveButton(R.string.settings_root_btn_default_engine) { _, _ ->
+                showDefaultEnginePickerDialog()
+            }
+            .setNeutralButton(R.string.settings_root_btn_recheck) { _, _ ->
+                requestRootFromSettings()
+            }
+            .setNegativeButton(R.string.settings_root_btn_revoke) { _, _ ->
+                RootEngineManager.revokeRootInApp(this)
+                refreshGlobalSettingsUi()
+                Toast.makeText(this, R.string.settings_root_revoked_toast, Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun requestRootFromSettings() {
+        Toast.makeText(this, R.string.settings_root_checking, Toast.LENGTH_SHORT).show()
+        executor.execute {
+            val probe = RootEngineManager.requestRootAccess(applicationContext)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                refreshGlobalSettingsUi()
+                Toast.makeText(
+                    this,
+                    if (probe.granted) R.string.settings_root_granted_toast else R.string.settings_root_denied_toast,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun showDefaultEnginePickerDialog() {
+        val engines = ContainerEngine.entries
+        val labels = engines.map { it.localizedTitle(this) }.toTypedArray()
+        val currentIdx = engines.indexOf(PocketLxSettings.getDefaultContainerEngine(this)).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_root_default_engine_title)
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                PocketLxSettings.setDefaultContainerEngine(this, engines[which])
+                refreshGlobalSettingsUi()
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
     }
 
     private fun showLanguagePickerDialog() {

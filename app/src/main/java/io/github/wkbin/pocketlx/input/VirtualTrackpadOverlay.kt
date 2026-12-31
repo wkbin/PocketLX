@@ -17,6 +17,8 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.edit
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import io.github.wkbin.pocketlx.display.DesktopSurfaceController
 import io.github.wkbin.pocketlx.settings.DesktopMenuTrigger
 import kotlin.math.abs
@@ -601,6 +603,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         const val PREFS_NAME = "pocketlx_input_prefs"
         const val KEY_TOUCH_MODE = "input_touch_mode"
         const val KEY_DOCK_EXPANDED = "quick_dock_expanded"
+        const val KEY_SHORTCUT_BAR_VISIBLE = "quick_shortcut_bar_visible"
 
         private const val COLOR_DOCK_BG = 0xE81E1E24.toInt()
         private const val COLOR_PILL_BG = 0x7A1E1E24.toInt()
@@ -617,6 +620,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var displayController: DesktopSurfaceController? = null
+    internal var keyEventListenerForTest: ((linuxKeycode: Int, pressed: Boolean, modifiers: Int) -> Unit)? = null
     private var inputBridge: InputBridge? = null
     private var displayId: Int = DesktopSurfaceController.PRIMARY_DISPLAY_ID
 
@@ -628,6 +632,7 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
     var onSwitchToTerminalRequested: (() -> Unit)? = null
     var onOpenSetupRequested: (() -> Unit)? = null
     var onExportDiagnosticsRequested: (() -> Unit)? = null
+    var onOpenMonitorRequested: (() -> Unit)? = null
     var onReturnToHubRequested: (() -> Unit)? = null
     var onStopContainerRequested: (() -> Unit)? = null
     var menuTriggerMode: DesktopMenuTrigger = DesktopMenuTrigger.BUTTON
@@ -639,14 +644,21 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
     // Default collapsed so fullscreen Linux desktop opens 100% unobstructed (PocketNT-style)
     private var dockExpanded: Boolean = prefs.getBoolean(KEY_DOCK_EXPANDED, false)
+    private var shortcutBarVisible: Boolean = prefs.getBoolean(KEY_SHORTCUT_BAR_VISIBLE, false)
     private lateinit var hudPanel: LinearLayout
+    private lateinit var shortcutBar: LinearLayout
+    private lateinit var shortcutBarToggleBtn: TextView
     private lateinit var toggleDockBtn: TextView
     private lateinit var modeToggleBtn: TextView
+    private lateinit var barModeToggleBtn: TextView
     private lateinit var keyModeBtn: TextView
     private lateinit var extDisplayBtn: TextView
     private lateinit var btnCtrl: TextView
     private lateinit var btnAlt: TextView
     private lateinit var btnSuper: TextView
+    private lateinit var barBtnCtrl: TextView
+    private lateinit var barBtnAlt: TextView
+    private lateinit var barBtnSuper: TextView
 
     private val actionListener = object : TrackpadGestureProcessor.TrackpadActionListener {
         override fun onPointerMove(dx: Float, dy: Float, buttonsMask: Int) {
@@ -780,16 +792,19 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             stickyCtrl = false
             runningMask = runningMask and KeycodeMap.MOD_CTRL.inv()
             ctrl?.injectKey(KeycodeMap.KEY_LEFTCTRL, false, runningMask)
+            keyEventListenerForTest?.invoke(KeycodeMap.KEY_LEFTCTRL, false, runningMask)
         }
         if (stickyAlt) {
             stickyAlt = false
             runningMask = runningMask and KeycodeMap.MOD_ALT.inv()
             ctrl?.injectKey(KeycodeMap.KEY_LEFTALT, false, runningMask)
+            keyEventListenerForTest?.invoke(KeycodeMap.KEY_LEFTALT, false, runningMask)
         }
         if (stickySuper) {
             stickySuper = false
             runningMask = runningMask and KeycodeMap.MOD_META.inv()
             ctrl?.injectKey(KeycodeMap.KEY_LEFTMETA, false, runningMask)
+            keyEventListenerForTest?.invoke(KeycodeMap.KEY_LEFTMETA, false, runningMask)
         }
         syncStickyMaskToBridge()
         updateModifierButtonsUi()
@@ -892,6 +907,19 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         setDockExpanded(true)
     }
 
+    fun isShortcutBarVisible(): Boolean = shortcutBarVisible
+
+    fun setShortcutBarVisible(visible: Boolean) {
+        shortcutBarVisible = visible
+        prefs.edit { putBoolean(KEY_SHORTCUT_BAR_VISIBLE, shortcutBarVisible) }
+        if (::shortcutBar.isInitialized) {
+            shortcutBar.visibility = if (shortcutBarVisible) View.VISIBLE else View.GONE
+        }
+        if (::shortcutBarToggleBtn.isInitialized) {
+            styleChip(shortcutBarToggleBtn, shortcutBarVisible)
+        }
+    }
+
     fun applyMenuTriggerMode(mode: DesktopMenuTrigger) {
         menuTriggerMode = mode
         updateDockVisibility()
@@ -954,6 +982,11 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             setDockExpanded(false)
             onImeToggleRequested?.invoke()
         }, marginEndLp(dp(6)))
+        shortcutBarToggleBtn = createChipButton(if (isZh) "快捷栏" else "Keybar") {
+            setShortcutBarVisible(!shortcutBarVisible)
+        }
+        styleChip(shortcutBarToggleBtn, shortcutBarVisible)
+        row1.addView(shortcutBarToggleBtn, marginEndLp(dp(6)))
         row1.addView(keyModeBtn, marginEndLp(dp(6)))
         row1.addView(createChipButton("1:1") { onResetZoomRequested?.invoke() }, marginEndLp(dp(6)))
         row1.addView(extDisplayBtn)
@@ -993,6 +1026,10 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         row3.addView(createChipButton(if (isZh) "终端" else "Shell") {
             setDockExpanded(false)
             onSwitchToTerminalRequested?.invoke()
+        }, marginEndLp(dp(6)))
+        row3.addView(createChipButton(if (isZh) "监控" else "Monitor") {
+            setDockExpanded(false)
+            onOpenMonitorRequested?.invoke()
         }, marginEndLp(dp(6)))
         row3.addView(createChipButton(if (isZh) "容器" else "Hub") {
             setDockExpanded(false)
@@ -1036,6 +1073,79 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
             Gravity.TOP or Gravity.END
         )
         addView(dockWrapper, overlayLp)
+
+        // Bottom collapsible quick shortcut bar for touch-only / tablet usage
+        shortcutBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(COLOR_DOCK_BG, dp(16).toFloat(), COLOR_BORDER)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            isClickable = true
+            isFocusable = false
+            visibility = if (shortcutBarVisible) View.VISIBLE else View.GONE
+        }
+        val barRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        barModeToggleBtn = createChipButton("") { toggleTouchMode() }
+        barBtnCtrl = createChipButton("Ctrl") { toggleStickyCtrl() }
+        barBtnAlt = createChipButton("Alt") { toggleStickyAlt() }
+        barBtnSuper = createChipButton("Super") { toggleStickySuper() }
+
+        barRow.addView(barModeToggleBtn, marginEndLp(dp(5)))
+        barRow.addView(createChipButton(if (isZh) "右键" else "RMB") { sendMouseClick(InputBridge.BUTTON_SECONDARY) }, marginEndLp(dp(5)))
+        barRow.addView(barBtnCtrl, marginEndLp(dp(5)))
+        barRow.addView(barBtnAlt, marginEndLp(dp(5)))
+        barRow.addView(barBtnSuper, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("Esc") { sendTapKey(KeycodeMap.KEY_ESC) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("Tab") { sendTapKey(KeycodeMap.KEY_TAB) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("^C") { sendComboKey(KeycodeMap.KEY_LEFTCTRL, KeycodeMap.MOD_CTRL, KeycodeMap.KEY_C) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("^V") { sendComboKey(KeycodeMap.KEY_LEFTCTRL, KeycodeMap.MOD_CTRL, KeycodeMap.KEY_V) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("^Z") { sendComboKey(KeycodeMap.KEY_LEFTCTRL, KeycodeMap.MOD_CTRL, KeycodeMap.KEY_Z) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("^W") { sendComboKey(KeycodeMap.KEY_LEFTCTRL, KeycodeMap.MOD_CTRL, KeycodeMap.KEY_W) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("Alt+Tab") { sendComboKey(KeycodeMap.KEY_LEFTALT, KeycodeMap.MOD_ALT, KeycodeMap.KEY_TAB) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("←") { sendTapKey(KeycodeMap.KEY_LEFT) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("↓") { sendTapKey(KeycodeMap.KEY_DOWN) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("↑") { sendTapKey(KeycodeMap.KEY_UP) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("→") { sendTapKey(KeycodeMap.KEY_RIGHT) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("Enter") { sendTapKey(KeycodeMap.KEY_ENTER) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("Del") { sendTapKey(KeycodeMap.KEY_DELETE) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("F11") { sendTapKey(KeycodeMap.KEY_F11) }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton(if (isZh) "键盘" else "IME") { onImeToggleRequested?.invoke() }, marginEndLp(dp(5)))
+        barRow.addView(createChipButton("×") { setShortcutBarVisible(false) })
+
+        val barScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(barRow)
+        }
+        shortcutBar.addView(barScroll)
+
+        val baseBarBottomMargin = dp(10)
+        val barLp = LayoutParams(
+            LayoutParams.WRAP_CONTENT,
+            LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply {
+            bottomMargin = baseBarBottomMargin
+            marginStart = dp(10)
+            marginEnd = dp(10)
+        }
+        addView(shortcutBar, barLp)
+        ViewCompat.setOnApplyWindowInsetsListener(shortcutBar) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val lp = view.layoutParams as? LayoutParams
+            val desiredBottom = baseBarBottomMargin + maxOf(bars.bottom, ime.bottom)
+            if (lp != null && lp.bottomMargin != desiredBottom) {
+                lp.bottomMargin = desiredBottom
+                view.layoutParams = lp
+            }
+            insets
+        }
+        updateModeToggleUi()
         updateModifierButtonsUi()
     }
 
@@ -1059,14 +1169,30 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
         ctrl.injectPointer(displayId, 0f, 0f, 0f, 0f, 0, 0f, 0f, isRelative = true)
     }
 
+    private fun emitKey(linuxKeycode: Int, pressed: Boolean, modifiers: Int) {
+        displayController?.injectKey(linuxKeycode, pressed, modifiers)
+        keyEventListenerForTest?.invoke(linuxKeycode, pressed, modifiers)
+    }
+
     private fun sendTapKey(linuxKeycode: Int) {
-        val ctrl = displayController ?: return
+        if (displayController == null) return
         val mods = currentStickyMask()
-        ctrl.injectKey(linuxKeycode, true, mods)
-        ctrl.injectKey(linuxKeycode, false, mods)
+        emitKey(linuxKeycode, true, mods)
+        emitKey(linuxKeycode, false, mods)
         if (mods != 0) {
             clearStickyModifiers()
         }
+    }
+
+    private fun sendComboKey(modLinuxKey: Int, modMask: Int, keyLinuxCode: Int) {
+        if (displayController == null) return
+        if (currentStickyMask() != 0) {
+            clearStickyModifiers()
+        }
+        emitKey(modLinuxKey, true, modMask)
+        emitKey(keyLinuxCode, true, modMask)
+        emitKey(keyLinuxCode, false, modMask)
+        emitKey(modLinuxKey, false, 0)
     }
 
     private fun toggleStickyCtrl() {
@@ -1107,18 +1233,26 @@ class VirtualTrackpadOverlay @JvmOverloads constructor(
 
     private fun updateModeToggleUi() {
         val isTrackpad = gestureProcessor.touchMode == InputTouchMode.TRACKPAD
-        modeToggleBtn.text = if (isZh) {
+        val label = if (isZh) {
             if (isTrackpad) "触控板" else "直触"
         } else {
             if (isTrackpad) "Trackpad" else "Touch"
         }
+        modeToggleBtn.text = label
         styleChip(modeToggleBtn, isTrackpad)
+        if (::barModeToggleBtn.isInitialized) {
+            barModeToggleBtn.text = label
+            styleChip(barModeToggleBtn, isTrackpad)
+        }
     }
 
     private fun updateModifierButtonsUi() {
         styleChip(btnCtrl, stickyCtrl)
         styleChip(btnAlt, stickyAlt)
         styleChip(btnSuper, stickySuper)
+        if (::barBtnCtrl.isInitialized) styleChip(barBtnCtrl, stickyCtrl)
+        if (::barBtnAlt.isInitialized) styleChip(barBtnAlt, stickyAlt)
+        if (::barBtnSuper.isInitialized) styleChip(barBtnSuper, stickySuper)
     }
 
     private fun styleChip(view: TextView, active: Boolean) {
