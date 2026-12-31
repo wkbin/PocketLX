@@ -125,6 +125,7 @@ enum {
 
 #define MAX_XIM_CLIENTS 64
 #define MAX_ICS_PER_CLIENT 64
+#define MAX_SPARE_KEYCODES 64
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -280,8 +281,11 @@ typedef struct ImeBridge {
     Window root;
     Window comm_win;
     bool has_xtest;
-    int spare_keycode;
-    KeySym spare_orig_keysym;
+    KeyCode  spare_kcs[MAX_SPARE_KEYCODES];
+    KeySym   spare_syms[MAX_SPARE_KEYCODES];
+    uint64_t spare_last_used[MAX_SPARE_KEYCODES];
+    uint64_t spare_use_seq;
+    int      spare_count;
 
     Atom xa_xim_servers;
     Atom xa_locales;
@@ -901,38 +905,168 @@ static void xtest_tap_keycode(Display *dpy, KeyCode kc, KeyCode mod_kc) {
     if (mod_kc != 0) XTestFakeKeyEvent(dpy, mod_kc, False, CurrentTime);
 }
 
+static bool is_spare_keycode(const ImeBridge *ib, KeyCode kc) {
+    for (int i = 0; i < ib->spare_count; i++) {
+        if (ib->spare_kcs[i] == kc) return true;
+    }
+    return false;
+}
+
 static void xtest_commit_utf8(ImeBridge *ib, const char *utf8, size_t len) {
     if (!ib->has_xtest || !utf8 || len == 0) return;
-    KeyCode shift_kc = XKeysymToKeycode(ib->dpy, XK_Shift_L);
 
+    uint32_t stack_cps[256];
+    uint32_t *cps = stack_cps;
+    size_t cap = sizeof(stack_cps) / sizeof(stack_cps[0]);
+    if (len > cap) {
+        cps = (uint32_t *)malloc(len * sizeof(uint32_t));
+        if (!cps) return;
+        cap = len;
+    }
+
+    size_t count = 0;
     size_t pos = 0;
     while (pos < len) {
         uint32_t cp = utf8_next_cp(utf8, len, &pos);
-        if (cp == 0) continue;
-
-        if (cp == '\n' || cp == '\r') {
-            xtest_tap_keycode(ib->dpy, XKeysymToKeycode(ib->dpy, XK_Return), 0);
-            continue;
-        }
-        if (cp == '\t') {
-            xtest_tap_keycode(ib->dpy, XKeysymToKeycode(ib->dpy, XK_Tab), 0);
-            continue;
-        }
-
-        KeySym ks = (cp >= 0x20u && cp <= 0x7Eu) ? (KeySym)cp : (KeySym)(0x01000000u | cp);
-        KeyCode kc = XKeysymToKeycode(ib->dpy, ks);
-        if (kc != 0) {
-            bool need_shift = (XkbKeycodeToKeysym(ib->dpy, kc, 0, 0) != ks) &&
-                              (XkbKeycodeToKeysym(ib->dpy, kc, 0, 1) == ks);
-            xtest_tap_keycode(ib->dpy, kc, need_shift ? shift_kc : 0);
-        } else if (ib->spare_keycode > 0) {
-            XChangeKeyboardMapping(ib->dpy, ib->spare_keycode, 1, &ks, 1);
-            XSync(ib->dpy, False);
-            xtest_tap_keycode(ib->dpy, (KeyCode)ib->spare_keycode, 0);
-            XSync(ib->dpy, False);
+        if (cp != 0 && count < cap) {
+            cps[count++] = cp;
         }
     }
-    XFlush(ib->dpy);
+    if (count == 0) {
+        if (cps != stack_cps) free(cps);
+        return;
+    }
+
+    KeyCode shift_kc = XKeysymToKeycode(ib->dpy, XK_Shift_L);
+    KeyCode ret_kc = XKeysymToKeycode(ib->dpy, XK_Return);
+    KeyCode tab_kc = XKeysymToKeycode(ib->dpy, XK_Tab);
+
+    size_t start = 0;
+    while (start < count) {
+        if (ib->spare_count <= 0) {
+            /* No spare keycodes available: emit ASCII / whitespace only. */
+            for (size_t i = start; i < count; i++) {
+                uint32_t cp = cps[i];
+                if (cp == '\n' || cp == '\r') {
+                    xtest_tap_keycode(ib->dpy, ret_kc, 0);
+                } else if (cp == '\t') {
+                    xtest_tap_keycode(ib->dpy, tab_kc, 0);
+                } else if (cp >= 0x20u && cp <= 0x7Eu) {
+                    KeySym ks = (KeySym)cp;
+                    KeyCode kc = XKeysymToKeycode(ib->dpy, ks);
+                    if (kc != 0 && !is_spare_keycode(ib, kc)) {
+                        bool need_shift = (XkbKeycodeToKeysym(ib->dpy, kc, 0, 0) != ks) &&
+                                          (XkbKeycodeToKeysym(ib->dpy, kc, 0, 1) == ks);
+                        xtest_tap_keycode(ib->dpy, kc, need_shift ? shift_kc : 0);
+                    }
+                }
+            }
+            XSync(ib->dpy, False);
+            break;
+        }
+
+        bool pinned[MAX_SPARE_KEYCODES];
+        bool dirty[MAX_SPARE_KEYCODES];
+        memset(pinned, 0, sizeof(pinned));
+        memset(dirty, 0, sizeof(dirty));
+        int used_slots = 0;
+        bool any_dirty = false;
+
+        /* Advance end while distinct non-ASCII codepoints fit in spare_count. */
+        size_t end = start;
+        while (end < count) {
+            uint32_t cp = cps[end];
+            if (cp >= 0x80u) {
+                KeySym ks = (KeySym)(0x01000000u | cp);
+                /* Already mapped in spare pool? */
+                int found = -1;
+                for (int s = 0; s < ib->spare_count; s++) {
+                    if (ib->spare_syms[s] == ks) {
+                        found = s;
+                        break;
+                    }
+                }
+                if (found >= 0) {
+                    if (!pinned[found]) {
+                        pinned[found] = true;
+                        used_slots++;
+                    }
+                    ib->spare_last_used[found] = ++ib->spare_use_seq;
+                } else {
+                    if (used_slots >= ib->spare_count) {
+                        break; /* flush current chunk before evicting */
+                    }
+                    /* Pick unpinned slot with smallest spare_last_used (unused 0 first). */
+                    int victim = -1;
+                    for (int s = 0; s < ib->spare_count; s++) {
+                        if (pinned[s]) continue;
+                        if (victim < 0 || ib->spare_last_used[s] < ib->spare_last_used[victim]) {
+                            victim = s;
+                        }
+                    }
+                    if (victim < 0) {
+                        break;
+                    }
+                    pinned[victim] = true;
+                    dirty[victim] = true;
+                    any_dirty = true;
+                    ib->spare_syms[victim] = ks;
+                    ib->spare_last_used[victim] = ++ib->spare_use_seq;
+                    used_slots++;
+                }
+            }
+            end++;
+        }
+
+        if (any_dirty) {
+            for (int s = 0; s < ib->spare_count; s++) {
+                if (!dirty[s]) continue;
+                KeySym pair[2] = { ib->spare_syms[s], ib->spare_syms[s] };
+                XChangeKeyboardMapping(ib->dpy, (int)ib->spare_kcs[s], 2, pair, 1);
+            }
+            XSync(ib->dpy, False);
+            usleep(25000);
+        }
+
+        for (size_t i = start; i < end; i++) {
+            uint32_t cp = cps[i];
+            if (cp == '\n' || cp == '\r') {
+                xtest_tap_keycode(ib->dpy, ret_kc, 0);
+                continue;
+            }
+            if (cp == '\t') {
+                xtest_tap_keycode(ib->dpy, tab_kc, 0);
+                continue;
+            }
+            if (cp >= 0x20u && cp <= 0x7Eu) {
+                KeySym ks = (KeySym)cp;
+                KeyCode kc = XKeysymToKeycode(ib->dpy, ks);
+                if (kc != 0 && !is_spare_keycode(ib, kc)) {
+                    bool need_shift = (XkbKeycodeToKeysym(ib->dpy, kc, 0, 0) != ks) &&
+                                      (XkbKeycodeToKeysym(ib->dpy, kc, 0, 1) == ks);
+                    xtest_tap_keycode(ib->dpy, kc, need_shift ? shift_kc : 0);
+                }
+                continue;
+            }
+            if (cp >= 0x80u) {
+                KeySym ks = (KeySym)(0x01000000u | cp);
+                for (int s = 0; s < ib->spare_count; s++) {
+                    if (ib->spare_syms[s] == ks) {
+                        xtest_tap_keycode(ib->dpy, ib->spare_kcs[s], 0);
+                        break;
+                    }
+                }
+            }
+        }
+
+        XSync(ib->dpy, False);
+        start = end;
+        if (start < count) {
+            usleep(25000);
+        }
+    }
+
+    if (cps != stack_cps) free(cps);
 }
 
 static void xtest_key_action(ImeBridge *ib, int32_t linux_keycode, int32_t pressed, uint16_t flags) {
@@ -1201,6 +1335,10 @@ static void handle_xevent(ImeBridge *ib, const XEvent *ev) {
         break;
     }
 
+    case MappingNotify:
+        XRefreshKeyboardMapping((XMappingEvent *)&ev->xmapping);
+        break;
+
     default:
         break;
     }
@@ -1328,18 +1466,16 @@ int main(void) {
 
     int min_kc = 0, max_kc = 0;
     XDisplayKeycodes(ib.dpy, &min_kc, &max_kc);
-    ib.spare_keycode = 0;
-    for (int kc = max_kc; kc >= min_kc; kc--) {
-        if (XkbKeycodeToKeysym(ib.dpy, (KeyCode)kc, 0, 0) == NoSymbol) {
-            ib.spare_keycode = kc;
-            break;
+    ib.spare_count = 0;
+    ib.spare_use_seq = 0;
+    for (int kc = max_kc; kc >= min_kc && ib.spare_count < MAX_SPARE_KEYCODES; kc--) {
+        if (XkbKeycodeToKeysym(ib.dpy, (KeyCode)kc, 0, 0) == NoSymbol &&
+            XkbKeycodeToKeysym(ib.dpy, (KeyCode)kc, 0, 1) == NoSymbol) {
+            int idx = ib.spare_count++;
+            ib.spare_kcs[idx] = (KeyCode)kc;
+            ib.spare_syms[idx] = NoSymbol;
+            ib.spare_last_used[idx] = 0;
         }
-    }
-    if (ib.spare_keycode == 0 && max_kc > min_kc) {
-        ib.spare_keycode = max_kc - 1;
-    }
-    if (ib.spare_keycode > 0) {
-        ib.spare_orig_keysym = XkbKeycodeToKeysym(ib.dpy, (KeyCode)ib.spare_keycode, 0, 0);
     }
 
     ib.root = DefaultRootWindow(ib.dpy);
@@ -1398,8 +1534,11 @@ int main(void) {
         }
     }
 
-    if (ib.spare_keycode > 0 && ib.spare_orig_keysym != NoSymbol) {
-        XChangeKeyboardMapping(ib.dpy, ib.spare_keycode, 1, &ib.spare_orig_keysym, 1);
+    for (int i = 0; i < ib.spare_count; i++) {
+        if (ib.spare_syms[i] != NoSymbol) {
+            KeySym empty_pair[2] = { NoSymbol, NoSymbol };
+            XChangeKeyboardMapping(ib.dpy, (int)ib.spare_kcs[i], 2, empty_pair, 1);
+        }
     }
     for (int i = 0; i < MAX_XIM_CLIENTS; i++) {
         if (ib.clients[i].active) destroy_client(&ib, &ib.clients[i]);

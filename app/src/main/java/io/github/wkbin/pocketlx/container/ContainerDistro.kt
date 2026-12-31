@@ -25,7 +25,7 @@ enum class ContainerDistro(
         displayName = "Debian",
         defaultVersion = "12 Bookworm",
         accentColorHex = 0xFFF43F5E,
-        supportsOnlineDownload = false,
+        supportsOnlineDownload = true,
         defaultDesktop = DesktopEnvironment.XFCE
     ),
     DEEPIN(
@@ -41,6 +41,14 @@ enum class ContainerDistro(
         displayName = "Alpine Linux",
         defaultVersion = "3.21.3",
         accentColorHex = 0xFF22D3EE,
+        supportsOnlineDownload = true,
+        defaultDesktop = DesktopEnvironment.NONE
+    ),
+    ARCH(
+        id = "arch",
+        displayName = "Arch Linux",
+        defaultVersion = "Rolling",
+        accentColorHex = 0xFF1793D1,
         supportsOnlineDownload = true,
         defaultDesktop = DesktopEnvironment.NONE
     ),

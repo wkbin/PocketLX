@@ -1,4 +1,4 @@
-name: Golden Rootfs (Ubuntu 24.04 Multi-Arch XFCE & KDE)
+name: Golden Rootfs (Ubuntu 24.04 & Debian 12 Multi-Arch)
 
 on:
   workflow_dispatch:
@@ -13,6 +13,7 @@ on:
       - main
     paths:
       - 'rootfs/ubuntu-noble/**'
+      - 'rootfs/debian-bookworm/**'
       - '.github/workflows/golden-rootfs.yml'
     tags:
       - 'golden-*'
@@ -26,22 +27,46 @@ concurrency:
 
 jobs:
   build-golden-rootfs:
-    name: Build Ubuntu 24.04 ${{ matrix.desktop }} (${{ matrix.arch }}) Golden Rootfs
+    name: Build ${{ matrix.slug }} ${{ matrix.desktop }} (${{ matrix.arch }}) Golden Rootfs
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: arm64
+          - distro: ubuntu
+            slug: ubuntu-24.04
+            script: rootfs/ubuntu-noble/build_golden_rootfs.sh
+            arch: arm64
             desktop: xfce
             runner: ubuntu-24.04-arm
-          - arch: amd64
+          - distro: ubuntu
+            slug: ubuntu-24.04
+            script: rootfs/ubuntu-noble/build_golden_rootfs.sh
+            arch: amd64
             desktop: xfce
             runner: ubuntu-latest
-          - arch: arm64
+          - distro: ubuntu
+            slug: ubuntu-24.04
+            script: rootfs/ubuntu-noble/build_golden_rootfs.sh
+            arch: arm64
             desktop: kde
             runner: ubuntu-24.04-arm
-          - arch: amd64
+          - distro: ubuntu
+            slug: ubuntu-24.04
+            script: rootfs/ubuntu-noble/build_golden_rootfs.sh
+            arch: amd64
             desktop: kde
+            runner: ubuntu-latest
+          - distro: debian
+            slug: debian-12
+            script: rootfs/debian-bookworm/build_golden_rootfs.sh
+            arch: arm64
+            desktop: xfce
+            runner: ubuntu-24.04-arm
+          - distro: debian
+            slug: debian-12
+            script: rootfs/debian-bookworm/build_golden_rootfs.sh
+            arch: amd64
+            desktop: xfce
             runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -76,7 +101,7 @@ jobs:
             libxcb1-dev \
             libwayland-dev
 
-      - name: Build Ubuntu 24.04 ${{ matrix.desktop }} (${{ matrix.arch }}) rootfs
+      - name: Build ${{ matrix.slug }} ${{ matrix.desktop }} (${{ matrix.arch }}) rootfs
         env:
           OUT_DIR: ${{ github.workspace }}/build/golden-rootfs
           GIT_SHA: ${{ github.sha }}
@@ -85,33 +110,34 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT_DIR"
-          sudo --preserve-env=OUT_DIR,GIT_SHA,TARGET_ARCH,TARGET_DESKTOP bash rootfs/ubuntu-noble/build_golden_rootfs.sh
+          sudo --preserve-env=OUT_DIR,GIT_SHA,TARGET_ARCH,TARGET_DESKTOP bash "${{ matrix.script }}"
 
       - name: Verify archive, checksum, and manifest integrity
         working-directory: ${{ github.workspace }}/build/golden-rootfs
         run: |
           set -euo pipefail
+          SLUG="${{ matrix.slug }}"
           ARCH="${{ matrix.arch }}"
           DESKTOP="${{ matrix.desktop }}"
           ls -lh
-          test -s "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst"
-          test -s "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst.sha256"
-          test -s "ubuntu-24.04-${DESKTOP}-${ARCH}.manifest.json"
-          if [ "$ARCH" = "arm64" ] && [ "$DESKTOP" = "xfce" ]; then
+          test -s "${SLUG}-${DESKTOP}-${ARCH}.tar.zst"
+          test -s "${SLUG}-${DESKTOP}-${ARCH}.tar.zst.sha256"
+          test -s "${SLUG}-${DESKTOP}-${ARCH}.manifest.json"
+          if [ "$SLUG" = "ubuntu-24.04" ] && [ "$ARCH" = "arm64" ] && [ "$DESKTOP" = "xfce" ]; then
             test -s manifest.json
             jq . manifest.json
           fi
-          zstd -t "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst"
-          sha256sum -c "ubuntu-24.04-${DESKTOP}-${ARCH}.tar.zst.sha256"
-          jq . "ubuntu-24.04-${DESKTOP}-${ARCH}.manifest.json"
+          zstd -t "${SLUG}-${DESKTOP}-${ARCH}.tar.zst"
+          sha256sum -c "${SLUG}-${DESKTOP}-${ARCH}.tar.zst.sha256"
+          jq . "${SLUG}-${DESKTOP}-${ARCH}.manifest.json"
 
       - name: Upload Golden Rootfs workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-24.04-${{ matrix.desktop }}-${{ matrix.arch }}
+          name: golden-${{ matrix.slug }}-${{ matrix.desktop }}-${{ matrix.arch }}
           path: |
-            build/golden-rootfs/ubuntu-24.04-${{ matrix.desktop }}-${{ matrix.arch }}.tar.zst
-            build/golden-rootfs/ubuntu-24.04-${{ matrix.desktop }}-${{ matrix.arch }}.tar.zst.sha256
+            build/golden-rootfs/${{ matrix.slug }}-${{ matrix.desktop }}-${{ matrix.arch }}.tar.zst
+            build/golden-rootfs/${{ matrix.slug }}-${{ matrix.desktop }}-${{ matrix.arch }}.tar.zst.sha256
             build/golden-rootfs/*manifest.json
           if-no-files-found: error
           retention-days: 30
@@ -127,7 +153,7 @@ jobs:
       - name: Download Golden Rootfs artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: ubuntu-24.04-*
+          pattern: 'golden-*'
           path: release-assets
           merge-multiple: true
 
@@ -143,6 +169,12 @@ jobs:
               test -s "ubuntu-24.04-${desktop}-${arch}.manifest.json"
               sha256sum -c "ubuntu-24.04-${desktop}-${arch}.tar.zst.sha256"
             done
+          done
+          for arch in arm64 amd64; do
+            test -s "debian-12-xfce-${arch}.tar.zst"
+            test -s "debian-12-xfce-${arch}.tar.zst.sha256"
+            test -s "debian-12-xfce-${arch}.manifest.json"
+            sha256sum -c "debian-12-xfce-${arch}.tar.zst.sha256"
           done
           test -s manifest.json
 
@@ -167,6 +199,12 @@ jobs:
             release-assets/ubuntu-24.04-kde-amd64.tar.zst
             release-assets/ubuntu-24.04-kde-amd64.tar.zst.sha256
             release-assets/ubuntu-24.04-kde-amd64.manifest.json
+            release-assets/debian-12-xfce-arm64.tar.zst
+            release-assets/debian-12-xfce-arm64.tar.zst.sha256
+            release-assets/debian-12-xfce-arm64.manifest.json
+            release-assets/debian-12-xfce-amd64.tar.zst
+            release-assets/debian-12-xfce-amd64.tar.zst.sha256
+            release-assets/debian-12-xfce-amd64.manifest.json
             release-assets/manifest.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

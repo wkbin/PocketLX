@@ -142,6 +142,50 @@ data class AptMirrorPreset(
         GuestArch.AMD64 -> amd64Uri
     }
 
+    fun debianUri(): String = when (id) {
+        "tuna" -> "https://mirrors.tuna.tsinghua.edu.cn/debian"
+        "ustc" -> "https://mirrors.ustc.edu.cn/debian"
+        "aliyun" -> "https://mirrors.aliyun.com/debian"
+        else -> "https://deb.debian.org/debian"
+    }
+
+    fun debianSecurityUri(): String = when (id) {
+        "tuna" -> "https://mirrors.tuna.tsinghua.edu.cn/debian-security"
+        "ustc" -> "https://mirrors.ustc.edu.cn/debian-security"
+        "aliyun" -> "https://mirrors.aliyun.com/debian-security"
+        else -> "https://deb.debian.org/debian-security"
+    }
+
+    fun archMirrorUrl(arch: GuestArch = GuestArch.host()): String = when (arch) {
+        GuestArch.ARM64 -> when (id) {
+            "tuna" -> "https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/\$arch/\$repo"
+            "ustc" -> "https://mirrors.ustc.edu.cn/archlinuxarm/\$arch/\$repo"
+            "aliyun" -> "https://mirrors.aliyun.com/archlinuxarm/\$arch/\$repo"
+            else -> "http://mirror.archlinuxarm.org/\$arch/\$repo"
+        }
+        GuestArch.AMD64 -> when (id) {
+            "tuna" -> "https://mirrors.tuna.tsinghua.edu.cn/archlinux/\$repo/os/\$arch"
+            "ustc" -> "https://mirrors.ustc.edu.cn/archlinux/\$repo/os/\$arch"
+            "aliyun" -> "https://mirrors.aliyun.com/archlinux/\$repo/os/\$arch"
+            else -> "https://geo.mirror.pkgbuild.com/\$repo/os/\$arch"
+        }
+    }
+
+    fun archBootstrapUrl(arch: GuestArch = GuestArch.host()): String = when (arch) {
+        GuestArch.ARM64 -> when (id) {
+            "tuna" -> "https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz"
+            "ustc" -> "https://mirrors.ustc.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz"
+            "aliyun" -> "https://mirrors.aliyun.com/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz"
+            else -> "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+        }
+        GuestArch.AMD64 -> when (id) {
+            "tuna" -> "https://mirrors.tuna.tsinghua.edu.cn/archlinux/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
+            "ustc" -> "https://mirrors.ustc.edu.cn/archlinux/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
+            "aliyun" -> "https://mirrors.aliyun.com/archlinux/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
+            else -> "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
+        }
+    }
+
     companion object {
         private fun deriveAmd64Uri(arm64Uri: String): String {
             return arm64Uri
@@ -179,6 +223,38 @@ object MirrorConfig {
         arch: GuestArch = GuestArch.host(),
         desktop: DesktopEnvironment = DesktopEnvironment.XFCE
     ): String = "ubuntu-24.04-${desktop.archiveSlug}-${arch.debianArch}.manifest.json"
+
+    fun debianArchiveFilename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = "debian-12-${desktop.archiveSlug}-${arch.debianArch}.tar.zst"
+
+    fun debianSha256Filename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = "${debianArchiveFilename(arch, desktop)}.sha256"
+
+    fun debianManifestFilename(
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = "debian-12-${desktop.archiveSlug}-${arch.debianArch}.manifest.json"
+
+    fun archBootstrapFilename(arch: GuestArch = GuestArch.host()): String = when (arch) {
+        GuestArch.ARM64 -> "ArchLinuxARM-aarch64-latest.tar.gz"
+        GuestArch.AMD64 -> "archlinux-bootstrap-x86_64.tar.zst"
+    }
+
+    fun archBootstrapUrls(
+        arch: GuestArch = GuestArch.host(),
+        preferredMirror: AptMirrorPreset = DEFAULT_APT_MIRROR
+    ): List<String> {
+        val ordered = LinkedHashSet<String>()
+        ordered.add(preferredMirror.archBootstrapUrl(arch))
+        for (preset in DEFAULT_APT_MIRRORS) {
+            ordered.add(preset.archBootstrapUrl(arch))
+        }
+        return ordered.toList()
+    }
 
     const val GITHUB_RELEASE_BASE_URL =
         "https://github.com/wkbin/PocketLX/releases/download/$GITHUB_RELEASE_TAG"
@@ -327,6 +403,68 @@ object MirrorConfig {
             return "$parent/${manifestFilename(arch, desktop)}"
         }
         return "$trimmed/${manifestFilename(arch, desktop)}"
+    }
+
+    fun buildDebianArchiveUrl(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = buildDebianArchiveUrl(preset.baseUrl, arch, desktop)
+
+    fun buildDebianArchiveUrl(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String {
+        val trimmed = baseOrFullUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
+            return trimmed
+        }
+        return "$trimmed/${debianArchiveFilename(arch, desktop)}"
+    }
+
+    fun buildDebianSha256Url(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = buildDebianSha256Url(preset.baseUrl, arch, desktop)
+
+    fun buildDebianSha256Url(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String {
+        val trimmed = baseOrFullUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.endsWith(".sha256", ignoreCase = true)) {
+            return trimmed
+        }
+        if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
+            return "$trimmed.sha256"
+        }
+        return "$trimmed/${debianSha256Filename(arch, desktop)}"
+    }
+
+    fun buildDebianManifestUrl(
+        preset: MirrorPreset,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String = buildDebianManifestUrl(preset.baseUrl, arch, desktop)
+
+    fun buildDebianManifestUrl(
+        baseOrFullUrl: String,
+        arch: GuestArch = GuestArch.host(),
+        desktop: DesktopEnvironment = DesktopEnvironment.XFCE
+    ): String {
+        val trimmed = baseOrFullUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.endsWith(".tar.zst", ignoreCase = true)) {
+            val slash = trimmed.lastIndexOf('/')
+            val parent = if (slash > 0) trimmed.substring(0, slash) else trimmed
+            return "$parent/${debianManifestFilename(arch, desktop)}"
+        }
+        return "$trimmed/${debianManifestFilename(arch, desktop)}"
     }
 
     fun probeMirrors(

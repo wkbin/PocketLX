@@ -44,6 +44,14 @@ object LinuxAppCatalog {
 
     private val ALPINE_DISTROS = setOf(ContainerDistro.ALPINE)
 
+    private val ARCH_DISTROS = setOf(ContainerDistro.ARCH)
+
+    private const val PACMAN_PREFIX =
+        "(/usr/local/bin/pocketlx-arch-init || true) && pacman -Sy --noconfirm --needed "
+
+    private const val PACMAN_REMOVE_PREFIX =
+        "pacman -Rns --noconfirm "
+
     private const val APT_PREFIX =
         "DEBIAN_FRONTEND=noninteractive apt-get update -o APT::Sandbox::User=root && " +
             "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o APT::Sandbox::User=root "
@@ -72,11 +80,51 @@ object LinuxAppCatalog {
                 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/packages.microsoft.gpg] https://packages.microsoft.com/repos/code stable main" > /etc/apt/sources.list.d/vscode.list
                 apt-get update -o APT::Sandbox::User=root
                 apt-get install -y -o APT::Sandbox::User=root code
-                for f in /usr/share/applications/code.desktop /usr/share/applications/code-url-handler.desktop; do
+                cat <<'EOF' > /usr/local/bin/pocketlx-code
+                #!/bin/sh
+                mkdir -p /root/.vscode-data
+                unset ELECTRON_RUN_AS_NODE WAYLAND_DISPLAY VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_KOPPER_DRI2 XMODIFIERS
+                export ELECTRON_DISABLE_SANDBOX=1
+                export ELECTRON_OZONE_PLATFORM_HINT=x11
+                export GTK_IM_MODULE=gtk-im-context-simple
+                export LIBGL_ALWAYS_SOFTWARE=1
+                if [ ! -t 2 ]; then
+                    exec /usr/share/code/code \
+                        --no-sandbox \
+                        --disable-chromium-sandbox \
+                        --disable-gpu-sandbox \
+                        --disable-gpu \
+                        --disable-gpu-compositing \
+                        --disable-dev-shm-usage \
+                        --ozone-platform=x11 \
+                        --password-store=basic \
+                        --user-data-dir=/root/.vscode-data \
+                        "${'$'}@" >/tmp/pocketlx_vscode.log 2>&1
+                fi
+                exec /usr/share/code/code \
+                    --no-sandbox \
+                    --disable-chromium-sandbox \
+                    --disable-gpu-sandbox \
+                    --disable-gpu \
+                    --disable-gpu-compositing \
+                    --disable-dev-shm-usage \
+                    --ozone-platform=x11 \
+                    --password-store=basic \
+                    --user-data-dir=/root/.vscode-data \
+                    "${'$'}@"
+                EOF
+                chmod 755 /usr/local/bin/pocketlx-code
+                cp /usr/local/bin/pocketlx-code /usr/local/bin/code
+                chmod 755 /usr/local/bin/code
+                for f in /usr/share/applications/code.desktop /usr/share/applications/code-url-handler.desktop /usr/share/applications/com.microsoft.VSCode.desktop /usr/share/applications/com.microsoft.VSCode.UrlHandler.desktop; do
                     if [ -f "${'$'}f" ]; then
-                        sed -i 's|Exec=/usr/share/code/code|Exec=/usr/share/code/code --no-sandbox --disable-gpu-sandbox|g' "${'$'}f"
+                        sed -i -E 's|^Exec=("?/usr/share/code/code"?|"?/usr/bin/code"?)( --no-sandbox| --disable-chromium-sandbox| --no-zygote| --disable-gpu-sandbox| --disable-gpu| --disable-gpu-compositing| --disable-dev-shm-usage| --ozone-platform=x11| --password-store=basic| --user-data-dir=/root/\.vscode-data)*|Exec=/usr/local/bin/pocketlx-code|g' "${'$'}f"
                     fi
                 done
+                rm -f /root/.cache/ksycoca5_*
+                if command -v kbuildsycoca5 >/dev/null 2>&1; then
+                    kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+                fi
                 echo "VS Code installed successfully."
             """.trimIndent(),
             uninstallCommand = "${APT_REMOVE_PREFIX}code",
@@ -262,6 +310,91 @@ object LinuxAppCatalog {
             checkBinaryPaths = listOf("usr/bin/htop", "usr/bin/tmux"),
             installCommand = "apk add --no-cache htop tmux vim curl openssh-client",
             uninstallCommand = "apk del htop tmux vim"
+        ),
+        // Arch Linux presets (rolling release via pacman)
+        LinuxAppSpec(
+            id = "arch-python",
+            nameZh = "Python 3 & pip",
+            nameEn = "Python 3 & pip",
+            descZh = "Arch 最新滚动版 Python 3 与 pip",
+            descEn = "Rolling Python 3 and pip via pacman",
+            category = AppCategory.DEV,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf("usr/bin/python3", "usr/bin/pip"),
+            installCommand = "${PACMAN_PREFIX}python python-pip",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}python-pip python"
+        ),
+        LinuxAppSpec(
+            id = "arch-node",
+            nameZh = "Node.js & npm",
+            nameEn = "Node.js & npm",
+            descZh = "Arch 最新滚动版 Node.js 与 npm 包管理器",
+            descEn = "Rolling Node.js and npm via pacman",
+            category = AppCategory.DEV,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf("usr/bin/node"),
+            installCommand = "${PACMAN_PREFIX}nodejs npm",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}nodejs npm"
+        ),
+        LinuxAppSpec(
+            id = "arch-build",
+            nameZh = "Git 与 C/C++ 构建套装",
+            nameEn = "Git & C/C++ Toolchain",
+            descZh = "git、base-devel、cmake 与 pkgconf",
+            descEn = "git, base-devel, cmake, and pkgconf",
+            category = AppCategory.DEV,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf("usr/bin/gcc", "usr/bin/cmake"),
+            installCommand = "${PACMAN_PREFIX}git base-devel cmake pkgconf",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}cmake base-devel"
+        ),
+        LinuxAppSpec(
+            id = "arch-golang",
+            nameZh = "Go 语言工具链",
+            nameEn = "Go Toolchain",
+            descZh = "Arch 最新滚动版 Go 编译器与标准工具集",
+            descEn = "Rolling Go compiler and standard tools via pacman",
+            category = AppCategory.DEV,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf("usr/bin/go"),
+            installCommand = "${PACMAN_PREFIX}go",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}go"
+        ),
+        LinuxAppSpec(
+            id = "arch-rust",
+            nameZh = "Rust 工具链",
+            nameEn = "Rust Toolchain",
+            descZh = "Arch 最新滚动版 rustc 与 Cargo",
+            descEn = "Rolling rustc and Cargo via pacman",
+            category = AppCategory.DEV,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf("usr/bin/rustc"),
+            installCommand = "${PACMAN_PREFIX}rust",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}rust"
+        ),
+        LinuxAppSpec(
+            id = "arch-cli",
+            nameZh = "常用终端效率套装",
+            nameEn = "Essential CLI Tools",
+            descZh = "htop、tmux、vim、neovim、curl、wget、unzip、p7zip 与 openssh",
+            descEn = "htop, tmux, vim, neovim, curl, wget, unzip, 7-Zip, and OpenSSH",
+            category = AppCategory.CHINESE_SYSTEM,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf("usr/bin/htop", "usr/bin/tmux"),
+            installCommand = "${PACMAN_PREFIX}htop tmux vim neovim curl wget unzip p7zip openssh",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}htop tmux neovim p7zip"
+        ),
+        LinuxAppSpec(
+            id = "arch-xfce",
+            nameZh = "XFCE4 桌面环境（实验）",
+            nameEn = "XFCE4 Desktop (Experimental)",
+            descZh = "安装 xorg-xwayland、xfce4、dbus 与中文字体",
+            descEn = "Install xorg-xwayland, xfce4, dbus, and CJK fonts",
+            category = AppCategory.CHINESE_SYSTEM,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf("usr/bin/startxfce4"),
+            installCommand = "${PACMAN_PREFIX}xorg-xwayland xfce4 xfce4-terminal dbus noto-fonts-cjk",
+            uninstallCommand = "${PACMAN_REMOVE_PREFIX}xfce4 xfce4-terminal"
         )
     )
 

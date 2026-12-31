@@ -18,6 +18,7 @@ export HOME="${HOME:-/root}"
 export USER="${USER:-root}"
 export LOGNAME="${LOGNAME:-$USER}"
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+export SHELL="${SHELL:-$(command -v bash 2>/dev/null || echo /bin/sh)}"
 
 # Locale & CJK defaults
 export LANG="${LANG:-zh_CN.UTF-8}"
@@ -161,7 +162,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-log_msg "Starting session (XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY VK_ICD_FILENAMES=$VK_ICD_FILENAMES GALLIUM_DRIVER=$GALLIUM_DRIVER)"
+log_msg "Starting session (XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-} DISPLAY=${DISPLAY:-} POCKETLX_GPU_MODE=${POCKETLX_GPU_MODE:-} VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-none} GALLIUM_DRIVER=${GALLIUM_DRIVER:-})"
 
 sync_runtime_symlinks() {
     local sock

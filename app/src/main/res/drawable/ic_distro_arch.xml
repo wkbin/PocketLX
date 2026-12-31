@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Arch Linux blue circular badge -->
+    <path
+        android:fillColor="#1793D1"
+        android:pathData="M24,2A22,22 0 1,1 23.99,2Z" />
+    <!-- Iconic Arch Linux 'A' peak silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,9.5C22.8,12.5 21.8,14.6 20.2,17.7C21.3,18.9 22.5,19.9 24.1,21.1C22.4,20.3 20.8,19.5 19.6,18.6C17.2,23.3 14.3,28.8 11.2,35.6C14.7,33.6 17.8,32.5 20.8,32.1C20.5,31.2 20.4,30.2 20.4,29.1C20.5,26.1 22.1,23.8 24.1,23.9C26.1,24.1 27.6,26.5 27.5,29.5C27.5,30.4 27.3,31.3 27.1,32.1C30.2,32.5 33.4,33.6 36.8,35.6C35.8,33.6 34.9,31.8 34,30.1C32.7,29.1 31.3,27.8 28.9,26.7C30.5,27.1 31.8,27.6 33,28.2C29.4,21.1 26.8,16.5 24,9.5Z" />
+</vector>
