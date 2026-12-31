@@ -39,6 +39,8 @@ import io.github.wkbin.pocketlx.R
 import io.github.wkbin.pocketlx.RootfsManager
 import io.github.wkbin.pocketlx.apps.AppCenterActivity
 import io.github.wkbin.pocketlx.desktop.DesktopActivity
+import io.github.wkbin.pocketlx.devserver.DevServerActivity
+import io.github.wkbin.pocketlx.devserver.DevServerHelper
 import io.github.wkbin.pocketlx.display.DesktopResolutionScaler
 import io.github.wkbin.pocketlx.display.GpuDiagnostics
 import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
@@ -130,6 +132,8 @@ class ContainerDetailActivity : AppCompatActivity() {
     private lateinit var rowDetailLogs: LinearLayout
     private lateinit var tvDetailLogsSub: TextView
     private lateinit var rowDetailShell: LinearLayout
+    private lateinit var rowDetailDevServer: LinearLayout
+    private lateinit var tvDetailDevServerValue: TextView
     private lateinit var rowDetailMonitor: LinearLayout
     private lateinit var rowDetailStorage: LinearLayout
     private lateinit var tvDetailStorageValue: TextView
@@ -255,6 +259,8 @@ class ContainerDetailActivity : AppCompatActivity() {
         rowDetailLogs = findViewById(R.id.rowDetailLogs)
         tvDetailLogsSub = findViewById(R.id.tvDetailLogsSub)
         rowDetailShell = findViewById(R.id.rowDetailShell)
+        rowDetailDevServer = findViewById(R.id.rowDetailDevServer)
+        tvDetailDevServerValue = findViewById(R.id.tvDetailDevServerValue)
         rowDetailMonitor = findViewById(R.id.rowDetailMonitor)
         rowDetailStorage = findViewById(R.id.rowDetailStorage)
         tvDetailStorageValue = findViewById(R.id.tvDetailStorageValue)
@@ -335,6 +341,13 @@ class ContainerDetailActivity : AppCompatActivity() {
         rowDetailShortcuts.setOnClickListener { showShortcutsDialog() }
         rowDetailLogs.setOnClickListener { exportAndPreviewLogs() }
         rowDetailShell.setOnClickListener { openRootShell() }
+        rowDetailDevServer.setOnClickListener {
+            startActivity(
+                Intent(this, DevServerActivity::class.java).apply {
+                    putExtra(DevServerActivity.EXTRA_CONTAINER_ID, containerId)
+                }
+            )
+        }
         rowDetailMonitor.setOnClickListener {
             val c = container ?: return@setOnClickListener
             ContainerMonitorDialog.show(
@@ -400,6 +413,25 @@ class ContainerDetailActivity : AppCompatActivity() {
         tvDetailServicesValue.setTextColor(
             ContextCompat.getColor(this, if (headlessRunning) R.color.accent_green else R.color.text_secondary)
         )
+
+        val sshManaged = DevServerHelper.hasManagedService(c.startupCommands, DevServerHelper.SSH_MARKER)
+        val csManaged = DevServerHelper.hasManagedService(c.startupCommands, DevServerHelper.CODE_SERVER_MARKER)
+        if (headlessRunning) {
+            val lanIp = runCatching { DevServerHelper.detectLanAddresses().primaryLanIp }.getOrNull() ?: "127.0.0.1"
+            val parts = mutableListOf<String>()
+            if (sshManaged) {
+                parts.add("SSH :${DevServerHelper.extractManagedPort(c.startupCommands, DevServerHelper.SSH_MARKER, DevServerHelper.DEFAULT_SSH_PORT)}")
+            }
+            if (csManaged) {
+                parts.add("code-server :${DevServerHelper.extractManagedPort(c.startupCommands, DevServerHelper.CODE_SERVER_MARKER, DevServerHelper.DEFAULT_CODE_SERVER_PORT)}")
+            }
+            parts.add(lanIp)
+            tvDetailDevServerValue.text = parts.joinToString(" · ")
+            tvDetailDevServerValue.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
+        } else {
+            tvDetailDevServerValue.text = getString(R.string.detail_row_dev_server_sub)
+            tvDetailDevServerValue.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        }
 
         val hasDesktop = c.hasDesktop()
         rowDetailGpu.visibility = if (hasDesktop) View.VISIBLE else View.GONE

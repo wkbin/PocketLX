@@ -450,4 +450,78 @@
     <string name="detail_display_action_orientation">Default orientation</string>
     <string name="detail_orientation_dialog_title">Default Screen Orientation</string>
     <string name="detail_orientation_saved">Default orientation set to %1$s</string>
+    <string name="detail_row_dev_server">Dev Server</string>
+    <string name="detail_row_dev_server_sub">1-tap SSH · code-server · LAN ports</string>
+
+    <string name="devserver_title">Dev Server</string>
+    <string name="devserver_refresh">Refresh</string>
+    <string name="devserver_lan_ip_label">Device LAN IP</string>
+    <string name="devserver_lan_ip_none">No LAN interface detected; local 127.0.0.1 only</string>
+    <string name="devserver_lan_summary_extra">%1$s · Others: %2$s</string>
+    <string name="devserver_keepalive_active">Keep-alive active</string>
+    <string name="devserver_keepalive_desktop">Desktop running</string>
+    <string name="devserver_keepalive_idle">Background idle</string>
+    <string name="devserver_copy_ip">Copy IP</string>
+    <string name="devserver_service_logs">Service Logs</string>
+    <string name="devserver_logs_cleared">Service logs cleared</string>
+    <string name="devserver_copied">Copied: %1$s</string>
+    <string name="devserver_copied_generic">Copied to clipboard</string>
+    <string name="devserver_copy_cmd">Copy Cmd</string>
+    <string name="devserver_copy_short">Copy</string>
+    <string name="devserver_open">Open</string>
+    <string name="devserver_stop_short">Stop</string>
+
+    <string name="devserver_ssh_title">SSH Remote Shell</string>
+    <string name="devserver_ssh_subtitle">Dropbear lightweight server (rootless-safe)</string>
+    <string name="devserver_ssh_default_pwd_hint">Default initial password: pocketlx (change it after setup)</string>
+    <string name="devserver_ssh_start">Start SSH</string>
+    <string name="devserver_ssh_stop">Stop SSH</string>
+    <string name="devserver_ssh_install_start">Install &amp; Start SSH</string>
+    <string name="devserver_ssh_installing_title">Installing SSH Server (Dropbear)</string>
+    <string name="devserver_ssh_started_toast">SSH server started in background</string>
+    <string name="devserver_ssh_stopped_toast">SSH server stopped</string>
+    <string name="devserver_ssh_port">Port</string>
+    <string name="devserver_ssh_password">Password</string>
+    <string name="devserver_ssh_pubkey">Add Key</string>
+    <string name="devserver_ssh_port_dialog_title">SSH Port</string>
+    <string name="devserver_ssh_password_dialog_title">Change root Password</string>
+    <string name="devserver_ssh_pwd_hint">Enter new password</string>
+    <string name="devserver_ssh_pubkey_dialog_title">Add SSH Public Key</string>
+    <string name="devserver_invalid_port">Enter a valid port (1024–65535)</string>
+    <string name="devserver_port_updated">Port updated to %1$d</string>
+    <string name="devserver_empty_password">Password cannot be empty</string>
+    <string name="devserver_pwd_updated">root password updated</string>
+    <string name="devserver_invalid_pubkey">Paste a valid SSH public key (starts with ssh- or ecdsa-)</string>
+    <string name="devserver_pubkey_added">Key added to /root/.ssh/authorized_keys</string>
+    <string name="devserver_cmd_failed">Command execution failed</string>
+
+    <string name="devserver_code_title">code-server</string>
+    <string name="devserver_code_subtitle">Browser-based VS Code server</string>
+    <string name="devserver_code_start">Start</string>
+    <string name="devserver_code_install_start">Install &amp; Start</string>
+    <string name="devserver_code_installing_title">Installing code-server</string>
+    <string name="devserver_code_started_toast">code-server started in background</string>
+    <string name="devserver_code_stopped_toast">code-server stopped</string>
+    <string name="devserver_code_auth_none">Passwordless mode — recommended only on trusted LANs</string>
+    <string name="devserver_code_auth_pwd">Password authentication enabled</string>
+    <string name="devserver_code_alpine_unsupported">Official code-server requires glibc and is not supported on Alpine (musl)</string>
+    <string name="devserver_code_config">Port &amp; Password</string>
+    <string name="devserver_code_pwd_label">Access password (blank = no auth)</string>
+    <string name="devserver_code_pwd_hint">Leave blank for --auth none</string>
+    <string name="devserver_code_config_saved">code-server settings saved</string>
+    <string name="devserver_open_browser_failed">Unable to open browser</string>
+
+    <string name="devserver_status_running_port">Running :%1$d</string>
+    <string name="devserver_status_stopped">Stopped</string>
+    <string name="devserver_status_not_installed">Not installed</string>
+    <string name="devserver_status_unsupported">Unsupported</string>
+
+    <string name="devserver_ports_title">LAN Listening Ports</string>
+    <string name="devserver_ports_scanning">Scanning listening ports…</string>
+    <string name="devserver_ports_count">%1$d active port(s) · auto-refreshes every 3s</string>
+    <string name="devserver_ports_count_zero">No active dev ports detected</string>
+    <string name="devserver_ports_empty">No listening dev ports detected. Start SSH, code-server, or a web server inside the container to see it here.</string>
+    <string name="devserver_add_port">Probe Port</string>
+    <string name="devserver_add_port_dialog_title">Add Custom Probe Port</string>
+    <string name="devserver_remove_port_confirm">Remove this port from the custom probe list?</string>
 </resources>

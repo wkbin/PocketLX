@@ -2,6 +2,7 @@ package io.github.wkbin.pocketlx.container
 
 import android.content.Context
 import io.github.wkbin.pocketlx.PocketLxSession
+import io.github.wkbin.pocketlx.devserver.DevServerHelper
 import io.github.wkbin.pocketlx.network.ContainerNetworkConfigHelper
 import io.github.wkbin.pocketlx.root.RootEngineManager
 import io.github.wkbin.pocketlx.storage.SharedStorageHelper
@@ -29,17 +30,17 @@ object HeadlessServiceManager {
     val PRESETS: List<ServiceCommandPreset> = listOf(
         ServiceCommandPreset(
             id = "openssh",
-            titleZh = "OpenSSH 服务 (端口 2222)",
-            titleEn = "OpenSSH Server (port 2222)",
-            command = "mkdir -p /run/sshd && ([ -f /etc/ssh/ssh_host_rsa_key ] || ssh-keygen -A) && exec /usr/sbin/sshd -D -p 2222",
-            hintZh = "需容器内已安装 openssh-server",
-            hintEn = "Requires openssh-server inside container"
+            titleZh = "SSH 服务 (Dropbear :2222)",
+            titleEn = "SSH Server (Dropbear :2222)",
+            command = DevServerHelper.buildSshStartCommand(DevServerHelper.DEFAULT_SSH_PORT),
+            hintZh = "免 Root 兼容，可在「随身开发机」一键安装",
+            hintEn = "Rootless-compatible; 1-tap install in Dev Server"
         ),
         ServiceCommandPreset(
             id = "code_server",
             titleZh = "code-server (VS Code Web :8080)",
             titleEn = "code-server (VS Code Web :8080)",
-            command = "code-server --bind-addr 0.0.0.0:8080 --auth none",
+            command = DevServerHelper.buildCodeServerStartCommand(DevServerHelper.DEFAULT_CODE_SERVER_PORT, null),
             hintZh = "浏览器访问 http://127.0.0.1:8080",
             hintEn = "Open http://127.0.0.1:8080 in browser"
         ),
@@ -230,6 +231,23 @@ object HeadlessServiceManager {
         active?.session?.release()
         ContainerRuntimeManager.setHeadlessActive(containerId, false)
         ContainerKeepAliveService.refreshOrStop(context.applicationContext)
+    }
+
+    fun restartHeadless(
+        context: Context,
+        container: LinuxContainer,
+        rootfsDir: File,
+        loaderPath: String,
+        rootHelperPath: String
+    ): Boolean {
+        if (isRunning(container.id)) {
+            stopHeadless(context, container.id)
+            runCatching { Thread.sleep(220) }
+        }
+        if (container.startupCommands.isEmpty()) {
+            return true
+        }
+        return startHeadless(context, container, rootfsDir, loaderPath, rootHelperPath)
     }
 
     fun getLiveLog(containerId: String, rootfsDir: File? = null): String {

@@ -1,6 +1,7 @@
 package io.github.wkbin.pocketlx.apps
 
 import io.github.wkbin.pocketlx.container.ContainerDistro
+import io.github.wkbin.pocketlx.devserver.DevServerHelper
 import java.io.File
 
 enum class AppCategory {
@@ -118,7 +119,7 @@ object LinuxAppCatalog {
                 chmod 755 /usr/local/bin/code
                 for f in /usr/share/applications/code.desktop /usr/share/applications/code-url-handler.desktop /usr/share/applications/com.microsoft.VSCode.desktop /usr/share/applications/com.microsoft.VSCode.UrlHandler.desktop; do
                     if [ -f "${'$'}f" ]; then
-                        sed -i -E 's|^Exec=("?/usr/share/code/code"?|"?/usr/bin/code"?)( --no-sandbox| --disable-chromium-sandbox| --no-zygote| --disable-gpu-sandbox| --disable-gpu| --disable-gpu-compositing| --disable-dev-shm-usage| --ozone-platform=x11| --password-store=basic| --user-data-dir=/root/\.vscode-data)*|Exec=/usr/local/bin/pocketlx-code|g' "${'$'}f"
+                        sed -i -E 's#^Exec=("?/usr/share/code/code"?|"?/usr/bin/code"?)( --no-sandbox| --disable-chromium-sandbox| --no-zygote| --disable-gpu-sandbox| --disable-gpu| --disable-gpu-compositing| --disable-dev-shm-usage| --ozone-platform=x11| --password-store=basic| --user-data-dir=/root/\.vscode-data)*#Exec=/usr/local/bin/pocketlx-code#g' "${'$'}f"
                     fi
                 done
                 rm -f /root/.cache/ksycoca5_*
@@ -177,6 +178,22 @@ object LinuxAppCatalog {
             checkBinaryPaths = listOf("usr/bin/go"),
             installCommand = "${APT_PREFIX}golang",
             uninstallCommand = "${APT_REMOVE_PREFIX}golang"
+        ),
+        LinuxAppSpec(
+            id = "code-server",
+            nameZh = "code-server (VS Code 网页版)",
+            nameEn = "code-server (VS Code Web)",
+            descZh = "浏览器访问的 VS Code 开发服务，支持国内代理加速下载",
+            descEn = "Browser-based VS Code server with mirror-accelerated download",
+            category = AppCategory.DEV,
+            supportedDistros = DEB_DISTROS,
+            checkBinaryPaths = listOf(
+                "usr/bin/code-server",
+                "usr/local/bin/code-server",
+                "opt/code-server/bin/code-server"
+            ),
+            installCommand = DevServerHelper.buildCodeServerInstallCommand(ContainerDistro.UBUNTU),
+            uninstallCommand = "${APT_REMOVE_PREFIX}code-server || rm -rf /opt/code-server /usr/local/bin/code-server"
         ),
         LinuxAppSpec(
             id = "linuxqq",
@@ -244,7 +261,7 @@ object LinuxAppCatalog {
                 cp /usr/local/bin/pocketlx-qq /usr/local/bin/qq
                 chmod 755 /usr/local/bin/qq
                 if [ -f /usr/share/applications/qq.desktop ]; then
-                    sed -i -E 's|^Exec=("?/opt/QQ/qq"?|"?/usr/bin/qq"?|qq)( --no-sandbox| --disable-chromium-sandbox| --no-zygote| --disable-gpu-sandbox| --disable-gpu| --disable-gpu-compositing| --disable-dev-shm-usage| --ozone-platform=x11| --password-store=basic)*|Exec=/usr/local/bin/pocketlx-qq|g' /usr/share/applications/qq.desktop
+                    sed -i -E 's#^Exec=("?/opt/QQ/qq"?|"?/usr/bin/qq"?|qq)( --no-sandbox| --disable-chromium-sandbox| --no-zygote| --disable-gpu-sandbox| --disable-gpu| --disable-gpu-compositing| --disable-dev-shm-usage| --ozone-platform=x11| --password-store=basic)*#Exec=/usr/local/bin/pocketlx-qq#g' /usr/share/applications/qq.desktop
                 fi
                 rm -f /root/.cache/ksycoca5_*
                 if command -v kbuildsycoca5 >/dev/null 2>&1; then
@@ -307,7 +324,7 @@ object LinuxAppCatalog {
                 cp /usr/local/bin/pocketlx-wechat /usr/local/bin/wechat
                 chmod 755 /usr/local/bin/wechat
                 if [ -f /usr/share/applications/wechat.desktop ]; then
-                    sed -i -E 's|^Exec=("?/opt/wechat/wechat"?|"?/usr/bin/wechat"?|wechat)( --no-sandbox| --disable-gpu-sandbox| --disable-gpu| --disable-dev-shm-usage)*|Exec=/usr/local/bin/pocketlx-wechat|g' /usr/share/applications/wechat.desktop
+                    sed -i -E 's#^Exec=("?/opt/wechat/wechat"?|"?/usr/bin/wechat"?|wechat)( --no-sandbox| --disable-gpu-sandbox| --disable-gpu| --disable-dev-shm-usage)*#Exec=/usr/local/bin/pocketlx-wechat#g' /usr/share/applications/wechat.desktop
                 fi
                 rm -f /root/.cache/ksycoca5_*
                 if command -v kbuildsycoca5 >/dev/null 2>&1; then
@@ -511,6 +528,22 @@ object LinuxAppCatalog {
             checkBinaryPaths = listOf("usr/bin/rustc"),
             installCommand = "${PACMAN_PREFIX}rust",
             uninstallCommand = "${PACMAN_REMOVE_PREFIX}rust"
+        ),
+        LinuxAppSpec(
+            id = "arch-code-server",
+            nameZh = "code-server (VS Code 网页版)",
+            nameEn = "code-server (VS Code Web)",
+            descZh = "浏览器访问的 VS Code 开发服务，支持国内代理加速下载",
+            descEn = "Browser-based VS Code server with mirror-accelerated download",
+            category = AppCategory.DEV,
+            supportedDistros = ARCH_DISTROS,
+            checkBinaryPaths = listOf(
+                "usr/bin/code-server",
+                "usr/local/bin/code-server",
+                "opt/code-server/bin/code-server"
+            ),
+            installCommand = DevServerHelper.buildCodeServerInstallCommand(ContainerDistro.ARCH),
+            uninstallCommand = "rm -rf /opt/code-server /usr/local/bin/code-server"
         ),
         LinuxAppSpec(
             id = "arch-cli",

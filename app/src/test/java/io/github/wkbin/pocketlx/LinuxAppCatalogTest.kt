@@ -187,6 +187,12 @@ class LinuxAppCatalogTest {
         assertTrue(wechat.installCommand.contains("QT_QPA_PLATFORM=xcb"))
         assertTrue(wechat.installCommand.contains("QTWEBENGINE_DISABLE_SANDBOX=1"))
 
+        val vscode = LinuxAppCatalog.appsForDistro(ContainerDistro.UBUNTU).first { it.id == "vscode" }
+        for (spec in listOf(vscode, qq, wechat)) {
+            assertFalse("${spec.id} must not use '|' sed delimiter with ERE alternation", spec.installCommand.contains("sed -i -E 's|"))
+            assertTrue("${spec.id} should use '#' sed delimiter", spec.installCommand.contains("sed -i -E 's#"))
+        }
+
         val rootfs = tmp.newFolder("rootfs_qq_wechat")
         File(rootfs, "opt/QQ/qq").apply { parentFile?.mkdirs(); writeText("qqbin") }
         File(rootfs, "opt/wechat/wechat").apply { parentFile?.mkdirs(); writeText("wxbin") }
