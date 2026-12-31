@@ -17,7 +17,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -189,7 +191,16 @@ struct ClientSession {
     std::unordered_map<uint64_t, std::pair<VkCommandPool, VkCommandBuffer>> commandBuffers;
     std::unordered_map<uint64_t, VkFence> fences;
     std::unordered_map<uint64_t, uint64_t> fenceSubmitSeq;
+    struct EmulatedTimelinePending {
+        uint64_t value = 0;
+        std::shared_ptr<VkFence> fence;
+    };
+    struct EmulatedTimelineSemaphore {
+        uint64_t counter = 0;
+        std::vector<EmulatedTimelinePending> pending;
+    };
     std::unordered_map<uint64_t, VkSemaphore> semaphores;
+    std::unordered_map<uint64_t, EmulatedTimelineSemaphore> emulatedTimelines;
     std::unordered_map<uint64_t, uint64_t> timelineMaxSubmitted;
     std::unordered_map<uint64_t, std::vector<std::pair<uint64_t, uint64_t>>> timelineSubmitSeq;
     uint64_t submitSeqCounter = 0;
@@ -876,6 +887,49 @@ struct PocketLxGpuServer::Impl {
         if (cur < segEnd) copySlice(cur, segEnd);
     }
 
+    bool hasNativeTimelineSemaphore(VkDevice dev) {
+        const DeviceProcs procs = getDeviceProcs(dev);
+        return presenter.hasTimelineSemaphore() &&
+               procs.getSemaphoreCounterValue != nullptr &&
+               procs.waitSemaphores != nullptr &&
+               procs.signalSemaphore != nullptr;
+    }
+
+    static void retireEmulatedFence(VkDevice dev, std::shared_ptr<VkFence>& f) {
+        if (f && f.use_count() == 1 && *f != VK_NULL_HANDLE && dev != VK_NULL_HANDLE) {
+            vkDestroyFence(dev, *f, nullptr);
+            *f = VK_NULL_HANDLE;
+        }
+        f.reset();
+    }
+
+    uint64_t pollEmulatedTimeline(ClientSession& s, VkDevice dev, uint64_t sh) {
+        auto it = s.emulatedTimelines.find(sh);
+        if (it == s.emulatedTimelines.end()) return 0;
+        auto& tl = it->second;
+        size_t writeIdx = 0;
+        for (size_t i = 0; i < tl.pending.size(); ++i) {
+            auto& entry = tl.pending[i];
+            bool signaled = !entry.fence || *entry.fence == VK_NULL_HANDLE ||
+                            (dev != VK_NULL_HANDLE && vkGetFenceStatus(dev, *entry.fence) == VK_SUCCESS);
+            if (signaled) {
+                if (entry.value > tl.counter) tl.counter = entry.value;
+                retireEmulatedFence(dev, entry.fence);
+            } else {
+                if (writeIdx != i) tl.pending[writeIdx] = std::move(entry);
+                ++writeIdx;
+            }
+        }
+        tl.pending.resize(writeIdx);
+        return tl.counter;
+    }
+
+    void pollAllEmulatedTimelines(ClientSession& s, VkDevice dev) {
+        for (auto& kv : s.emulatedTimelines) {
+            pollEmulatedTimeline(s, dev, kv.first);
+        }
+    }
+
     uint64_t resolveCompletedSeqForTimeline(ClientSession& s, uint64_t semH, uint64_t completedVal) {
         auto it = s.timelineSubmitSeq.find(semH);
         if (it != s.timelineSubmitSeq.end()) {
@@ -973,6 +1027,11 @@ struct PocketLxGpuServer::Impl {
             for (auto& [_, qp] : s.queryPools) vkDestroyQueryPool(dev, qp, nullptr);
             for (auto& [_, ev] : s.events) vkDestroyEvent(dev, ev, nullptr);
             for (auto& [_, sem] : s.semaphores) vkDestroySemaphore(dev, sem, nullptr);
+            for (auto& [_, tl] : s.emulatedTimelines) {
+                for (auto& entry : tl.pending) {
+                    retireEmulatedFence(dev, entry.fence);
+                }
+            }
             for (auto& [_, f] : s.fences) vkDestroyFence(dev, f, nullptr);
             for (auto& [_, cp] : s.commandPools) vkDestroyCommandPool(dev, cp, nullptr);
             if (s.internalCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(dev, s.internalCmdPool, nullptr);
@@ -1012,6 +1071,7 @@ struct PocketLxGpuServer::Impl {
         s.queryPools.clear();
         s.events.clear();
         s.semaphores.clear();
+        s.emulatedTimelines.clear();
         s.timelineMaxSubmitted.clear();
         s.timelineSubmitSeq.clear();
         s.fences.clear();
@@ -2057,6 +2117,18 @@ struct PocketLxGpuServer::Impl {
                     rob2Ext.specVersion = 1;
                     exts.push_back(rob2Ext);
                 }
+                if (!alreadyAdded(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) {
+                    VkExtensionProperties tlExt{};
+                    std::strncpy(tlExt.extensionName, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
+                                 sizeof(tlExt.extensionName) - 1);
+                    tlExt.specVersion = 2;
+                    exts.push_back(tlExt);
+                    static std::atomic<bool> loggedTlEmul{false};
+                    if (!hasNativeTimelineSemaphore(dev) &&
+                        !loggedTlEmul.exchange(true, std::memory_order_relaxed)) {
+                        LOGI("Host Vulkan lacks native VK_KHR_timeline_semaphore; enabling host-side fence emulation for guest Zink");
+                    }
+                }
                 if (!alreadyAdded(VK_KHR_IMAGELESS_FRAMEBUFFER_EXTENSION_NAME) &&
                     presenter.hasImagelessFramebuffer()) {
                     VkExtensionProperties ilfExt{};
@@ -2107,6 +2179,7 @@ struct PocketLxGpuServer::Impl {
                     std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
                     res = vkDeviceWaitIdle(dev);
                 }
+                pollAllEmulatedTimelines(s, dev);
                 s.maxCompletedSubmitSeq = s.submitSeqCounter;
                 syncHostToShadow(s, UINT64_MAX);
                 return res;
@@ -2117,6 +2190,7 @@ struct PocketLxGpuServer::Impl {
                     std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
                     res = vkQueueWaitIdle(presenter.vkGraphicsQueue());
                 }
+                pollAllEmulatedTimelines(s, dev);
                 s.maxCompletedSubmitSeq = s.submitSeqCounter;
                 syncHostToShadow(s, UINT64_MAX);
                 return res;
@@ -3357,6 +3431,8 @@ struct PocketLxGpuServer::Impl {
                 std::vector<std::vector<uint64_t>> waitVals(submitCount), sigVals(submitCount);
                 std::vector<std::vector<VkCommandBuffer>> cmdBufLists(submitCount);
                 std::vector<VkCommandBuffer> transientCmds;
+                std::vector<std::pair<uint64_t, uint64_t>> emulatedSignals;
+                const bool nativeTl = hasNativeTimelineSemaphore(dev);
                 const uint64_t batchSeq = ++s.submitSeqCounter;
                 s.activeSubmitSeq = batchSeq;
 
@@ -3365,13 +3441,21 @@ struct PocketLxGpuServer::Impl {
                     if (!r.readPod(wCnt) || !r.readPod(cCnt) || !r.readPod(sCnt) || wCnt > 32 || cCnt > 32 || sCnt > 32) {
                         return VK_ERROR_VALIDATION_FAILED_EXT;
                     }
-                    waitSems[i].resize(wCnt);
-                    waitStages[i].resize(wCnt);
+                    waitSems[i].reserve(wCnt);
+                    waitStages[i].reserve(wCnt);
                     for (uint32_t j = 0; j < wCnt; ++j) {
                         uint64_t sh = 0;
-                        if (!r.readPod(sh) || !r.readPod(waitStages[i][j])) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        VkPipelineStageFlags stage = 0;
+                        if (!r.readPod(sh) || !r.readPod(stage)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                        if (s.emulatedTimelines.count(sh) > 0) {
+                            // Single host graphics queue executes in FIFO submission order.
+                            continue;
+                        }
                         auto it = s.semaphores.find(sh);
-                        waitSems[i][j] = (it != s.semaphores.end()) ? it->second : VK_NULL_HANDLE;
+                        if (it != s.semaphores.end()) {
+                            waitSems[i].push_back(it->second);
+                            waitStages[i].push_back(stage);
+                        }
                     }
                     for (uint32_t j = 0; j < cCnt; ++j) {
                         uint64_t cbh = 0;
@@ -3394,14 +3478,19 @@ struct PocketLxGpuServer::Impl {
                         replayCmdStream(s, hostCb, streamPtr, streamBytes, transientCmds);
                         cmdBufLists[i].push_back(hostCb);
                     }
-                    sigSems[i].resize(sCnt);
+                    sigSems[i].reserve(sCnt);
                     sigSemHandles[i].resize(sCnt, 0ULL);
                     for (uint32_t j = 0; j < sCnt; ++j) {
                         uint64_t sh = 0;
                         if (!r.readPod(sh)) return VK_ERROR_VALIDATION_FAILED_EXT;
                         sigSemHandles[i][j] = sh;
+                        if (s.emulatedTimelines.count(sh) > 0) {
+                            continue;
+                        }
                         auto it = s.semaphores.find(sh);
-                        sigSems[i][j] = (it != s.semaphores.end()) ? it->second : VK_NULL_HANDLE;
+                        if (it != s.semaphores.end()) {
+                            sigSems[i].push_back(it->second);
+                        }
                     }
 
                     uint32_t waitValCnt = 0, sigValCnt = 0;
@@ -3426,8 +3515,16 @@ struct PocketLxGpuServer::Impl {
                         }
                     }
 
+                    for (uint32_t j = 0; j < sigSemHandles[i].size(); ++j) {
+                        uint64_t sh = sigSemHandles[i][j];
+                        if (s.emulatedTimelines.count(sh) > 0) {
+                            uint64_t sigVal = (j < sigValCnt) ? sigVals[i][j] : 0ULL;
+                            emulatedSignals.emplace_back(sh, sigVal);
+                        }
+                    }
+
                     const void* pNext = nullptr;
-                    if (waitValCnt > 0 || sigValCnt > 0) {
+                    if (nativeTl && (waitValCnt > 0 || sigValCnt > 0)) {
                         tlInfos[i] = {
                             VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, nullptr,
                             waitValCnt, waitVals[i].empty() ? nullptr : waitVals[i].data(),
@@ -3437,18 +3534,76 @@ struct PocketLxGpuServer::Impl {
                     }
 
                     submits[i] = {VK_STRUCTURE_TYPE_SUBMIT_INFO, pNext,
-                                  wCnt, waitSems[i].data(), waitStages[i].data(),
-                                  static_cast<uint32_t>(cmdBufLists[i].size()), cmdBufLists[i].data(),
-                                  sCnt, sigSems[i].data()};
+                                  static_cast<uint32_t>(waitSems[i].size()),
+                                  waitSems[i].empty() ? nullptr : waitSems[i].data(),
+                                  waitStages[i].empty() ? nullptr : waitStages[i].data(),
+                                  static_cast<uint32_t>(cmdBufLists[i].size()),
+                                  cmdBufLists[i].empty() ? nullptr : cmdBufLists[i].data(),
+                                  static_cast<uint32_t>(sigSems[i].size()),
+                                  sigSems[i].empty() ? nullptr : sigSems[i].data()};
                 }
 
                 s.activeSubmitSeq = 0;
                 VkResult res;
                 {
                     std::lock_guard<std::mutex> qlk(presenter.vkQueueMutex());
-                    res = vkQueueSubmit(presenter.vkGraphicsQueue(), submitCount, submits.data(), fence);
-                    if (res == VK_SUCCESS && fenceH != 0) {
-                        s.fenceSubmitSeq[fenceH] = batchSeq;
+                    if (emulatedSignals.empty()) {
+                        res = vkQueueSubmit(presenter.vkGraphicsQueue(), submitCount, submits.data(), fence);
+                        if (res == VK_SUCCESS && fenceH != 0) {
+                            s.fenceSubmitSeq[fenceH] = batchSeq;
+                        }
+                    } else {
+                        VkFence emulFence = VK_NULL_HANDLE;
+                        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+                        if (vkCreateFence(dev, &fci, nullptr, &emulFence) != VK_SUCCESS) {
+                            emulFence = VK_NULL_HANDLE;
+                        }
+                        if (fence == VK_NULL_HANDLE) {
+                            res = vkQueueSubmit(presenter.vkGraphicsQueue(), submitCount, submits.data(), emulFence);
+                            if (res != VK_SUCCESS && emulFence != VK_NULL_HANDLE) {
+                                vkDestroyFence(dev, emulFence, nullptr);
+                                emulFence = VK_NULL_HANDLE;
+                            }
+                        } else {
+                            res = vkQueueSubmit(presenter.vkGraphicsQueue(), submitCount, submits.data(), fence);
+                            if (res == VK_SUCCESS) {
+                                s.fenceSubmitSeq[fenceH] = batchSeq;
+                                if (emulFence != VK_NULL_HANDLE) {
+                                    VkResult fRes = vkQueueSubmit(presenter.vkGraphicsQueue(), 0, nullptr, emulFence);
+                                    if (fRes != VK_SUCCESS) {
+                                        vkQueueWaitIdle(presenter.vkGraphicsQueue());
+                                        vkDestroyFence(dev, emulFence, nullptr);
+                                        emulFence = VK_NULL_HANDLE;
+                                    }
+                                } else {
+                                    vkQueueWaitIdle(presenter.vkGraphicsQueue());
+                                }
+                            } else if (emulFence != VK_NULL_HANDLE) {
+                                vkDestroyFence(dev, emulFence, nullptr);
+                                emulFence = VK_NULL_HANDLE;
+                            }
+                        }
+                        if (res == VK_SUCCESS) {
+                            if (emulFence != VK_NULL_HANDLE) {
+                                auto sharedFence = std::make_shared<VkFence>(emulFence);
+                                for (const auto& [sh, val] : emulatedSignals) {
+                                    auto eit = s.emulatedTimelines.find(sh);
+                                    if (eit != s.emulatedTimelines.end()) {
+                                        if (eit->second.pending.size() >= 8) {
+                                            pollEmulatedTimeline(s, dev, sh);
+                                        }
+                                        eit->second.pending.push_back({val, sharedFence});
+                                    }
+                                }
+                            } else {
+                                for (const auto& [sh, val] : emulatedSignals) {
+                                    auto eit = s.emulatedTimelines.find(sh);
+                                    if (eit != s.emulatedTimelines.end() && val > eit->second.counter) {
+                                        eit->second.counter = val;
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (!transientCmds.empty()) {
                         vkQueueWaitIdle(presenter.vkGraphicsQueue());
@@ -3552,9 +3707,12 @@ struct PocketLxGpuServer::Impl {
                 };
                 const void* pNext = nullptr;
                 if (semType == VK_SEMAPHORE_TYPE_TIMELINE) {
-                    const DeviceProcs procs = getDeviceProcs(dev);
-                    if (!hasEnabledDeviceExt(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) && !procs.getSemaphoreCounterValue) {
-                        return VK_ERROR_FEATURE_NOT_PRESENT;
+                    if (!hasNativeTimelineSemaphore(dev)) {
+                        uint64_t h = s.nextHandle++;
+                        s.emulatedTimelines[h] = ClientSession::EmulatedTimelineSemaphore{initialVal, {}};
+                        w.writePod(h);
+                        outRespBytes = w.bytesWritten();
+                        return VK_SUCCESS;
                     }
                     pNext = &tci;
                 }
@@ -3571,6 +3729,21 @@ struct PocketLxGpuServer::Impl {
             case OP_DESTROY_SEMAPHORE: {
                 uint64_t h = 0;
                 if (r.readPod(h)) {
+                    auto eit = s.emulatedTimelines.find(h);
+                    if (eit != s.emulatedTimelines.end()) {
+                        for (auto& entry : eit->second.pending) {
+                            if (entry.fence && entry.fence.use_count() == 1 && *entry.fence != VK_NULL_HANDLE) {
+                                if (vkGetFenceStatus(dev, *entry.fence) == VK_NOT_READY) {
+                                    vkWaitForFences(dev, 1, entry.fence.get(), VK_TRUE, UINT64_MAX);
+                                }
+                            }
+                            retireEmulatedFence(dev, entry.fence);
+                        }
+                        s.emulatedTimelines.erase(eit);
+                        s.timelineMaxSubmitted.erase(h);
+                        s.timelineSubmitSeq.erase(h);
+                        return VK_SUCCESS;
+                    }
                     auto it = s.semaphores.find(h);
                     if (it != s.semaphores.end()) {
                         vkDestroySemaphore(dev, it->second, nullptr);
@@ -3584,6 +3757,16 @@ struct PocketLxGpuServer::Impl {
             case OP_GET_SEMAPHORE_COUNTER_VALUE: {
                 uint64_t sh = 0;
                 if (!r.readPod(sh)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                if (s.emulatedTimelines.count(sh) > 0) {
+                    uint64_t val = pollEmulatedTimeline(s, dev, sh);
+                    uint64_t doneSeq = resolveCompletedSeqForTimeline(s, sh, val);
+                    if (doneSeq > 0) {
+                        syncHostToShadow(s, doneSeq);
+                    }
+                    w.writePod(val);
+                    outRespBytes = w.bytesWritten();
+                    return VK_SUCCESS;
+                }
                 auto it = s.semaphores.find(sh);
                 if (it == s.semaphores.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                 const DeviceProcs procs = getDeviceProcs(dev);
@@ -3606,27 +3789,117 @@ struct PocketLxGpuServer::Impl {
                 if (!r.readPod(flags) || !r.readPod(cnt) || !r.readPod(timeout) || cnt > 64) {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
-                std::vector<VkSemaphore> sems(cnt);
                 std::vector<uint64_t> semHandles(cnt);
                 std::vector<uint64_t> vals(cnt);
+                bool hasEmulated = false;
                 for (uint32_t i = 0; i < cnt; ++i) {
                     uint64_t sh = 0;
                     if (!r.readPod(sh)) return VK_ERROR_VALIDATION_FAILED_EXT;
-                    auto it = s.semaphores.find(sh);
-                    if (it == s.semaphores.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
-                    sems[i] = it->second;
                     semHandles[i] = sh;
+                    if (s.emulatedTimelines.count(sh) > 0) {
+                        hasEmulated = true;
+                    } else if (s.semaphores.count(sh) == 0) {
+                        return VK_ERROR_VALIDATION_FAILED_EXT;
+                    }
                 }
                 if (cnt > 0 && !r.readBytes(vals.data(), cnt * sizeof(uint64_t))) {
                     return VK_ERROR_VALIDATION_FAILED_EXT;
                 }
                 if (cnt == 0) return VK_SUCCESS;
                 const DeviceProcs procs = getDeviceProcs(dev);
+                const bool waitAny = (flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
+
+                if (hasEmulated) {
+                    auto checkSatisfied = [&]() -> bool {
+                        bool anyOk = false;
+                        bool allOk = true;
+                        for (uint32_t i = 0; i < cnt; ++i) {
+                            uint64_t sh = semHandles[i];
+                            uint64_t curVal = 0;
+                            if (s.emulatedTimelines.count(sh) > 0) {
+                                curVal = pollEmulatedTimeline(s, dev, sh);
+                            } else if (procs.getSemaphoreCounterValue) {
+                                auto it = s.semaphores.find(sh);
+                                if (it != s.semaphores.end()) {
+                                    procs.getSemaphoreCounterValue(dev, it->second, &curVal);
+                                }
+                            }
+                            if (curVal >= vals[i]) {
+                                anyOk = true;
+                            } else {
+                                allOk = false;
+                            }
+                        }
+                        return waitAny ? anyOk : allOk;
+                    };
+
+                    auto finishSatisfied = [&]() -> VkResult {
+                        for (uint32_t i = 0; i < cnt; ++i) {
+                            uint64_t sh = semHandles[i];
+                            auto eit = s.emulatedTimelines.find(sh);
+                            if (eit != s.emulatedTimelines.end() && eit->second.counter >= vals[i]) {
+                                resolveCompletedSeqForTimeline(s, sh, eit->second.counter);
+                            }
+                        }
+                        syncHostToShadow(s, s.maxCompletedSubmitSeq);
+                        return VK_SUCCESS;
+                    };
+
+                    if (checkSatisfied()) {
+                        return finishSatisfied();
+                    }
+                    if (timeout == 0) {
+                        return VK_TIMEOUT;
+                    }
+
+                    std::vector<VkFence> fencesToWait;
+                    bool missingCoverage = false;
+                    for (uint32_t i = 0; i < cnt; ++i) {
+                        auto eit = s.emulatedTimelines.find(semHandles[i]);
+                        if (eit == s.emulatedTimelines.end()) continue;
+                        if (eit->second.counter >= vals[i]) continue;
+                        VkFence chosen = VK_NULL_HANDLE;
+                        for (const auto& entry : eit->second.pending) {
+                            if (entry.value >= vals[i] && entry.fence && *entry.fence != VK_NULL_HANDLE) {
+                                chosen = *entry.fence;
+                                break;
+                            }
+                        }
+                        if (chosen == VK_NULL_HANDLE) {
+                            missingCoverage = true;
+                        } else if (std::find(fencesToWait.begin(), fencesToWait.end(), chosen) == fencesToWait.end()) {
+                            fencesToWait.push_back(chosen);
+                        }
+                    }
+
+                    if (fencesToWait.empty()) {
+                        return VK_TIMEOUT;
+                    }
+
+                    VkResult wRes = vkWaitForFences(
+                        dev,
+                        static_cast<uint32_t>(fencesToWait.size()),
+                        fencesToWait.data(),
+                        waitAny ? VK_FALSE : VK_TRUE,
+                        timeout
+                    );
+                    if (checkSatisfied()) {
+                        return finishSatisfied();
+                    }
+                    if (missingCoverage && wRes == VK_SUCCESS) {
+                        return VK_TIMEOUT;
+                    }
+                    return (wRes == VK_TIMEOUT) ? VK_TIMEOUT : wRes;
+                }
+
+                std::vector<VkSemaphore> sems(cnt);
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    sems[i] = s.semaphores[semHandles[i]];
+                }
                 if (!procs.waitSemaphores) return VK_ERROR_EXTENSION_NOT_PRESENT;
                 VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, flags, cnt, sems.data(), vals.data()};
                 VkResult res = procs.waitSemaphores(dev, &wi, timeout);
                 if (res == VK_SUCCESS) {
-                    const bool waitAny = (flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
                     for (uint32_t i = 0; i < cnt; ++i) {
                         uint64_t curVal = vals[i];
                         if (waitAny && procs.getSemaphoreCounterValue) {
@@ -3643,6 +3916,12 @@ struct PocketLxGpuServer::Impl {
             case OP_SIGNAL_SEMAPHORE: {
                 uint64_t sh = 0, val = 0;
                 if (!r.readPod(sh) || !r.readPod(val)) return VK_ERROR_VALIDATION_FAILED_EXT;
+                auto eit = s.emulatedTimelines.find(sh);
+                if (eit != s.emulatedTimelines.end()) {
+                    if (val > eit->second.counter) eit->second.counter = val;
+                    pollEmulatedTimeline(s, dev, sh);
+                    return VK_SUCCESS;
+                }
                 auto it = s.semaphores.find(sh);
                 if (it == s.semaphores.end()) return VK_ERROR_VALIDATION_FAILED_EXT;
                 const DeviceProcs procs = getDeviceProcs(dev);
@@ -4074,6 +4353,7 @@ struct PocketLxGpuServer::Impl {
                     vkQueueSubmit(presenter.vkGraphicsQueue(), 1, &si, sc.presentFence);
                     vkWaitForFences(dev, 1, &sc.presentFence, VK_TRUE, UINT64_MAX);
                 }
+                pollAllEmulatedTimelines(s, dev);
                 s.maxCompletedSubmitSeq = s.submitSeqCounter;
                 syncHostToShadow(s, UINT64_MAX);
 

@@ -413,6 +413,7 @@ struct GpuPresenter::Impl {
     std::vector<std::string> enabledDeviceExts;
     bool imagelessFramebufferEnabled = false;
     bool dynamicRenderingEnabled = false;
+    bool timelineSemaphoreEnabled = false;
     bool synchronization2Enabled = false;
     bool scalarBlockLayoutEnabled = false;
     bool shaderDrawParametersEnabled = false;
@@ -874,6 +875,7 @@ bool GpuPresenter::Impl::initVulkan() {
 
     imagelessFramebufferEnabled = false;
     dynamicRenderingEnabled = false;
+    timelineSemaphoreEnabled = false;
     synchronization2Enabled = false;
     scalarBlockLayoutEnabled = false;
     shaderDrawParametersEnabled = false;
@@ -894,6 +896,7 @@ bool GpuPresenter::Impl::initVulkan() {
         if (hasTlExt) addReqExtUnique(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
         *devPNextTail = &tlEnable;
         devPNextTail = &tlEnable.pNext;
+        timelineSemaphoreEnabled = true;
     }
     if (hqQuery.hostQueryReset == VK_TRUE) {
         if (hasHqExt) addReqExtUnique(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
@@ -993,9 +996,10 @@ bool GpuPresenter::Impl::initVulkan() {
 
     enabledDeviceExts.clear();
     for (const char* ext : reqDevExts) enabledDeviceExts.emplace_back(ext);
-    LOGI("Enabled Vulkan host features: ilf=%d dynRen=%d sync2=%d scalar=%d sdp=%d s8=%d s16=%d ubsl=%d sdsl=%d ycbcr=%d exts=%zu",
+    LOGI("Enabled Vulkan host features: ilf=%d dynRen=%d tl=%d sync2=%d scalar=%d sdp=%d s8=%d s16=%d ubsl=%d sdsl=%d ycbcr=%d exts=%zu",
          imagelessFramebufferEnabled ? 1 : 0,
          dynamicRenderingEnabled ? 1 : 0,
+         timelineSemaphoreEnabled ? 1 : 0,
          synchronization2Enabled ? 1 : 0,
          scalarBlockLayoutEnabled ? 1 : 0,
          shaderDrawParametersEnabled ? 1 : 0,
@@ -2133,6 +2137,7 @@ void GpuPresenter::Impl::shutdownVulkan() {
     enabledDeviceExts.clear();
     imagelessFramebufferEnabled = false;
     dynamicRenderingEnabled = false;
+    timelineSemaphoreEnabled = false;
     synchronization2Enabled = false;
     scalarBlockLayoutEnabled = false;
     shaderDrawParametersEnabled = false;
@@ -2761,6 +2766,7 @@ std::mutex& GpuPresenter::vkQueueMutex() { return impl_->queueMutex; }
 const std::vector<std::string>& GpuPresenter::enabledDeviceExtensions() const { return impl_->enabledDeviceExts; }
 bool GpuPresenter::hasImagelessFramebuffer() const { return impl_->imagelessFramebufferEnabled; }
 bool GpuPresenter::hasDynamicRendering() const { return impl_->dynamicRenderingEnabled; }
+bool GpuPresenter::hasTimelineSemaphore() const { return impl_->timelineSemaphoreEnabled; }
 bool GpuPresenter::hasScalarBlockLayout() const { return impl_->scalarBlockLayoutEnabled; }
 bool GpuPresenter::hasShaderDrawParameters() const { return impl_->shaderDrawParametersEnabled; }
 bool GpuPresenter::has8BitStorage() const { return impl_->storage8BitEnabled; }

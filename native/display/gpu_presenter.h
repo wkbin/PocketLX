@@ -82,6 +82,7 @@ public:
     const std::vector<std::string>& enabledDeviceExtensions() const;
     bool hasImagelessFramebuffer() const;
     bool hasDynamicRendering() const;
+    bool hasTimelineSemaphore() const;
     bool hasScalarBlockLayout() const;
     bool hasShaderDrawParameters() const;
     bool has8BitStorage() const;
