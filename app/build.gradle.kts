@@ -1,6 +1,38 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
+
+val keystoreProps = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.exists()) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+val releaseStoreFile: String? =
+    System.getenv("POCKETLX_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+val releaseStorePassword: String? =
+    System.getenv("POCKETLX_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias: String? =
+    System.getenv("POCKETLX_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword: String? =
+    System.getenv("POCKETLX_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+
+val hasReleaseSigning: Boolean =
+    !releaseStoreFile.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank() &&
+        file(releaseStoreFile).exists()
+
+val versionNameOverride = (project.findProperty("versionNameOverride") as String?)?.takeIf { it.isNotBlank() }
+val versionCodeOverride = (project.findProperty("versionCodeOverride") as String?)?.toIntOrNull()
 
 android {
     namespace = "io.github.wkbin.pocketlx"
@@ -11,8 +43,8 @@ android {
         applicationId = "io.github.wkbin.pocketlx"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-m1"
+        versionCode = versionCodeOverride ?: 1
+        versionName = versionNameOverride ?: "0.1.0-m1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -28,9 +60,23 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             isJniDebuggable = true
